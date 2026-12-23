@@ -130,11 +130,19 @@ class AuthoritativeCellWorld {
   void setAoiRadiusMeters(double radius_m) noexcept { aoi_radius_m_ = radius_m; }
 
   EntityId spawnPlayer(const Vec3& pos, std::uint8_t team_id = 0);
+  EntityId spawnPlayerWithId(EntityId explicit_id, const Vec3& pos, std::uint8_t team_id = 0);
+  void insertPlayerSlot(const PlayerSlot& slot);
+  bool extractPlayerSlot(EntityId player_id, PlayerSlot& out_slot);
   bool removePlayer(EntityId player_id);
   EntityId spawnPatrolBot(const Vec3& patrol_a,
                           const Vec3& patrol_b,
                           double speed_mps = 4.5,
                           std::uint8_t team_id = 1);
+  EntityId spawnPatrolBotWithId(EntityId explicit_id,
+                                const Vec3& patrol_a,
+                                const Vec3& patrol_b,
+                                double speed_mps = 4.5,
+                                std::uint8_t team_id = 1);
 
   void submitInput(EntityId player_id, const InputCmd& cmd);
   void stepTick();
@@ -147,6 +155,8 @@ class AuthoritativeCellWorld {
   [[nodiscard]] const PlayerSlot* findPlayer(EntityId id) const noexcept;
   [[nodiscard]] const HitboxHistory& hitboxHistory() const noexcept { return hitbox_history_; }
   [[nodiscard]] const combat::ProjectilePool& projectiles() const noexcept { return projectiles_; }
+  [[nodiscard]] combat::ProjectilePool& projectilesMut() noexcept { return projectiles_; }
+  [[nodiscard]] std::vector<PlayerSlot>& playersMut() noexcept { return players_; }
   [[nodiscard]] const combat::GrenadeSim& grenades() const noexcept { return grenades_; }
   [[nodiscard]] const std::vector<ShotFiredRecord>& lastTickShots() const noexcept {
     return last_shots_;

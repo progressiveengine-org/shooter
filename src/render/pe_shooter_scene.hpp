@@ -17,6 +17,7 @@
 #if SH_HAS_PROGRESSIVE_ENGINE
 #include "audio/spatial3d.h"
 #include "engine/engine.h"
+#include "engine/skinning.h"
 #include "net/net_protocol.hpp"
 #include "platform/audio.h"
 
@@ -65,6 +66,35 @@ struct ArenaGeometrySpec {
 #if SH_HAS_PROGRESSIVE_ENGINE
 
 /**
+ * Procedural hybrid `fs::SkinnedMesh` humanoid rig for target bots:
+ * 4-bone skeleton (`Pelvis -> Torso -> Head` + `RightArm`) with `skinIndex` /
+ * `skinWeight` GPU skinning, a 2-keyframe looping walk-sway `AnimationClip`
+ * driven by `fs::AnimationMixer`, and procedural torso flinch blending via
+ * `skeleton->blendProceduralBone(1, flinchMat, flinchAlpha)` when damaged.
+ */
+struct SkinnedTargetRig {
+  GroupPtr root_group;
+  fs::SkinnedMeshPtr skinned_mesh;
+  fs::SkeletonPtr skeleton;
+  fs::AnimationMixer mixer;
+  std::vector<fs::ObjectPtr> bones;
+
+  double last_health = 100.0;
+  double flinch_timer_s = 0.0;
+  double flinch_strength = 0.0;
+  double anim_time_s = 0.0;
+
+  SkinnedTargetRig() : mixer({}) {}
+
+  void triggerFlinch(double damage);
+  void advance(double dt_s,
+               float health,
+               bool alive,
+               const Vec3& world_pos,
+               float yaw_rad);
+};
+
+/**
  * Live Progressive Engine 3D scene graph bound to `AuthoritativeCellWorld` and
  * `PredictedClient` for rendering the shooting range, patrol bots, grenades,
  * ballistic tracers, and optional live/rewound hitbox wireframes.
@@ -76,6 +106,7 @@ struct ShooterPeScene {
   LineSegmentsPtr tracer_lines;
   LineSegmentsPtr hitbox_lines;
   std::vector<MeshPtr> target_meshes;
+  std::vector<SkinnedTargetRig> skinned_targets;
   std::vector<MeshPtr> grenade_meshes;
 
   /// Shared geometries for dynamic target and grenade meshes.
@@ -103,7 +134,8 @@ struct ShooterPeScene {
   void syncFromWorld(const net::AuthoritativeCellWorld& world,
                      const net::PredictedClient& client,
                      bool show_debug_hitboxes,
-                     double rewind_preview_s);
+                     double rewind_preview_s,
+                     double dt_s = kFixedDt);
 
   /**
    * Synchronizes remote entities in networked UDP client mode using only
@@ -113,7 +145,8 @@ struct ShooterPeScene {
   void syncFromRemoteEntities(const net::PredictedClient& client,
                               const spatial::Bvh3D* world_bvh,
                               bool show_debug_hitboxes,
-                              double rewind_preview_s = 0.0);
+                              double rewind_preview_s = 0.0,
+                              double dt_s = kFixedDt);
 
   /**
    * Processes combat events into the 3D VFX system (muzzle flashes, decals,

@@ -49,7 +49,10 @@ add_library(shooter_core STATIC
   src/net/udp_transport.cpp
   src/net/net_protocol.cpp
   src/net/dedicated_server.cpp
+  src/net/cell_cluster.cpp
+  src/ai/tactical_ai_alife.cpp
   src/render/combat_vfx.cpp
+  src/render/combat_hud.cpp
   src/render/pe_shooter_scene.cpp
 )
 target_include_directories(shooter_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
@@ -98,6 +101,9 @@ if(SH_TESTS)
       weapon_combat_test
       net_lagcomp_test
       net_udp_server_test
+      mmo_cell_cluster_test
+      tactical_ai_alife_test
+      combat_hud_test
       pe_sandbox_render_test)
     add_executable(sh_${t} tests/${t}.cpp)
     target_link_libraries(sh_${t} PRIVATE shooter_core)

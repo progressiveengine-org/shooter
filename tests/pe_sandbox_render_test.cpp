@@ -11,10 +11,12 @@
 
 #include "net/bitstream.hpp"
 #include "net/sim_loopback.hpp"
+#include "render/combat_hud.hpp"
 #include "render/pe_shooter_scene.hpp"
 #include "spatial/bvh3d.hpp"
 
 #if SH_HAS_PROGRESSIVE_ENGINE
+#include "ai/tactical_ai_alife.hpp"
 #include "audio/spatial3d.h"
 #include "engine/renderer.h"
 #include "platform/glhost.h"
@@ -221,10 +223,26 @@ void testSimulationSyncAndOffscreenRender() {
   }
 
 #if SH_HAS_PROGRESSIVE_ENGINE
+  assert(pe.skinned_targets.size() == 3u);
+  for (const auto& rig : pe.skinned_targets) {
+    assert(rig.skeleton != nullptr);
+    assert(rig.skeleton->boneTexture != nullptr);
+    assert(!rig.skeleton->boneMatrices.empty());
+    assert(rig.anim_time_s > 1.0);
+  }
   assert(pe.target_meshes.size() == 3u);
+  assert(pe.skinned_targets.size() == 3u);
   for (const auto& tm : pe.target_meshes) {
     assert(tm != nullptr);
     assert(tm->visible);
+  }
+  for (const auto& rig : pe.skinned_targets) {
+    assert(rig.skinned_mesh != nullptr);
+    assert(rig.skinned_mesh->type == fs::ObjectType::SkinnedMesh);
+    assert(rig.skeleton != nullptr);
+    assert(rig.skeleton->boneTexture != nullptr);
+    assert(!rig.skeleton->boneMatrices.empty());
+    assert(rig.skeleton->boneMatrices.size() == rig.bones.size() * 16u);
   }
   assert(!pe.grenade_meshes.empty());
   assert(pe.grenade_meshes[0]->visible);
@@ -322,6 +340,58 @@ void testSimulationSyncAndOffscreenRender() {
 #else
   std::printf("[SKIP] FS_NATIVE_GL not defined; skipped pixel readback\n");
 #endif
+
+  // Verify CombatHudRenderer paints a valid HUD frame from sandbox state.
+  {
+    render::CombatHudState hud_state{};
+    hud_state.health = 100.0f;
+    hud_state.armor = 50.0f;
+    hud_state.ammo_in_mag = 25;
+    hud_state.round_in_chamber = true;
+    hud_state.reserve_ammo = 120;
+    hud_state.rtt_ms = 42.0;
+    hud_state.is_networked_udp = true;
+    hud_state.aoi_entity_count = 4;
+    hud_state.alife_online_squads = 2;
+    hud_state.alife_offline_squads = 2;
+    hud_state.triggerHitMarker(render::HitMarkerKind::Headshot);
+    hud_state.addDamageDirection(0.5, 0.9);
+    hud_state.pushKillFeed("YOU [HEADSHOT] -> TARGET", true);
+
+    render::CombatHudRenderer hud;
+    hud.init(kW, kH);
+    hud.paint(hud_state);
+    const auto& rgba_hud = hud.rgbaPixels();
+    assert(rgba_hud.size() == static_cast<std::size_t>(kW * kH * 4u));
+
+    const int cx = kW / 2;
+    const int cy = kH / 2;
+    std::size_t non_zero_px = 0u;
+    std::size_t center_non_zero_px = 0u;
+    for (int y = 0; y < kH; ++y) {
+      for (int x = 0; x < kW; ++x) {
+        const std::size_t off =
+            (static_cast<std::size_t>(y) * static_cast<std::size_t>(kW) +
+             static_cast<std::size_t>(x)) *
+            4u;
+        const std::uint32_t a = rgba_hud[off + 3];
+        if (a > 0u) {
+          ++non_zero_px;
+          if (std::abs(x - cx) <= 28 && std::abs(y - cy) <= 28) {
+            ++center_non_zero_px;
+          }
+        }
+      }
+    }
+    assert(non_zero_px > 400u);
+    assert(center_non_zero_px > 0u);
+    std::printf(
+        "[PASS] CombatHudRenderer painted %dx%d frame (%zu non-zero px, %zu center crosshair px)\n",
+        kW,
+        kH,
+        non_zero_px,
+        center_non_zero_px);
+  }
 #endif
 }
 

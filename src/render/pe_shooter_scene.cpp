@@ -56,6 +56,7 @@ struct ArenaBuilder {
       pe_scene->scene->add(pe_scene->dynamic_group);
 
       pe_scene->target_meshes.clear();
+      pe_scene->skinned_targets.clear();
       pe_scene->grenade_meshes.clear();
       pe_scene->recent_tracers_.clear();
       pe_scene->last_synced_tick_ = 0xFFFFFFFFu;
@@ -333,22 +334,324 @@ void appendCapsuleWireframe(std::vector<float>& pos,
     appendWireSegment(pos, col, ring_a_xz[idx], ring_b_xz[idx], r, g, bl);
   }
 }
+
+void appendWeightedBox(std::vector<float>& pos,
+                       std::vector<float>& norm,
+                       std::vector<float>& col,
+                       std::vector<float>& skin_idx,
+                       std::vector<float>& skin_w,
+                       const Vec3& center,
+                       const Vec3& half,
+                       int bone_a,
+                       int bone_b,
+                       double base_blend_b,
+                       float cr,
+                       float cg,
+                       float cb,
+                       bool blend_top_to_torso = false) {
+  struct FaceDef {
+    double nx, ny, nz;
+    double ux, uy, uz;
+    double vx, vy, vz;
+  };
+  const FaceDef faces[6] = {
+      {1, 0, 0, 0, 0, -1, 0, 1, 0},
+      {-1, 0, 0, 0, 0, 1, 0, 1, 0},
+      {0, 1, 0, 1, 0, 0, 0, 0, -1},
+      {0, -1, 0, 1, 0, 0, 0, 0, 1},
+      {0, 0, 1, 1, 0, 0, 0, 1, 0},
+      {0, 0, -1, -1, 0, 0, 0, 1, 0},
+  };
+
+  for (const FaceDef& f : faces) {
+    const Vec3 n{f.nx, f.ny, f.nz};
+    const Vec3 u{f.ux * half.x, f.uy * half.y, f.uz * half.z};
+    const Vec3 v{f.vx * half.x, f.vy * half.y, f.vz * half.z};
+    const Vec3 w{n.x * half.x, n.y * half.y, n.z * half.z};
+    const Vec3 c0 = center - u - v + w;
+    const Vec3 c1 = center + u - v + w;
+    const Vec3 c2 = center + u + v + w;
+    const Vec3 c3 = center - u + v + w;
+    const Vec3 corners[6] = {c0, c1, c2, c0, c2, c3};
+
+    for (const Vec3& p : corners) {
+      pos.push_back(static_cast<float>(p.x));
+      pos.push_back(static_cast<float>(p.y));
+      pos.push_back(static_cast<float>(p.z));
+      norm.push_back(static_cast<float>(n.x));
+      norm.push_back(static_cast<float>(n.y));
+      norm.push_back(static_cast<float>(n.z));
+      col.push_back(cr);
+      col.push_back(cg);
+      col.push_back(cb);
+
+      double wb = base_blend_b;
+      if (blend_top_to_torso) {
+        const double t = std::clamp((p.y - center.y) / std::max(1e-4, half.y), 0.0, 1.0);
+        wb = base_blend_b * t;
+      }
+      const double wa = 1.0 - wb;
+      skin_idx.push_back(static_cast<float>(bone_a));
+      skin_idx.push_back(static_cast<float>(wb > 1e-4 ? bone_b : 0));
+      skin_idx.push_back(0.0f);
+      skin_idx.push_back(0.0f);
+      skin_w.push_back(static_cast<float>(wa));
+      skin_w.push_back(static_cast<float>(wb));
+      skin_w.push_back(0.0f);
+      skin_w.push_back(0.0f);
+    }
+  }
+}
+
+fs::GeometryPtr createHumanoidSkinnedGeometry() {
+  std::vector<float> pos;
+  std::vector<float> norm;
+  std::vector<float> col;
+  std::vector<float> skin_idx;
+  std::vector<float> skin_w;
+  pos.reserve(7u * 36u * 3u);
+  norm.reserve(7u * 36u * 3u);
+  col.reserve(7u * 36u * 3u);
+  skin_idx.reserve(7u * 36u * 4u);
+  skin_w.reserve(7u * 36u * 4u);
+
+  // Bone 0 = Pelvis (lower body + legs), Bone 1 = Torso, Bone 2 = Head, Bone 3 = RightArm.
+  // Legs (bone 0).
+  appendWeightedBox(pos, norm, col, skin_idx, skin_w,
+                    {-0.095, 0.44, 0.0}, {0.070, 0.38, 0.080}, 0, 1, 0.0,
+                    0.74f, 0.78f, 0.84f);
+  appendWeightedBox(pos, norm, col, skin_idx, skin_w,
+                    {0.095, 0.44, 0.0}, {0.070, 0.38, 0.080}, 0, 1, 0.0,
+                    0.74f, 0.78f, 0.84f);
+  // Pelvis/hips (bone 0).
+  appendWeightedBox(pos, norm, col, skin_idx, skin_w,
+                    {0.0, 0.92, 0.0}, {0.185, 0.13, 0.125}, 0, 1, 0.0,
+                    0.84f, 0.88f, 0.93f);
+  // Torso / armor vest (bone 1, lower edge blends toward pelvis).
+  appendWeightedBox(pos, norm, col, skin_idx, skin_w,
+                    {0.0, 1.26, 0.0}, {0.21, 0.24, 0.13}, 1, 0, 0.45,
+                    0.96f, 0.98f, 1.0f, true);
+  // Left arm (bone 1).
+  appendWeightedBox(pos, norm, col, skin_idx, skin_w,
+                    {-0.30, 1.28, 0.0}, {0.065, 0.25, 0.075}, 1, 0, 0.0,
+                    0.78f, 0.82f, 0.88f);
+  // Right arm (bone 3, shoulder blends to torso bone 1).
+  appendWeightedBox(pos, norm, col, skin_idx, skin_w,
+                    {0.30, 1.32, -0.04}, {0.065, 0.25, 0.075}, 3, 1, 0.5,
+                    0.86f, 0.90f, 0.95f, true);
+  // Head (bone 2).
+  appendWeightedBox(pos, norm, col, skin_idx, skin_w,
+                    {0.0, 1.65, 0.0}, {0.115, 0.13, 0.115}, 2, 1, 0.0,
+                    0.92f, 0.94f, 0.97f);
+
+  auto geo = fs::make<fs::BufferGeometry>();
+  geo->name = "skinned_humanoid_target_geometry";
+  geo->setAttribute("position", fs::attr(std::move(pos), 3));
+  geo->setAttribute("normal", fs::attr(std::move(norm), 3));
+  geo->setAttribute("color", fs::attr(std::move(col), 3));
+  geo->setAttribute("skinIndex", fs::attr(std::move(skin_idx), 4));
+  geo->setAttribute("skinWeight", fs::attr(std::move(skin_w), 4));
+  geo->computeBoundingBox();
+  geo->computeBoundingSphere();
+  return geo;
+}
+
+fs::AnimationClip createWalkSwayClip() {
+  fs::AnimationClip clip{};
+  clip.name = "target_walk_sway_loop";
+  clip.duration = 0.8;
+  clip.tracks.reserve(3u);
+
+  auto makeRotZTrack = [](const std::string& node, double a0, double a1) {
+    fs::AnimationTrack tr{};
+    tr.targetNodeName = node;
+    tr.path = fs::AnimPath::Rotation;
+    tr.interpolation = fs::AnimInterpolation::Linear;
+    tr.times = {0.0f, 0.8f};
+    tr.values = {
+        0.0f, 0.0f, static_cast<float>(std::sin(a0 * 0.5)), static_cast<float>(std::cos(a0 * 0.5)),
+        0.0f, 0.0f, static_cast<float>(std::sin(a1 * 0.5)), static_cast<float>(std::cos(a1 * 0.5)),
+    };
+    return tr;
+  };
+  auto makeRotXTrack = [](const std::string& node, double a0, double a1) {
+    fs::AnimationTrack tr{};
+    tr.targetNodeName = node;
+    tr.path = fs::AnimPath::Rotation;
+    tr.interpolation = fs::AnimInterpolation::Linear;
+    tr.times = {0.0f, 0.8f};
+    tr.values = {
+        static_cast<float>(std::sin(a0 * 0.5)), 0.0f, 0.0f, static_cast<float>(std::cos(a0 * 0.5)),
+        static_cast<float>(std::sin(a1 * 0.5)), 0.0f, 0.0f, static_cast<float>(std::cos(a1 * 0.5)),
+    };
+    return tr;
+  };
+  auto makeTransYTrack = [](const std::string& node, double base_y, double dy0, double dy1) {
+    fs::AnimationTrack tr{};
+    tr.targetNodeName = node;
+    tr.path = fs::AnimPath::Translation;
+    tr.interpolation = fs::AnimInterpolation::Linear;
+    tr.times = {0.0f, 0.8f};
+    tr.values = {
+        0.0f, static_cast<float>(base_y + dy0), 0.0f,
+        0.0f, static_cast<float>(base_y + dy1), 0.0f,
+    };
+    return tr;
+  };
+
+  clip.tracks.push_back(makeTransYTrack("Pelvis", 0.95, 0.0, 0.035));
+  clip.tracks.push_back(makeRotZTrack("Pelvis", 0.075, -0.075));
+  clip.tracks.push_back(makeRotXTrack("Torso", -0.055, 0.055));
+  return clip;
+}
+
+fs::SkinnedMeshPtr createSkinnedHumanoidRig(const fs::GeometryPtr& geometry,
+                                           fs::Group& parent_group,
+                                           std::size_t index,
+                                           SkinnedTargetRig& out_rig) {
+  auto root = fs::make<fs::Group>();
+  root->name = "skinned_target_root_" + std::to_string(index);
+
+  auto pelvis = fs::make<fs::Group>();
+  pelvis->name = "Pelvis";
+  pelvis->position.set(0.0, 0.95, 0.0);
+
+  auto torso = fs::make<fs::Group>();
+  torso->name = "Torso";
+  torso->position.set(0.0, 0.30, 0.0);
+
+  auto head = fs::make<fs::Group>();
+  head->name = "Head";
+  head->position.set(0.0, 0.42, 0.0);
+
+  auto right_arm = fs::make<fs::Group>();
+  right_arm->name = "RightArm";
+  right_arm->position.set(0.30, 0.18, -0.05);
+
+  torso->add(head, right_arm);
+  pelvis->add(torso);
+  root->add(pelvis);
+  parent_group.add(root);
+  root->updateMatrixWorld(true);
+
+  auto skeleton = fs::make<fs::Skeleton>();
+  std::vector<fs::ObjectPtr> bones = {pelvis, torso, head, right_arm};
+  skeleton->bones = bones;
+  skeleton->calculateInverses();
+
+  auto material = fs::lambert({
+      .color = fs::Color(0x3fb950),
+      .vertexColors = true,
+      .name = "skinned_target_humanoid",
+  });
+  auto skinned = fs::make<fs::SkinnedMesh>(geometry, material);
+  skinned->name = "target_bot_skinned_" + std::to_string(index);
+  skinned->castShadow = true;
+  skinned->receiveShadow = true;
+  skinned->frustumCulled = false;
+  skinned->bind(skeleton, nullptr);
+  parent_group.add(skinned);
+  skeleton->update();
+
+  out_rig.root_group = root;
+  out_rig.skinned_mesh = skinned;
+  out_rig.skeleton = skeleton;
+  out_rig.bones = std::move(bones);
+  out_rig.mixer.setNodes(out_rig.bones);
+  out_rig.mixer.addLayer(createWalkSwayClip(), 1.0, true);
+  out_rig.last_health = 100.0;
+  out_rig.flinch_timer_s = 0.0;
+  out_rig.flinch_strength = 0.0;
+  out_rig.anim_time_s = 0.0;
+
+  return skinned;
+}
 #endif
 
 }  // namespace
 
 #if SH_HAS_PROGRESSIVE_ENGINE
 
+void SkinnedTargetRig::triggerFlinch(double damage) {
+  const double clamped = std::clamp(damage / 40.0, 0.25, 1.0);
+  flinch_strength = std::max(flinch_strength, clamped);
+  flinch_timer_s = std::max(flinch_timer_s, 0.18 + 0.14 * clamped);
+}
+
+void SkinnedTargetRig::advance(double dt_s,
+                               float health,
+                               bool alive,
+                               const Vec3& world_pos,
+                               float yaw_rad) {
+  if (!root_group || !skinned_mesh || !skeleton) {
+    return;
+  }
+  const double dt = std::max(0.0, dt_s);
+  anim_time_s += dt;
+
+  if (!alive || health <= 0.0f) {
+    root_group->position.set(world_pos.x, world_pos.y + 0.16, world_pos.z);
+    root_group->rotation.set(0.0, static_cast<double>(yaw_rad), 1.45);
+    root_group->scale.set(1.0, 0.85, 1.0);
+    if (skinned_mesh->material) {
+      skinned_mesh->material->color.setHex(0x484f58);
+    }
+    flinch_timer_s = 0.0;
+    flinch_strength = 0.0;
+    mixer.update(dt);
+    root_group->updateMatrixWorld(true);
+    skeleton->update();
+    return;
+  }
+
+  root_group->position.set(world_pos.x, world_pos.y, world_pos.z);
+  root_group->rotation.set(0.0, static_cast<double>(yaw_rad), 0.0);
+  root_group->scale.set(1.0, 1.0, 1.0);
+  if (skinned_mesh->material) {
+    skinned_mesh->material->color.setHex(health >= 65.0f ? 0x3fb950 : 0xf0883e);
+  }
+
+  // Drive keyframed walk-sway clip on bones, then inject procedural flinch on bone 1 (Torso).
+  mixer.update(dt);
+  root_group->updateMatrixWorld(true);
+  skeleton->update();
+
+  if (flinch_timer_s > 0.0) {
+    flinch_timer_s = std::max(0.0, flinch_timer_s - dt);
+    const double alpha = std::clamp(
+        (flinch_timer_s / 0.28) * flinch_strength, 0.0, 0.85);
+    // Torso procedural flinch lean (blended onto bone index 1 via blendProceduralBone).
+    const double roll = 0.36 * alpha;
+    const double pitch = -0.24 * alpha;
+    fs::Matrix4 flinch_mat;
+    flinch_mat.makeRotationX(pitch);
+    fs::Matrix4 roll_mat;
+    roll_mat.makeRotationZ(roll);
+    flinch_mat.multiply(roll_mat);
+    fs::Matrix4 procedural;
+    if (skeleton->bones.size() > 1 && skeleton->bones[1]) {
+      procedural.multiplyMatrices(skeleton->bones[1]->matrixWorld, flinch_mat);
+    } else {
+      procedural = flinch_mat;
+    }
+    skeleton->blendProceduralBone(1, procedural, alpha, false);
+    if (flinch_timer_s <= 0.0) {
+      flinch_strength = 0.0;
+    }
+  }
+}
+
 void ShooterPeScene::syncFromWorld(const net::AuthoritativeCellWorld& world,
                                    const net::PredictedClient& client,
                                    bool show_debug_hitboxes,
-                                   double rewind_preview_s) {
+                                   double rewind_preview_s,
+                                   double dt_s) {
   if (!scene || !camera || !dynamic_group) {
     return;
   }
 
   if (!target_geometry) {
-    target_geometry = fs::cylinderGeometry(0.32, 0.32, 1.80, 12, 1, false);
+    target_geometry = createHumanoidSkinnedGeometry();
   }
   if (!grenade_geometry) {
     grenade_geometry = fs::sphereGeometry(0.08, 12, 8);
@@ -356,48 +659,32 @@ void ShooterPeScene::syncFromWorld(const net::AuthoritativeCellWorld& world,
 
   const EntityId local_id = client.localPredictedState().entity_id;
 
-  // 1) Sync remote character/bot target meshes with alive/damaged/dead colors.
+  // 1) Sync remote character/bot skinned humanoid targets with alive/damaged/dead colors.
   std::size_t remote_idx = 0;
   for (const auto& slot : world.players()) {
     const CharacterProxyState& ch = slot.character;
     if (ch.entity_id == local_id) {
       continue;
     }
-    while (target_meshes.size() <= remote_idx) {
-      auto mat = fs::lambert({
-          .color = fs::Color(0x3fb950),
-          .name = "target_bot_cylinder",
-      });
-      auto mesh = fs::make<fs::Mesh>(target_geometry, mat);
-      mesh->name = "target_bot_" + std::to_string(remote_idx);
-      mesh->castShadow = true;
-      mesh->receiveShadow = true;
-      dynamic_group->add(mesh);
+    while (skinned_targets.size() <= remote_idx) {
+      SkinnedTargetRig rig{};
+      auto mesh = createSkinnedHumanoidRig(
+          target_geometry, *dynamic_group, skinned_targets.size(), rig);
       target_meshes.push_back(std::move(mesh));
+      skinned_targets.push_back(std::move(rig));
     }
 
+    auto& rig = skinned_targets[remote_idx];
     auto& mesh = target_meshes[remote_idx];
     mesh->visible = true;
+    rig.root_group->visible = true;
 
-    if (!ch.alive || ch.health <= 0.0f) {
-      mesh->position.set(ch.position.x, ch.position.y + 0.28, ch.position.z);
-      mesh->rotation.set(1.45, static_cast<double>(ch.yaw_rad), 0.0);
-      mesh->scale.set(1.0, 0.35, 1.0);
-      if (mesh->material) {
-        mesh->material->color.setHex(0x484f58);
-      }
-    } else {
-      mesh->position.set(ch.position.x, ch.position.y + 0.90, ch.position.z);
-      mesh->rotation.set(0.0, static_cast<double>(ch.yaw_rad), 0.0);
-      mesh->scale.set(1.0, 1.0, 1.0);
-      if (mesh->material) {
-        if (ch.health >= 65.0f) {
-          mesh->material->color.setHex(0x3fb950);
-        } else {
-          mesh->material->color.setHex(0xf0883e);
-        }
-      }
+    const bool alive = (ch.alive && ch.health > 0.0f);
+    if (rig.last_health > ch.health + 0.5f && alive) {
+      rig.triggerFlinch(static_cast<double>(rig.last_health - ch.health));
     }
+    rig.last_health = static_cast<double>(ch.health);
+    rig.advance(dt_s, ch.health, alive, ch.position, ch.yaw_rad);
 
     mesh->userData["entity_id"] = static_cast<double>(ch.entity_id);
     mesh->userData["health"] = static_cast<double>(ch.health);
@@ -407,6 +694,7 @@ void ShooterPeScene::syncFromWorld(const net::AuthoritativeCellWorld& world,
   }
   for (std::size_t i = remote_idx; i < target_meshes.size(); ++i) {
     target_meshes[i]->visible = false;
+    skinned_targets[i].root_group->visible = false;
   }
 
   // 2) Sync active grenade spheres.
@@ -752,49 +1040,40 @@ void ShooterPeScene::processCombatEvents(
 void ShooterPeScene::syncFromRemoteEntities(const net::PredictedClient& client,
                                             const spatial::Bvh3D* world_bvh,
                                             bool show_debug_hitboxes,
-                                            double rewind_preview_s) {
+                                            double rewind_preview_s,
+                                            double dt_s) {
   (void)rewind_preview_s;
   if (!scene || !camera || !dynamic_group) {
     return;
   }
 
   if (!target_geometry) {
-    target_geometry = fs::cylinderGeometry(0.32, 0.32, 1.80, 12, 1, false);
+    target_geometry = createHumanoidSkinnedGeometry();
   }
 
   const auto& remote = client.remoteEntities();
   for (std::size_t i = 0; i < remote.size(); ++i) {
     const net::ReplicatedEntityState& ch = remote[i];
-    while (target_meshes.size() <= i) {
-      auto mat = fs::lambert({
-          .color = fs::Color(0x3fb950),
-          .name = "target_bot_cylinder",
-      });
-      auto mesh = fs::make<fs::Mesh>(target_geometry, mat);
-      mesh->name = "target_bot_" + std::to_string(i);
-      mesh->castShadow = true;
-      mesh->receiveShadow = true;
-      dynamic_group->add(mesh);
+    while (skinned_targets.size() <= i) {
+      SkinnedTargetRig rig{};
+      auto mesh = createSkinnedHumanoidRig(
+          target_geometry, *dynamic_group, skinned_targets.size(), rig);
       target_meshes.push_back(std::move(mesh));
+      skinned_targets.push_back(std::move(rig));
     }
 
+    auto& rig = skinned_targets[i];
     auto& mesh = target_meshes[i];
     mesh->visible = true;
-    if (!ch.alive || ch.health <= 0.0f) {
-      mesh->position.set(ch.position.x, ch.position.y + 0.28, ch.position.z);
-      mesh->rotation.set(1.45, static_cast<double>(ch.yaw_rad), 0.0);
-      mesh->scale.set(1.0, 0.35, 1.0);
-      if (mesh->material) {
-        mesh->material->color.setHex(0x484f58);
-      }
-    } else {
-      mesh->position.set(ch.position.x, ch.position.y + 0.90, ch.position.z);
-      mesh->rotation.set(0.0, static_cast<double>(ch.yaw_rad), 0.0);
-      mesh->scale.set(1.0, 1.0, 1.0);
-      if (mesh->material) {
-        mesh->material->color.setHex(ch.health >= 65.0f ? 0x3fb950 : 0xf0883e);
-      }
+    rig.root_group->visible = true;
+
+    const bool alive = (ch.alive && ch.health > 0.0f);
+    if (rig.last_health > ch.health + 0.5f && alive) {
+      rig.triggerFlinch(static_cast<double>(rig.last_health - ch.health));
     }
+    rig.last_health = static_cast<double>(ch.health);
+    rig.advance(dt_s, ch.health, alive, ch.position, ch.yaw_rad);
+
     mesh->userData["entity_id"] = static_cast<double>(ch.entity_id);
     mesh->userData["health"] = static_cast<double>(ch.health);
     mesh->userData["armor"] = static_cast<double>(ch.armor);
@@ -802,6 +1081,7 @@ void ShooterPeScene::syncFromRemoteEntities(const net::PredictedClient& client,
   }
   for (std::size_t i = remote.size(); i < target_meshes.size(); ++i) {
     target_meshes[i]->visible = false;
+    skinned_targets[i].root_group->visible = false;
   }
 
   // Active grenades are not carried in base delta snapshots; keep prior spheres hidden.

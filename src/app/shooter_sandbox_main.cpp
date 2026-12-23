@@ -7,9 +7,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 
 #if SH_HAS_PROGRESSIVE_ENGINE
+#include "ai/tactical_ai_alife.hpp"
 #include "audio/spatial3d.h"
 #include "engine/engine.h"
 #include "engine/renderer.h"
@@ -20,6 +22,7 @@
 #include "platform/frame.h"
 #include "platform/plat.h"
 #include "platform/sdl/sdl_host.h"
+#include "render/combat_hud.hpp"
 
 #include <memory>
 #include <vector>
@@ -27,6 +30,12 @@
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
+
+struct EntityHealthSnapshot {
+  float health = 100.0f;
+  float armor = 50.0f;
+  bool alive = true;
+};
 
 struct SandboxApp {
   shooter::spatial::Bvh3D bvh;
@@ -40,6 +49,15 @@ struct SandboxApp {
   std::unique_ptr<fs::audio::SpatialAudioEngine> audio;
   fs::Renderer renderer;
   fs::dom::El canvas;
+
+  shooter::render::CombatHudState hud_state;
+  shooter::render::CombatHudRenderer hud;
+  bool hud_initialized = false;
+
+  shooter::ai::ALifeWorldSimulator alife;
+  bool alife_initialized = false;
+  bool alife_enabled = true;
+  std::size_t last_alife_event_count = 0;
 
   shooter::EntityId local_player_id = shooter::kInvalidEntityId;
   std::uint32_t sim_tick = 1;
@@ -66,6 +84,10 @@ struct SandboxApp {
   std::size_t total_ricochets = 0;
   std::size_t total_detonations = 0;
 
+  std::unordered_map<shooter::EntityId, EntityHealthSnapshot> prev_entity_health;
+  float prev_local_health = 100.0f;
+  double damage_flash_cooldown_s = 0.0;
+
   void configureNetworkLatency(std::uint16_t rtt_ms) {
     emulated_rtt_ms = rtt_ms;
     shooter::net::NetEmulationConfig cfg{};
@@ -90,6 +112,12 @@ struct SandboxApp {
             static_cast<double>(w) / static_cast<double>(h);
         pe_scene.camera->updateProjectionMatrix();
       }
+      if (hud_initialized) {
+        hud.resize(w, h);
+      } else {
+        hud.init(w, h);
+        hud_initialized = true;
+      }
     }
   }
 
@@ -113,6 +141,23 @@ struct SandboxApp {
           configureNetworkLatency(next_rtt);
         } else if (ev.code == "KeyH") {
           show_hitboxes = !show_hitboxes;
+        } else if (ev.code == "KeyT") {
+          if (alife_initialized) {
+            alife_enabled = true;
+            const std::uint32_t target_node =
+                alife.nodes().empty() ? 1u : alife.nodes()[0].id;
+            alife.spawnSquad(shooter::ai::FactionId::Raider,
+                             target_node,
+                             3,
+                             shooter::ai::SquadGoal::AssaultNode);
+            hud_state.pushKillFeed("A-LIFE: Raider assault squad triggered");
+          }
+        } else if (ev.code == "KeyL") {
+          if (alife_initialized) {
+            alife_enabled = !alife_enabled;
+            hud_state.pushKillFeed(alife_enabled ? "A-LIFE: SIMULATION ON"
+                                                 : "A-LIFE: SIMULATION PAUSED");
+          }
         } else if (ev.code == "Escape") {
           if (fs::dom::pointerLockElement() == canvas) {
             fs::dom::exitPointerLock();
@@ -219,12 +264,138 @@ struct SandboxApp {
     return cmd;
   }
 
+  void initALife(const shooter::ArenaGeometrySpec& spec) {
+    alife.clear();
+    const std::uint32_t n_south = alife.addNode(
+        "arena_south", {0.0, 0.0, 12.0}, 10.0, shooter::ai::FactionId::Neutral);
+    const std::uint32_t n_west = alife.addNode(
+        "arena_west_cover", {-10.0, 0.0, -6.0}, 10.0, shooter::ai::FactionId::Duty);
+    const std::uint32_t n_east = alife.addNode(
+        "arena_east_cover", {10.0, 0.0, -6.0}, 10.0, shooter::ai::FactionId::Stalker);
+    const std::uint32_t n_north = alife.addNode(
+        "arena_north_lane", {0.0, 0.0, -22.0}, 10.0, shooter::ai::FactionId::Neutral);
+    const std::uint32_t n_outer_n = alife.addNode(
+        "outer_north_ridge", {0.0, 0.0, -135.0}, 16.0, shooter::ai::FactionId::Raider);
+    const std::uint32_t n_outer_e = alife.addNode(
+        "outer_east_outpost", {135.0, 0.0, 8.0}, 16.0, shooter::ai::FactionId::Duty);
+
+    alife.connectBidirectional(n_south, n_west);
+    alife.connectBidirectional(n_south, n_east);
+    alife.connectBidirectional(n_west, n_north);
+    alife.connectBidirectional(n_east, n_north);
+    alife.connectBidirectional(n_west, n_east);
+    alife.connectBidirectional(n_north, n_outer_n);
+    alife.connectBidirectional(n_south, n_outer_e);
+
+    // Online tactical squads near arena cover (within online switch radius of player spawn).
+    alife.spawnSquad(shooter::ai::FactionId::Stalker,
+                     n_east,
+                     2,
+                     shooter::ai::SquadGoal::HoldNode);
+    alife.spawnSquad(shooter::ai::FactionId::Duty,
+                     n_west,
+                     2,
+                     shooter::ai::SquadGoal::AssaultNode);
+    // Offline squads roaming distant outer nodes (beyond switch_offline_m).
+    alife.spawnSquad(shooter::ai::FactionId::Raider,
+                     n_outer_n,
+                     3,
+                     shooter::ai::SquadGoal::PatrolRoute);
+    alife.spawnSquad(shooter::ai::FactionId::Duty,
+                     n_outer_e,
+                     3,
+                     shooter::ai::SquadGoal::PatrolRoute);
+
+    alife.setOnlineSwitchDistances(48.0, 72.0);
+    (void)spec;
+    alife_initialized = true;
+    alife_enabled = true;
+    last_alife_event_count = 0;
+    hud_state.pushKillFeed("A-LIFE: 2 online / 2 offline squads initialized");
+  }
+
+  void recordHitFeedback(const shooter::CharacterProxyState& local_state,
+                         shooter::EntityId local_id,
+                         const shooter::combat::ProjectileImpactEvent& imp,
+                         bool target_died,
+                         bool headshot) {
+    if (!imp.hit_character) {
+      return;
+    }
+    if (imp.owner_id == local_id && imp.hit_entity_id != local_id) {
+      auto prev_it = prev_entity_health.find(imp.hit_entity_id);
+      const bool hit_armor = (prev_it != prev_entity_health.end() &&
+                              prev_it->second.armor > 0.0f);
+      shooter::render::HitMarkerKind kind = shooter::render::HitMarkerKind::Body;
+      if (target_died) {
+        kind = shooter::render::HitMarkerKind::Kill;
+        hud_state.triggerHitMarker(kind, 0.34);
+        const std::string text =
+            headshot ? "YOU [HEADSHOT] -> TARGET" : "YOU -> TARGET";
+        hud_state.pushKillFeed(text, headshot);
+      } else if (headshot) {
+        kind = shooter::render::HitMarkerKind::Headshot;
+        hud_state.triggerHitMarker(kind);
+      } else if (hit_armor) {
+        kind = shooter::render::HitMarkerKind::Armor;
+        hud_state.triggerHitMarker(kind);
+      } else {
+        kind = shooter::render::HitMarkerKind::Body;
+        hud_state.triggerHitMarker(kind);
+      }
+    } else if (imp.hit_entity_id == local_id) {
+      shooter::Vec3 src = imp.point;
+      if (imp.owner_id != shooter::kInvalidEntityId) {
+        if (const auto* attacker = server.findPlayer(imp.owner_id)) {
+          src = attacker->character.position;
+        }
+      }
+      const shooter::Vec3 delta = src - local_state.position;
+      const double sy = std::sin(static_cast<double>(local_state.yaw_rad));
+      const double cy = std::cos(static_cast<double>(local_state.yaw_rad));
+      const shooter::Vec3 fwd{-sy, 0.0, -cy};
+      const shooter::Vec3 right{cy, 0.0, -sy};
+      const double fwd_d = delta.x * fwd.x + delta.z * fwd.z;
+      const double right_d = delta.x * right.x + delta.z * right.z;
+      const double rel_angle = std::atan2(right_d, fwd_d);
+      const double intensity =
+          std::clamp(static_cast<double>(imp.damage) / 45.0, 0.35, 1.0);
+      hud_state.addDamageDirection(rel_angle, intensity);
+    }
+  }
+
+  void updatePrevHealthMaps() {
+    prev_entity_health.clear();
+    if (udp_client && udp_client->isSocketOpen()) {
+      const auto& pred = udp_client->predicted();
+      prev_entity_health[pred.localPredictedState().entity_id] =
+          EntityHealthSnapshot{pred.localPredictedState().health,
+                               pred.localPredictedState().armor,
+                               pred.localPredictedState().alive};
+      for (const auto& e : pred.remoteEntities()) {
+        prev_entity_health[e.entity_id] = EntityHealthSnapshot{e.health, e.armor, e.alive};
+      }
+    } else {
+      for (const auto& slot : server.players()) {
+        prev_entity_health[slot.character.entity_id] =
+            EntityHealthSnapshot{slot.character.health,
+                                 slot.character.armor,
+                                 slot.character.alive};
+      }
+    }
+  }
+
   void stepFixedTick() {
     const shooter::InputCmd raw_cmd = buildInputCommand();
     if (udp_client && udp_client->isSocketOpen()) {
       (void)udp_client->sendInputTick(raw_cmd, bvh, shooter::kFixedDt, sim_time_s);
+      const std::size_t before = pending_combat_events.size();
       udp_client->poll(sim_time_s, bvh, pending_combat_events);
-      for (const auto& ev : pending_combat_events) {
+      const shooter::EntityId local_id = udp_client->localEntityId();
+      const shooter::CharacterProxyState& local_state =
+          udp_client->predicted().localPredictedState();
+      for (std::size_t ei = before; ei < pending_combat_events.size(); ++ei) {
+        const auto& ev = pending_combat_events[ei];
         total_impacts += ev.impacts.size();
         total_detonations += ev.detonations.size();
         for (const auto& imp : ev.impacts) {
@@ -237,8 +408,11 @@ struct SandboxApp {
           if (imp.ricocheted) {
             ++total_ricochets;
           }
+          const bool headshot = (imp.hit_zone == shooter::HitZone::Head);
+          recordHitFeedback(local_state, local_id, imp, false, headshot);
         }
       }
+      updatePrevHealthMaps();
       ++sim_tick;
       sim_time_s += shooter::kFixedDt;
       return;
@@ -264,6 +438,25 @@ struct SandboxApp {
       }
     }
 
+    if (alife_initialized && alife_enabled) {
+      alife.step(shooter::kFixedDt,
+                 client.localPredictedState().position,
+                 &server,
+                 &bvh);
+      const auto& events = alife.recentEvents();
+      if (events.size() > last_alife_event_count) {
+        const std::size_t start =
+            events.size() > 3u ? (events.size() - 3u) : 0u;
+        for (std::size_t i = std::max(last_alife_event_count, start);
+             i < events.size();
+             ++i) {
+          hud_state.pushKillFeed("A-LIFE: " + events[i].summary);
+        }
+        last_alife_event_count = events.size();
+      }
+    }
+
+    const auto& local_state = client.localPredictedState();
     server.stepTick();
     for (const auto& imp : server.lastTickImpacts()) {
       ++total_impacts;
@@ -276,15 +469,24 @@ struct SandboxApp {
       if (imp.ricocheted) {
         ++total_ricochets;
       }
+      bool target_died = false;
+      if (imp.hit_character && imp.hit_entity_id != local_player_id) {
+        const auto* target = server.findPlayer(imp.hit_entity_id);
+        target_died = (target == nullptr || !target->character.alive ||
+                       target->character.health <= 0.0f);
+      }
+      const bool headshot = (imp.hit_zone == shooter::HitZone::Head);
+      recordHitFeedback(local_state, local_player_id, imp, target_died, headshot);
     }
+    prev_local_health = local_state.health;
     total_detonations += server.lastTickDetonations().size();
 
     // Feed local authoritative combat events into 3D VFX and spatial audio.
     {
       const shooter::Vec3 eye_pos{
-          client.localPredictedState().position.x,
-          client.localPredictedState().position.y + 1.62,
-          client.localPredictedState().position.z};
+          local_state.position.x,
+          local_state.position.y + 1.62,
+          local_state.position.z};
       const shooter::Vec3 fwd = shooter::lookDirection(
           static_cast<double>(yaw_rad), static_cast<double>(pitch_rad));
       pe_scene.processCombatEvents(server.lastTickShots(),
@@ -316,8 +518,75 @@ struct SandboxApp {
       }
     }
 
+    updatePrevHealthMaps();
     ++sim_tick;
     sim_time_s += shooter::kFixedDt;
+  }
+
+  void updateHudState(double dt_s) {
+    const bool networked = (udp_client != nullptr && udp_client->isSocketOpen());
+    const shooter::net::PredictedClient& pred =
+        networked ? udp_client->predicted() : client;
+    const auto& ch = pred.localPredictedState();
+    const auto& ws = pred.localWeaponState();
+    const auto& spec = shooter::weapons::findWeaponPreset(ws.weapon_id);
+    const double phase_dur =
+        (ws.phase == shooter::weapons::WeaponPhase::ReloadingEmpty)
+            ? spec.reload_empty_s
+            : spec.reload_tactical_s;
+
+    hud_state.health = ch.health;
+    hud_state.max_health = 100.0f;
+    hud_state.armor = ch.armor;
+    hud_state.max_armor = 50.0f;
+    switch (ws.weapon_id) {
+      case 2:
+        hud_state.weapon_name = "PISTOL 9MM";
+        break;
+      case 3:
+        hud_state.weapon_name = "DMR 7.62";
+        break;
+      case 1:
+      default:
+        hud_state.weapon_name = "CARBINE 5.56";
+        break;
+    }
+    hud_state.fire_mode = ws.fire_mode;
+    hud_state.weapon_phase = ws.phase;
+    hud_state.ammo_in_mag = ws.ammo_in_mag;
+    hud_state.round_in_chamber = ws.round_in_chamber;
+    hud_state.reserve_ammo = ws.reserve_ammo;
+    if (ws.phase == shooter::weapons::WeaponPhase::ReloadingTactical ||
+        ws.phase == shooter::weapons::WeaponPhase::ReloadingEmpty) {
+      hud_state.reload_progress =
+          std::clamp(1.0 - ws.phase_timer_s / std::max(0.05, phase_dur), 0.0, 1.0);
+    } else {
+      hud_state.reload_progress = 0.0;
+    }
+    hud_state.ads_alpha = ws.ads_alpha;
+    const double base_spread =
+        spec.spread_hip_base_rad * (1.0 - ws.ads_alpha) +
+        spec.spread_ads_base_rad * ws.ads_alpha;
+    hud_state.effective_spread_rad = base_spread + ws.spread_bloom_rad;
+    hud_state.is_networked_udp = networked;
+    hud_state.rtt_ms = networked
+                           ? std::clamp(udp_client->measuredRttMs(), 0.0, 9999.0)
+                           : static_cast<double>(emulated_rtt_ms);
+    hud_state.aoi_entity_count =
+        networked ? (pred.remoteEntities().size() + 1u)
+                  : server.players().size();
+    if (alife_initialized) {
+      hud_state.alife_online_squads = alife.onlineSquadCount();
+      hud_state.alife_offline_squads = alife.offlineSquadCount();
+    } else {
+      hud_state.alife_online_squads = 0;
+      hud_state.alife_offline_squads = 0;
+    }
+
+    hud_state.step(dt_s);
+    if (hud_initialized) {
+      hud.paint(hud_state);
+    }
   }
 
   void updateTitle() {
@@ -330,18 +599,20 @@ struct SandboxApp {
     const std::uint16_t rtt_ms =
         networked ? static_cast<std::uint16_t>(std::clamp(udp_client->measuredRttMs(), 0.0, 9999.0))
                   : emulated_rtt_ms;
-    char buf[256];
+    char buf[320];
     std::snprintf(
         buf,
         sizeof(buf),
-        "Progressive Engine Shooter Sandbox | FPS: %.0f | RTT: %u ms | Ammo: %u/%u | Hits: %zu | Recon: %.3f m | Hitbox: %s",
+        "Progressive Engine Shooter Sandbox | FPS: %.0f | RTT: %u ms | Ammo: %u/%u | Hits: %zu | Recon: %.3f m | Hitbox: %s | ALife: %zu/%zu",
         fps_ema,
         static_cast<unsigned>(rtt_ms),
         static_cast<unsigned>(ws.ammo_in_mag),
         static_cast<unsigned>(ws.reserve_ammo),
         total_character_hits,
         pred.lastReconciliationErrorMeters(),
-        show_hitboxes ? "ON" : "OFF");
+        show_hitboxes ? "ON" : "OFF",
+        hud_state.alife_online_squads,
+        hud_state.alife_offline_squads);
     fs::sdl::setTitle(buf);
     (void)rewind_s;
   }
@@ -396,9 +667,9 @@ struct SandboxApp {
                                      audio.get());
       }
       pending_combat_events.clear();
-      pe_scene.syncFromRemoteEntities(pred, &bvh, show_hitboxes, 0.0);
+      pe_scene.syncFromRemoteEntities(pred, &bvh, show_hitboxes, 0.0, dt_s);
     } else {
-      pe_scene.syncFromWorld(server, client, show_hitboxes, rewind_preview_s);
+      pe_scene.syncFromWorld(server, client, show_hitboxes, rewind_preview_s, dt_s);
     }
 
     pe_scene.vfx.step(dt_s);
@@ -419,6 +690,8 @@ struct SandboxApp {
     if (pe_scene.scene && pe_scene.camera) {
       renderer.render(*pe_scene.scene, *pe_scene.camera);
     }
+
+    updateHudState(dt_s);
 
     title_timer_s += dt_s;
     if (title_timer_s >= 0.20) {
@@ -494,6 +767,7 @@ int main(int argc, char** argv) {
       audio_engine->registerDefaultCombatClips();
       app->audio = std::move(audio_engine);
     }
+    app->hud.installSdlOverlay();
   }
 
   if (!connect_addr.empty()) {
@@ -501,6 +775,9 @@ int main(int argc, char** argv) {
     if (!shooter::net::parseUdpEndpoint(connect_addr, ep)) {
       std::fprintf(stderr, "[sh_sandbox] invalid --connect endpoint: %s\n",
                    connect_addr.c_str());
+      if (!headless_mode) {
+        app->hud.uninstallSdlOverlay();
+      }
       fs::sdl::close();
       return 1;
     }
@@ -509,6 +786,9 @@ int main(int argc, char** argv) {
     if (!app->udp_client->connect(ep, 0, &conn_why)) {
       std::fprintf(stderr, "[sh_sandbox] failed to connect to %s: %s\n",
                    connect_addr.c_str(), conn_why.c_str());
+      if (!headless_mode) {
+        app->hud.uninstallSdlOverlay();
+      }
       fs::sdl::close();
       return 1;
     }
@@ -523,6 +803,7 @@ int main(int argc, char** argv) {
     app->server.spawnPatrolBot(spec.bot_patrol_65m_a, spec.bot_patrol_65m_b, 4.8, 1);
     app->client.init(app->local_player_id, spec.player_spawn_pos);
     app->configureNetworkLatency(0);
+    app->initALife(spec);
   }
 
   app->attachInputHandlers();
@@ -532,6 +813,7 @@ int main(int argc, char** argv) {
   } else {
     app->pe_scene.syncFromWorld(app->server, app->client, app->show_hitboxes, 0.0);
   }
+  app->updateHudState(0.0);
 
   fs::plat::requestAnimationFrame([app_ptr = app.get()](double now_ms) {
     app_ptr->onFrame(now_ms);
@@ -558,6 +840,9 @@ int main(int argc, char** argv) {
 
   if (app->udp_client) {
     app->udp_client->disconnect();
+  }
+  if (!headless_mode) {
+    app->hud.uninstallSdlOverlay();
   }
   if (app->audio) {
     app->audio->shutdown();

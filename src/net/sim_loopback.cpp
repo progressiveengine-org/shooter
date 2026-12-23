@@ -468,6 +468,89 @@ EntityId AuthoritativeCellWorld::spawnPatrolBot(const Vec3& patrol_a,
   return id;
 }
 
+EntityId AuthoritativeCellWorld::spawnPlayerWithId(EntityId explicit_id,
+                                                   const Vec3& pos,
+                                                   std::uint8_t team_id) {
+  if (explicit_id >= next_entity_id_) {
+    next_entity_id_ = explicit_id + 1;
+  }
+  PlayerSlot slot{};
+  slot.character.entity_id = explicit_id;
+  slot.character.position = pos;
+  slot.character.velocity = {};
+  slot.character.yaw_rad = 0.0f;
+  slot.character.pitch_rad = 0.0f;
+  slot.character.stance = Stance::Standing;
+  slot.character.grounded = true;
+  slot.character.health = 100.0f;
+  slot.character.armor = 50.0f;
+  slot.character.alive = true;
+  slot.character.team_id = team_id;
+  slot.primary_weapon =
+      weapons::makeInitialWeaponState(weapons::presetCarbine556(), 120);
+  slot.secondary_weapon =
+      weapons::makeInitialWeaponState(weapons::presetPistol9mm(), 60);
+  slot.active_slot = 0;
+  slot.last_input_seq = 0;
+  slot.is_bot = false;
+  players_.push_back(slot);
+  return explicit_id;
+}
+
+EntityId AuthoritativeCellWorld::spawnPatrolBotWithId(EntityId explicit_id,
+                                                      const Vec3& patrol_a,
+                                                      const Vec3& patrol_b,
+                                                      double speed_mps,
+                                                      std::uint8_t team_id) {
+  if (explicit_id >= next_entity_id_) {
+    next_entity_id_ = explicit_id + 1;
+  }
+  PlayerSlot slot{};
+  slot.character.entity_id = explicit_id;
+  slot.character.position = patrol_a;
+  slot.character.velocity = {};
+  slot.character.yaw_rad = yawFromDirectionXZ(patrol_b - patrol_a);
+  slot.character.pitch_rad = 0.0f;
+  slot.character.stance = Stance::Standing;
+  slot.character.grounded = true;
+  slot.character.health = 100.0f;
+  slot.character.armor = 50.0f;
+  slot.character.alive = true;
+  slot.character.team_id = team_id;
+  slot.primary_weapon =
+      weapons::makeInitialWeaponState(weapons::presetCarbine556(), 120);
+  slot.secondary_weapon =
+      weapons::makeInitialWeaponState(weapons::presetPistol9mm(), 60);
+  slot.active_slot = 0;
+  slot.last_input_seq = 0;
+  slot.is_bot = true;
+  slot.bot_patrol_a = patrol_a;
+  slot.bot_patrol_b = patrol_b;
+  slot.bot_speed_mps = std::max(0.0, speed_mps);
+  slot.bot_heading_to_b = true;
+  players_.push_back(slot);
+  return explicit_id;
+}
+
+void AuthoritativeCellWorld::insertPlayerSlot(const PlayerSlot& slot) {
+  if (slot.character.entity_id >= next_entity_id_) {
+    next_entity_id_ = slot.character.entity_id + 1;
+  }
+  players_.push_back(slot);
+}
+
+bool AuthoritativeCellWorld::extractPlayerSlot(EntityId player_id, PlayerSlot& out_slot) {
+  pending_inputs_.erase(player_id);
+  for (std::size_t i = 0; i < players_.size(); ++i) {
+    if (players_[i].character.entity_id == player_id) {
+      out_slot = players_[i];
+      players_.erase(players_.begin() + static_cast<std::ptrdiff_t>(i));
+      return true;
+    }
+  }
+  return false;
+}
+
 bool AuthoritativeCellWorld::removePlayer(EntityId player_id) {
   pending_inputs_.erase(player_id);
   for (std::size_t i = 0; i < players_.size(); ++i) {

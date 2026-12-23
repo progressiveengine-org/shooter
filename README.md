@@ -13,7 +13,7 @@ C++26 shooter game mechanics laboratory and MMO-scale gameplay/networking incuba
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/ROADMAP.md](docs/ROADMAP.md) for the full clean-room technical specification and milestone roadmap.
 
-## Implemented Core Modules (Steps 1 & 2)
+## Implemented Core Modules (Steps 1–3)
 
 - `src/core/shooter_types.hpp` — shared Y-up double-precision math, collision layers, `MaterialSurfaceId`, `HitZone`, `InputCmd`, `IImpactBallistics`, and `ICharacterProxy` contracts.
 - `src/spatial/bvh3d.{hpp,cpp}` — allocation-free 3D binned-SAH BVH with layer masks, `raycast`, `raycastAll`, `anyHit`, analytic `sweepSphere`, `overlapAabb`, and direct Progressive Engine `BufferGeometry` / `gltf::Model` (`FS_COLLIDER`/`FS_DRIVABLE`) ingestion.
@@ -21,7 +21,9 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/ROADMAP.md](docs/ROAD
 - `src/combat/ballistics_and_grenades.{hpp,cpp}` — SoA ballistic `ProjectilePool` (drag, gravity, multi-wall penetration, ricochet via `IImpactBallistics`) and 3D bouncing `GrenadeSim` with BVH cover-occluded blast damage.
 - `src/net/{bitstream,hitbox_history,sim_loopback}.{hpp,cpp}` — compact binary bitstream (~29.5 B/entity full snapshots), 12-capsule humanoid proxy & circular `HitboxHistory`, headless 60 Hz `AuthoritativeCellWorld` with RTT Lag Compensation and AoI filtering, `LoopbackNetChannel`, and `PredictedClient`.
 - `src/net/{udp_transport,net_protocol,dedicated_server}.{hpp,cpp}` & `src/app/shooter_server_main.cpp` — non-blocking IPv4 UDP transport, delta-compressed binary snapshots (~9 B/unchanged entity), combat event replication, live headless **`sh_server`**, and `UdpShooterClient` (verified on 2-client matches and 200-entity MMO stress benchmarks).
-- `src/render/{combat_vfx,pe_shooter_scene}.{hpp,cpp}` & `src/app/shooter_sandbox_main.cpp` — instanced bullet impact decals, sparks/debris/casings, decaying tracers, dynamic muzzle/explosion `PointLight`, 3D spatial combat audio via Progressive Engine's `fs::audio::SpatialAudioEngine` (wall occlusion, indoor reverb, speed-of-sound delay, supersonic bullet crack), optional `--glb <path.glb>` level loading, and live UDP multiplayer (`--connect host:port`) in **`sh_sandbox`**.
+- `src/net/cell_cluster.{hpp,cpp}` — clean-room multi-cell MMO spatial sharding coordinator (`Cell` partitioning, boundary `GhostEntity` mirroring, hysteresis-guarded seamless player handoff, cross-cell ballistic projectile transfer, and dynamic X-boundary load rebalancing).
+- `src/ai/tactical_ai_alife.{hpp,cpp}` — BVH-aware `TacticalCombatBrain` (`Patrol`/`SeekCover`/`PeekAndFire`/`Suppress`/`ReloadInCover`/`Flank` + cover-flushing grenades) and persistent offline/online `ALifeWorldSimulator` with faction skirmishes and hysteresis materialization.
+- `src/render/{combat_vfx,combat_hud,pe_shooter_scene}.{hpp,cpp}` & `src/app/shooter_sandbox_main.cpp` — hybrid GPU `fs::SkinnedMesh` targets (`AnimationMixer` + procedural flinch blending), instanced impact decals/particles/tracers, dynamic muzzle/explosion `PointLight`, 3D spatial combat audio via `fs::audio::SpatialAudioEngine`, vector `CombatHudRenderer` over `fs::sdlOverlayHook`, optional `--glb <path.glb>` level loading, and live UDP multiplayer (`--connect host:port`) in **`sh_sandbox`**.
 
 ## License
 
@@ -62,4 +64,4 @@ ctest --test-dir build --output-on-failure
 ./build/sh_sandbox --glb /path/to/building.glb
 ```
 
-Controls: `WASD` move, `Shift` sprint, `Ctrl` crouch, `Space` jump, click window to lock mouse, `LMB` fire, `RMB` ADS, `R` reload, `G` throw grenade, `B` fire mode, `1`/`2` switch weapon, `P` cycle emulated RTT (`0 / 50 / 150 ms` in loopback mode), `H` toggle live + rewound server hitbox overlay, `Esc` release pointer / quit.
+Controls: `WASD` move, `Shift` sprint, `Ctrl` crouch, `Space` jump, click window to lock mouse, `LMB` fire, `RMB` ADS, `R` reload, `G` throw grenade, `B` fire mode, `1`/`2` switch weapon, `P` cycle emulated RTT (`0 / 50 / 150 ms` in loopback mode), `H` toggle live + rewound server hitbox overlay, `T` spawn A-Life Raider squad, `L` toggle A-Life simulation, `Esc` release pointer / quit.
