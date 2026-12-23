@@ -1,0 +1,3 @@
+[submodule "external/progressive-engine"]
+	path = external/progressive-engine
+	url = https://github.com/progressiveengine-org/progressive-engine.git

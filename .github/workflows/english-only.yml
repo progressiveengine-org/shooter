@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+name: English-Only Policy
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+jobs:
+  english-only:
+    name: Enforce English-only repository policy
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check all tracked files and paths
+        run: python3 tools/check_english_only.py --all
+
+      - name: Check commit messages
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            RANGE="${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}"
+          elif [ "${{ github.event.before }}" != "0000000000000000000000000000000000000000" ]; then
+            RANGE="${{ github.event.before }}..${{ github.sha }}"
+          else
+            RANGE="${{ github.sha }}"
+          fi
+          python3 tools/check_english_only.py --commit-range "$RANGE"
+
+      - name: Check pull request title and body
+        if: github.event_name == 'pull_request'
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          python3 tools/check_english_only.py --text-env PR_TITLE
+          python3 tools/check_english_only.py --text-env PR_BODY

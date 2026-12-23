@@ -1,0 +1,38 @@
+# Build outputs
+build/
+build-*/
+cmake-build-*/
+.cache/
+compile_commands.json
+
+# Assets / archives / local captures
+*.tar.gz
+*.zip
+*.7z
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db
+
+# Python & tooling
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.mypy_cache/
+
+# Secrets & local environment
+.env
+.env.*
+*.key
+*.pem
+credentials*.json
+token*.json
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*~
