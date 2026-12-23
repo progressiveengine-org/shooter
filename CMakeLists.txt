@@ -17,9 +17,23 @@ option(SH_SANDBOX "Build interactive SDL3 + GLES3 3D sandbox when SDL3 is availa
 
 set(SH_WARN -Wall -Wextra -Wpedantic -Wno-unused-parameter)
 
+set(SH_SDL3_AVAILABLE FALSE)
+if(SH_SANDBOX)
+  find_package(SDL3 QUIET CONFIG)
+  if(TARGET SDL3::SDL3)
+    set(SH_SDL3_AVAILABLE TRUE)
+  endif()
+endif()
+
 set(SH_ENGINE_AVAILABLE FALSE)
 if(SH_WITH_ENGINE AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/external/progressive-engine/CMakeLists.txt")
   set(PE_TESTS OFF CACHE BOOL "Disable Progressive Engine tests in host build" FORCE)
+  set(PE_GAME_NAME "Shooter" CACHE STRING "Progressive Engine host application name" FORCE)
+  if(SH_SDL3_AVAILABLE)
+    set(PE_SDL ON CACHE BOOL "Enable Progressive Engine pe_sdl host target" FORCE)
+  else()
+    set(PE_SDL OFF CACHE BOOL "Disable Progressive Engine pe_sdl host target" FORCE)
+  endif()
   add_subdirectory(external/progressive-engine)
   set(SH_ENGINE_AVAILABLE TRUE)
 endif()
@@ -32,6 +46,10 @@ add_library(shooter_core STATIC
   src/net/bitstream.cpp
   src/net/hitbox_history.cpp
   src/net/sim_loopback.cpp
+  src/net/udp_transport.cpp
+  src/net/net_protocol.cpp
+  src/net/dedicated_server.cpp
+  src/render/combat_vfx.cpp
   src/render/pe_shooter_scene.cpp
 )
 target_include_directories(shooter_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
@@ -43,6 +61,9 @@ target_link_libraries(shooter_core PUBLIC Threads::Threads)
 
 if(SH_ENGINE_AVAILABLE AND TARGET pe_engine)
   target_include_directories(shooter_core SYSTEM PUBLIC "${PE_INCLUDE_DIR}")
+  if(DEFINED PE_CONFIG_INCLUDE_DIR)
+    target_include_directories(shooter_core SYSTEM PUBLIC "${PE_CONFIG_INCLUDE_DIR}")
+  endif()
   if(APPLE)
     target_link_libraries(shooter_core PUBLIC ${PE_LAYERS})
   else()
@@ -54,35 +75,19 @@ else()
   target_compile_definitions(shooter_core PUBLIC SH_HAS_PROGRESSIVE_ENGINE=0)
 endif()
 
-if(SH_SANDBOX AND SH_ENGINE_AVAILABLE AND PE_EGL_FOUND)
-  find_package(SDL3 QUIET CONFIG)
-  set(SH_SDL3_TARGET "")
-  if(TARGET SDL3::SDL3)
-    set(SH_SDL3_TARGET SDL3::SDL3)
-  else()
-    find_package(PkgConfig QUIET)
-    if(PkgConfig_FOUND)
-      pkg_check_modules(SH_SDL3 QUIET IMPORTED_TARGET sdl3)
-      if(SH_SDL3_FOUND)
-        set(SH_SDL3_TARGET PkgConfig::SH_SDL3)
-      endif()
-    endif()
-  endif()
+# Headless dedicated authoritative UDP server (builds without SDL3/display).
+add_executable(sh_server src/app/shooter_server_main.cpp)
+target_link_libraries(sh_server PRIVATE shooter_core)
+target_compile_options(sh_server PRIVATE ${SH_WARN})
 
-  if(SH_SDL3_TARGET)
-    file(GLOB SH_PE_SDL_SOURCES CONFIGURE_DEPENDS "${PE_SDL_DIR}/*.cpp")
-    add_library(sh_pe_sdl STATIC ${SH_PE_SDL_SOURCES})
-    target_include_directories(sh_pe_sdl SYSTEM PUBLIC "${PE_INCLUDE_DIR}")
-    target_link_libraries(sh_pe_sdl PUBLIC ${SH_SDL3_TARGET} pe_platform)
-    target_compile_options(sh_pe_sdl PRIVATE -O1 -Wall -Wextra -Wno-unused-parameter)
-
-    add_executable(sh_sandbox src/app/shooter_sandbox_main.cpp)
-    target_link_libraries(sh_sandbox PRIVATE shooter_core sh_pe_sdl ${SH_SDL3_TARGET})
-    target_compile_options(sh_sandbox PRIVATE ${SH_WARN})
-    message(STATUS "Shooter: building interactive SDL3 sandbox target 'sh_sandbox'")
-  else()
-    message(STATUS "Shooter: SDL3 not found; skipping optional 'sh_sandbox' target")
-  endif()
+# Interactive SDL3 + GLES3 3D sandbox using Progressive Engine's native `pe_sdl`.
+if(SH_SANDBOX AND SH_ENGINE_AVAILABLE AND TARGET pe_sdl)
+  add_executable(sh_sandbox src/app/shooter_sandbox_main.cpp)
+  target_link_libraries(sh_sandbox PRIVATE shooter_core pe_sdl)
+  target_compile_options(sh_sandbox PRIVATE ${SH_WARN})
+  message(STATUS "Shooter: building interactive SDL3 sandbox target 'sh_sandbox' (via pe_sdl)")
+elseif(SH_SANDBOX)
+  message(STATUS "Shooter: SDL3 / pe_sdl not available; skipping optional 'sh_sandbox' target")
 endif()
 
 if(SH_TESTS)
@@ -92,6 +97,7 @@ if(SH_TESTS)
       bvh3d_test
       weapon_combat_test
       net_lagcomp_test
+      net_udp_server_test
       pe_sandbox_render_test)
     add_executable(sh_${t} tests/${t}.cpp)
     target_link_libraries(sh_${t} PRIVATE shooter_core)

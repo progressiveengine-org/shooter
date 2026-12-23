@@ -10,14 +10,19 @@
 #include <unordered_set>
 
 #if SH_HAS_PROGRESSIVE_ENGINE
+#include "audio/spatial3d.h"
 #include "engine/engine.h"
 #include "engine/renderer.h"
 #include "net/bitstream.hpp"
+#include "net/dedicated_server.hpp"
 #include "net/sim_loopback.hpp"
 #include "platform/dom.h"
 #include "platform/frame.h"
 #include "platform/plat.h"
 #include "platform/sdl/sdl_host.h"
+
+#include <memory>
+#include <vector>
 
 namespace {
 
@@ -30,6 +35,9 @@ struct SandboxApp {
   shooter::net::PredictedClient client;
   shooter::net::LoopbackNetChannel c2s_channel;
   shooter::net::LoopbackNetChannel s2c_channel;
+  std::unique_ptr<shooter::net::UdpShooterClient> udp_client;
+  std::vector<shooter::net::ServerCombatEventsPacket> pending_combat_events;
+  std::unique_ptr<fs::audio::SpatialAudioEngine> audio;
   fs::Renderer renderer;
   fs::dom::El canvas;
 
@@ -213,6 +221,29 @@ struct SandboxApp {
 
   void stepFixedTick() {
     const shooter::InputCmd raw_cmd = buildInputCommand();
+    if (udp_client && udp_client->isSocketOpen()) {
+      (void)udp_client->sendInputTick(raw_cmd, bvh, shooter::kFixedDt, sim_time_s);
+      udp_client->poll(sim_time_s, bvh, pending_combat_events);
+      for (const auto& ev : pending_combat_events) {
+        total_impacts += ev.impacts.size();
+        total_detonations += ev.detonations.size();
+        for (const auto& imp : ev.impacts) {
+          if (imp.hit_character) {
+            ++total_character_hits;
+          }
+          if (imp.penetrated) {
+            ++total_penetrations;
+          }
+          if (imp.ricocheted) {
+            ++total_ricochets;
+          }
+        }
+      }
+      ++sim_tick;
+      sim_time_s += shooter::kFixedDt;
+      return;
+    }
+
     const shooter::InputCmd predicted_cmd =
         client.sampleAndPredict(raw_cmd, bvh, shooter::kFixedDt);
 
@@ -248,6 +279,24 @@ struct SandboxApp {
     }
     total_detonations += server.lastTickDetonations().size();
 
+    // Feed local authoritative combat events into 3D VFX and spatial audio.
+    {
+      const shooter::Vec3 eye_pos{
+          client.localPredictedState().position.x,
+          client.localPredictedState().position.y + 1.62,
+          client.localPredictedState().position.z};
+      const shooter::Vec3 fwd = shooter::lookDirection(
+          static_cast<double>(yaw_rad), static_cast<double>(pitch_rad));
+      pe_scene.processCombatEvents(server.lastTickShots(),
+                                   server.lastTickTracers(),
+                                   server.lastTickImpacts(),
+                                   server.lastTickDetonations(),
+                                   bvh,
+                                   eye_pos,
+                                   fwd,
+                                   audio.get());
+    }
+
     // Server -> Client snapshot serialization and loopback delivery.
     {
       const shooter::net::WorldSnapshotPacket snap =
@@ -272,20 +321,26 @@ struct SandboxApp {
   }
 
   void updateTitle() {
-    const auto& ws = client.localWeaponState();
+    const bool networked = (udp_client != nullptr);
+    const shooter::net::PredictedClient& pred =
+        networked ? udp_client->predicted() : client;
+    const auto& ws = pred.localWeaponState();
     const double rewind_s =
         std::clamp(0.5 * static_cast<double>(emulated_rtt_ms) * 0.001, 0.0, 0.45);
+    const std::uint16_t rtt_ms =
+        networked ? static_cast<std::uint16_t>(std::clamp(udp_client->measuredRttMs(), 0.0, 9999.0))
+                  : emulated_rtt_ms;
     char buf[256];
     std::snprintf(
         buf,
         sizeof(buf),
         "Progressive Engine Shooter Sandbox | FPS: %.0f | RTT: %u ms | Ammo: %u/%u | Hits: %zu | Recon: %.3f m | Hitbox: %s",
         fps_ema,
-        static_cast<unsigned>(emulated_rtt_ms),
+        static_cast<unsigned>(rtt_ms),
         static_cast<unsigned>(ws.ammo_in_mag),
         static_cast<unsigned>(ws.reserve_ammo),
         total_character_hits,
-        client.lastReconciliationErrorMeters(),
+        pred.lastReconciliationErrorMeters(),
         show_hitboxes ? "ON" : "OFF");
     fs::sdl::setTitle(buf);
     (void)rewind_s;
@@ -323,7 +378,44 @@ struct SandboxApp {
 
     const double rewind_preview_s =
         std::clamp(0.5 * static_cast<double>(emulated_rtt_ms) * 0.001, 0.0, 0.45);
-    pe_scene.syncFromWorld(server, client, show_hitboxes, rewind_preview_s);
+    if (udp_client && udp_client->isSocketOpen()) {
+      const shooter::net::PredictedClient& pred = udp_client->predicted();
+      const shooter::Vec3 eye_pos{pred.localPredictedState().position.x,
+                                  pred.localPredictedState().position.y + 1.62,
+                                  pred.localPredictedState().position.z};
+      const shooter::Vec3 fwd = shooter::lookDirection(
+          static_cast<double>(yaw_rad), static_cast<double>(pitch_rad));
+      for (const auto& ev : pending_combat_events) {
+        pe_scene.processCombatEvents(ev.shots,
+                                     ev.tracers,
+                                     ev.impacts,
+                                     ev.detonations,
+                                     bvh,
+                                     eye_pos,
+                                     fwd,
+                                     audio.get());
+      }
+      pending_combat_events.clear();
+      pe_scene.syncFromRemoteEntities(pred, &bvh, show_hitboxes, 0.0);
+    } else {
+      pe_scene.syncFromWorld(server, client, show_hitboxes, rewind_preview_s);
+    }
+
+    pe_scene.vfx.step(dt_s);
+    pe_scene.vfx.syncToScene();
+
+    if (audio && audio->initialized() && pe_scene.camera) {
+      fs::audio::Listener3D listener{};
+      listener.position = fs::Vector3(pe_scene.camera->position.x,
+                                      pe_scene.camera->position.y,
+                                      pe_scene.camera->position.z);
+      listener.forward = fs::Vector3(0.0, 0.0, -1.0);
+      pe_scene.camera->getWorldDirection(listener.forward);
+      listener.up = fs::Vector3(0.0, 1.0, 0.0);
+      audio->setListener(listener);
+      audio->updateAll();
+    }
+
     if (pe_scene.scene && pe_scene.camera) {
       renderer.render(*pe_scene.scene, *pe_scene.camera);
     }
@@ -342,19 +434,25 @@ struct SandboxApp {
 
 int main(int argc, char** argv) {
   std::string glb_path;
+  std::string connect_addr;
   int headless_frames = 0;
 
   for (int i = 1; i < argc; ++i) {
     const std::string arg = argv[i];
     if (arg == "--glb" && i + 1 < argc) {
       glb_path = argv[++i];
+    } else if (arg == "--connect" && i + 1 < argc) {
+      connect_addr = argv[++i];
     } else if (arg == "--headless-frames" && i + 1 < argc) {
       headless_frames = std::atoi(argv[++i]);
     } else if (arg == "--help" || arg == "-h") {
-      std::printf("Usage: sh_sandbox [--glb <path.glb>] [--headless-frames N]\n");
+      std::printf(
+          "Usage: sh_sandbox [--glb <path.glb>] [--connect <host:port>] [--headless-frames N]\n");
       return 0;
     }
   }
+
+  const bool headless_mode = (headless_frames > 0);
 
   auto app = std::make_unique<SandboxApp>();
   const shooter::ArenaGeometrySpec spec =
@@ -371,7 +469,7 @@ int main(int argc, char** argv) {
   sdl_opts.width = 1280;
   sdl_opts.height = 720;
   sdl_opts.vsync = true;
-  sdl_opts.audio = false;
+  sdl_opts.audio = !headless_mode;
 
   std::string why;
   if (!fs::sdl::open(sdl_opts, &why)) {
@@ -390,17 +488,50 @@ int main(int argc, char** argv) {
   }
   app->resizeRenderer();
 
-  app->server.setWorldBvh(&app->bvh);
-  app->server.setLagCompensationEnabled(true);
-  app->local_player_id = app->server.spawnPlayer(spec.player_spawn_pos, 0);
-  app->server.spawnPatrolBot(spec.bot_patrol_20m_a, spec.bot_patrol_20m_b, 3.2, 1);
-  app->server.spawnPatrolBot(spec.bot_patrol_40m_a, spec.bot_patrol_40m_b, 4.0, 1);
-  app->server.spawnPatrolBot(spec.bot_patrol_65m_a, spec.bot_patrol_65m_b, 4.8, 1);
-  app->client.init(app->local_player_id, spec.player_spawn_pos);
-  app->configureNetworkLatency(0);
+  if (!headless_mode) {
+    auto audio_engine = std::make_unique<fs::audio::SpatialAudioEngine>();
+    if (audio_engine->init()) {
+      audio_engine->registerDefaultCombatClips();
+      app->audio = std::move(audio_engine);
+    }
+  }
+
+  if (!connect_addr.empty()) {
+    shooter::net::UdpEndpoint ep{};
+    if (!shooter::net::parseUdpEndpoint(connect_addr, ep)) {
+      std::fprintf(stderr, "[sh_sandbox] invalid --connect endpoint: %s\n",
+                   connect_addr.c_str());
+      fs::sdl::close();
+      return 1;
+    }
+    std::string conn_why;
+    app->udp_client = std::make_unique<shooter::net::UdpShooterClient>();
+    if (!app->udp_client->connect(ep, 0, &conn_why)) {
+      std::fprintf(stderr, "[sh_sandbox] failed to connect to %s: %s\n",
+                   connect_addr.c_str(), conn_why.c_str());
+      fs::sdl::close();
+      return 1;
+    }
+    std::printf("[sh_sandbox] connecting via UDP to %s\n",
+                shooter::net::formatUdpEndpoint(ep).c_str());
+  } else {
+    app->server.setWorldBvh(&app->bvh);
+    app->server.setLagCompensationEnabled(true);
+    app->local_player_id = app->server.spawnPlayer(spec.player_spawn_pos, 0);
+    app->server.spawnPatrolBot(spec.bot_patrol_20m_a, spec.bot_patrol_20m_b, 3.2, 1);
+    app->server.spawnPatrolBot(spec.bot_patrol_40m_a, spec.bot_patrol_40m_b, 4.0, 1);
+    app->server.spawnPatrolBot(spec.bot_patrol_65m_a, spec.bot_patrol_65m_b, 4.8, 1);
+    app->client.init(app->local_player_id, spec.player_spawn_pos);
+    app->configureNetworkLatency(0);
+  }
 
   app->attachInputHandlers();
-  app->pe_scene.syncFromWorld(app->server, app->client, app->show_hitboxes, 0.0);
+  if (app->udp_client) {
+    app->pe_scene.syncFromRemoteEntities(
+        app->udp_client->predicted(), &app->bvh, app->show_hitboxes, 0.0);
+  } else {
+    app->pe_scene.syncFromWorld(app->server, app->client, app->show_hitboxes, 0.0);
+  }
 
   fs::plat::requestAnimationFrame([app_ptr = app.get()](double now_ms) {
     app_ptr->onFrame(now_ms);
@@ -425,6 +556,12 @@ int main(int argc, char** argv) {
       app->total_character_hits,
       app->total_detonations);
 
+  if (app->udp_client) {
+    app->udp_client->disconnect();
+  }
+  if (app->audio) {
+    app->audio->shutdown();
+  }
   fs::sdl::close();
   return 0;
 }

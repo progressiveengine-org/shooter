@@ -107,6 +107,9 @@ struct ArenaBuilder {
       pe_scene->camera->rotation.set(0.0, 0.0, 0.0);
       pe_scene->camera->updateProjectionMatrix();
       pe_scene->camera->updateMatrixWorld(true);
+
+      pe_scene->vfx.clear();
+      pe_scene->vfx.attachToScene(*pe_scene->scene);
     }
   }
 #else
@@ -529,6 +532,337 @@ void ShooterPeScene::syncFromWorld(const net::AuthoritativeCellWorld& world,
     camera->updateProjectionMatrix();
   }
   camera->updateMatrixWorld(true);
+
+  // 6) Sync combat VFX instances, tracers, and dynamic flash light.
+  vfx.syncToScene();
+  scene->updateMatrixWorld(true);
+}
+
+namespace {
+
+double computeIndoorReverbFactor(const spatial::Bvh3D& bvh, const Vec3& listener_pos) noexcept {
+  double indoor = 0.22;
+  if (!bvh.empty()) {
+    RayQuery up_q{};
+    up_q.origin = listener_pos;
+    up_q.dir = {0.0, 1.0, 0.0};
+    up_q.t_min = 0.1;
+    up_q.t_max = 4.5;
+    up_q.layer_mask = CollisionLayer::kSoundOcclusion;
+    up_q.backface_cull = false;
+    if (bvh.anyHit(up_q)) {
+      indoor = 0.75;
+    }
+  }
+  if (listener_pos.y >= 3.8 && listener_pos.y <= 6.5 &&
+      std::abs(listener_pos.x) > 6.2 && listener_pos.z > -24.5 &&
+      listener_pos.z < -5.5) {
+    indoor = std::max(indoor, 0.85);
+  }
+  if (listener_pos.z < -25.0 && std::abs(listener_pos.x) <= 6.2) {
+    indoor = std::max(indoor, 0.60);
+  }
+  return indoor;
+}
+
+double computeWallOcclusion(const spatial::Bvh3D& bvh,
+                            const Vec3& listener_pos,
+                            const Vec3& source_pos) noexcept {
+  const Vec3 delta = source_pos - listener_pos;
+  const double dist = length(delta);
+  if (dist <= 0.25 || bvh.empty()) {
+    return 0.0;
+  }
+  RayQuery q{};
+  q.origin = listener_pos;
+  q.dir = delta * (1.0 / dist);
+  q.t_min = 0.08;
+  q.t_max = std::max(0.09, dist - 0.12);
+  q.layer_mask = CollisionLayer::kSoundOcclusion;
+  q.backface_cull = false;
+  return bvh.anyHit(q) ? 0.85 : 0.0;
+}
+
+const char* gunshotClipForWeapon(std::uint16_t weapon_id) noexcept {
+  switch (weapon_id) {
+    case 2:
+      return "gunshot_pistol9mm";
+    case 3:
+      return "gunshot_dmr762";
+    case 1:
+    default:
+      return "gunshot_carbine556";
+  }
+}
+
+const char* impactClipForMaterial(MaterialSurfaceId material) noexcept {
+  switch (material) {
+    case MaterialSurfaceId::WoodTimber:
+      return "impact_wood";
+    case MaterialSurfaceId::SteelRha:
+    case MaterialSurfaceId::ArmorCeramic:
+      return "impact_steel";
+    case MaterialSurfaceId::GlassSodaLime:
+      return "impact_glass";
+    case MaterialSurfaceId::SoftTissue:
+      return "impact_flesh";
+    case MaterialSurfaceId::Concrete:
+    case MaterialSurfaceId::BrickMasonry:
+    case MaterialSurfaceId::SoilAsphalt:
+    case MaterialSurfaceId::Generic:
+    default:
+      return "impact_concrete";
+  }
+}
+
+}  // namespace
+
+void ShooterPeScene::processCombatEvents(
+    const std::vector<net::ShotFiredNetEvent>& shots,
+    const std::vector<combat::TracerSegment>& tracers,
+    const std::vector<combat::ProjectileImpactEvent>& impacts,
+    const std::vector<combat::GrenadeDetonationEvent>& detonations,
+    const spatial::Bvh3D& bvh,
+    const Vec3& listener_pos,
+    const Vec3& listener_fwd,
+    fs::audio::SpatialAudioEngine* audio) {
+  (void)listener_fwd;
+  const bool audio_ready = (audio != nullptr && audio->initialized());
+  const double indoor_factor =
+      computeIndoorReverbFactor(bvh, listener_pos);
+
+  // 1) Muzzle flashes, sparks, ejected brass casings, and gunshot / shell audio.
+  for (const auto& shot : shots) {
+    vfx.spawnMuzzleFlash(shot.muzzle_pos, shot.dir);
+    if (audio_ready) {
+      const double occ = computeWallOcclusion(bvh, listener_pos, shot.muzzle_pos);
+      const double dist = distance(listener_pos, shot.muzzle_pos);
+      fs::audio::SpatialSourceParams gun{};
+      gun.position = fs::Vector3(shot.muzzle_pos.x, shot.muzzle_pos.y, shot.muzzle_pos.z);
+      gun.gain = 1.0;
+      gun.refDistance = 3.0;
+      gun.maxDistance = 180.0;
+      gun.occlusion = occ;
+      gun.indoorFactor = indoor_factor;
+      gun.enableSpeedOfSoundDelay = (dist > 12.0);
+      audio->playClip3D(gunshotClipForWeapon(shot.weapon_id), gun);
+
+      fs::audio::SpatialSourceParams shell{};
+      shell.position = fs::Vector3(shot.muzzle_pos.x + 0.16,
+                                   std::max(0.04, shot.muzzle_pos.y - 0.45),
+                                   shot.muzzle_pos.z);
+      shell.gain = 0.55;
+      shell.refDistance = 1.5;
+      shell.maxDistance = 40.0;
+      shell.occlusion = 0.0;
+      shell.indoorFactor = indoor_factor;
+      shell.enableDoppler = false;
+      audio->playClip3D("shell_casing", shell);
+    }
+  }
+
+  // 2) Timed tracers and supersonic bullet-crack flyby detection for non-local shots.
+  for (const auto& tracer : tracers) {
+    vfx.addTracer(tracer.start, tracer.end);
+    if (!audio_ready) {
+      continue;
+    }
+    const Vec3 seg = tracer.end - tracer.start;
+    const double len_sq = lengthSq(seg);
+    Vec3 closest = tracer.start;
+    if (len_sq > 1e-12) {
+      const double t =
+          std::clamp(dot(listener_pos - tracer.start, seg) / len_sq, 0.0, 1.0);
+      closest = tracer.start + seg * t;
+    }
+    const double closest_dist = distance(listener_pos, closest);
+    const bool is_local_tracer = distance(listener_pos, tracer.start) < 1.2;
+    if (!is_local_tracer && closest_dist >= 0.12 && closest_dist <= 4.0) {
+      fs::audio::SpatialSourceParams crack{};
+      crack.position = fs::Vector3(closest.x, closest.y, closest.z);
+      crack.gain = 1.35;
+      crack.refDistance = 2.0;
+      crack.maxDistance = 40.0;
+      crack.occlusion = 0.0;
+      crack.indoorFactor = 0.0;
+      crack.enableDoppler = false;
+      audio->playClip3D("supersonic_crack", crack);
+    }
+  }
+
+  // 3) Impact decals, debris/sparks, and surface impact audio.
+  for (const auto& imp : impacts) {
+    vfx.spawnImpact(imp.point, imp.normal, imp.material);
+    if (audio_ready) {
+      const double occ = computeWallOcclusion(bvh, listener_pos, imp.point);
+      fs::audio::SpatialSourceParams hit{};
+      hit.position = fs::Vector3(imp.point.x, imp.point.y, imp.point.z);
+      hit.gain = 0.9;
+      hit.refDistance = 2.5;
+      hit.maxDistance = 120.0;
+      hit.occlusion = occ;
+      hit.indoorFactor = indoor_factor;
+      audio->playClip3D(impactClipForMaterial(imp.material), hit);
+    }
+  }
+
+  // 4) Explosion VFX cloud and 3D explosion audio with speed-of-sound delay.
+  for (const auto& det : detonations) {
+    vfx.spawnExplosion(det.position, det.blast_radius_m);
+    if (audio_ready) {
+      const double occ = computeWallOcclusion(bvh, listener_pos, det.position);
+      fs::audio::SpatialSourceParams exp{};
+      exp.position = fs::Vector3(det.position.x, det.position.y, det.position.z);
+      exp.gain = 1.45;
+      exp.refDistance = 5.0;
+      exp.maxDistance = 220.0;
+      exp.occlusion = occ;
+      exp.indoorFactor = std::max(indoor_factor, 0.65);
+      exp.enableSpeedOfSoundDelay = true;
+      audio->playClip3D("explosion", exp);
+    }
+  }
+
+  vfx.syncToScene();
+}
+
+void ShooterPeScene::processCombatEvents(
+    const std::vector<net::AuthoritativeCellWorld::ShotFiredRecord>& shots,
+    const std::vector<combat::TracerSegment>& tracers,
+    const std::vector<combat::ProjectileImpactEvent>& impacts,
+    const std::vector<combat::GrenadeDetonationEvent>& detonations,
+    const spatial::Bvh3D& bvh,
+    const Vec3& listener_pos,
+    const Vec3& listener_fwd,
+    fs::audio::SpatialAudioEngine* audio) {
+  std::vector<net::ShotFiredNetEvent> converted;
+  converted.reserve(shots.size());
+  for (const auto& s : shots) {
+    converted.push_back(net::ShotFiredNetEvent{
+        .shooter_id = s.shooter_id,
+        .weapon_id = s.weapon_id,
+        .muzzle_pos = s.muzzle_pos,
+        .dir = s.dir,
+    });
+  }
+  processCombatEvents(
+      converted, tracers, impacts, detonations, bvh, listener_pos, listener_fwd, audio);
+}
+
+void ShooterPeScene::syncFromRemoteEntities(const net::PredictedClient& client,
+                                            const spatial::Bvh3D* world_bvh,
+                                            bool show_debug_hitboxes,
+                                            double rewind_preview_s) {
+  (void)rewind_preview_s;
+  if (!scene || !camera || !dynamic_group) {
+    return;
+  }
+
+  if (!target_geometry) {
+    target_geometry = fs::cylinderGeometry(0.32, 0.32, 1.80, 12, 1, false);
+  }
+
+  const auto& remote = client.remoteEntities();
+  for (std::size_t i = 0; i < remote.size(); ++i) {
+    const net::ReplicatedEntityState& ch = remote[i];
+    while (target_meshes.size() <= i) {
+      auto mat = fs::lambert({
+          .color = fs::Color(0x3fb950),
+          .name = "target_bot_cylinder",
+      });
+      auto mesh = fs::make<fs::Mesh>(target_geometry, mat);
+      mesh->name = "target_bot_" + std::to_string(i);
+      mesh->castShadow = true;
+      mesh->receiveShadow = true;
+      dynamic_group->add(mesh);
+      target_meshes.push_back(std::move(mesh));
+    }
+
+    auto& mesh = target_meshes[i];
+    mesh->visible = true;
+    if (!ch.alive || ch.health <= 0.0f) {
+      mesh->position.set(ch.position.x, ch.position.y + 0.28, ch.position.z);
+      mesh->rotation.set(1.45, static_cast<double>(ch.yaw_rad), 0.0);
+      mesh->scale.set(1.0, 0.35, 1.0);
+      if (mesh->material) {
+        mesh->material->color.setHex(0x484f58);
+      }
+    } else {
+      mesh->position.set(ch.position.x, ch.position.y + 0.90, ch.position.z);
+      mesh->rotation.set(0.0, static_cast<double>(ch.yaw_rad), 0.0);
+      mesh->scale.set(1.0, 1.0, 1.0);
+      if (mesh->material) {
+        mesh->material->color.setHex(ch.health >= 65.0f ? 0x3fb950 : 0xf0883e);
+      }
+    }
+    mesh->userData["entity_id"] = static_cast<double>(ch.entity_id);
+    mesh->userData["health"] = static_cast<double>(ch.health);
+    mesh->userData["armor"] = static_cast<double>(ch.armor);
+    mesh->userData["alive"] = ch.alive ? 1.0 : 0.0;
+  }
+  for (std::size_t i = remote.size(); i < target_meshes.size(); ++i) {
+    target_meshes[i]->visible = false;
+  }
+
+  // Active grenades are not carried in base delta snapshots; keep prior spheres hidden.
+  for (auto& gm : grenade_meshes) {
+    gm->visible = false;
+  }
+
+  // Optional debug hitbox wireframes from replicated remote entities.
+  if (hitbox_lines && hitbox_lines->geometry) {
+    if (!show_debug_hitboxes || world_bvh == nullptr) {
+      hitbox_lines->visible = false;
+    } else {
+      std::vector<float> hit_pos;
+      std::vector<float> hit_col;
+      const net::DefaultCharacterProxy proxy;
+      std::vector<HitboxCapsule> capsules;
+      for (const auto& ch : remote) {
+        if (!ch.alive || ch.health <= 0.0f) {
+          continue;
+        }
+        CharacterProxyState state{};
+        state.entity_id = ch.entity_id;
+        state.position = ch.position;
+        state.velocity = ch.velocity;
+        state.yaw_rad = ch.yaw_rad;
+        state.pitch_rad = ch.pitch_rad;
+        state.stance = ch.stance;
+        state.health = ch.health;
+        state.armor = ch.armor;
+        state.alive = ch.alive;
+        proxy.buildHitboxes(state, capsules);
+        for (const auto& hc : capsules) {
+          appendCapsuleWireframe(hit_pos, hit_col, hc.capsule, 0.25f, 0.85f, 1.0f);
+        }
+      }
+      const bool has_hitboxes = !hit_pos.empty();
+      setDynamicGeometryAttributes(
+          *hitbox_lines->geometry, std::move(hit_pos), &hit_col);
+      hitbox_lines->visible = has_hitboxes;
+    }
+  }
+
+  // Update first-person camera from predicted client state.
+  const CharacterProxyState& local = client.localPredictedState();
+  const net::DefaultCharacterProxy eye_proxy;
+  const Vec3 eye = eye_proxy.eyePosition(local);
+  camera->position.set(eye.x, eye.y, eye.z);
+  camera->rotation.order(fs::Euler::YXZ);
+  camera->rotation.set(
+      static_cast<double>(local.pitch_rad),
+      static_cast<double>(local.yaw_rad),
+      0.0);
+  const double ads_alpha =
+      std::clamp(client.localWeaponState().ads_alpha, 0.0, 1.0);
+  const double fov_deg = 75.0 + (48.0 - 75.0) * ads_alpha;
+  if (std::abs(camera->fov - fov_deg) > 1e-4) {
+    camera->fov = fov_deg;
+    camera->updateProjectionMatrix();
+  }
+  camera->updateMatrixWorld(true);
+  vfx.syncToScene();
   scene->updateMatrixWorld(true);
 }
 

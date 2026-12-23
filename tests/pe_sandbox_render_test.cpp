@@ -15,8 +15,11 @@
 #include "spatial/bvh3d.hpp"
 
 #if SH_HAS_PROGRESSIVE_ENGINE
+#include "audio/spatial3d.h"
 #include "engine/renderer.h"
 #include "platform/glhost.h"
+#include "platform/native/audio_native.h"
+#include "platform/native/native.h"
 #if defined(FS_NATIVE_GL)
 #include <GLES3/gl3.h>
 #endif
@@ -78,6 +81,11 @@ void testArenaGeometryAndBvhConsistency() {
   assert(pe.scene->children.size() >= 4u);
   assert(pe.scene->getObjectByName("arena_static_geometry") != nullptr);
   assert(pe.dynamic_group->children.size() == 2u);
+  assert(pe.scene->getObjectByName("combat_vfx_group") != nullptr);
+  assert(pe.scene->getObjectByName("impact_decals") != nullptr);
+  assert(pe.scene->getObjectByName("vfx_particles") != nullptr);
+  assert(pe.scene->getObjectByName("vfx_timed_tracers") != nullptr);
+  assert(pe.scene->getObjectByName("vfx_dynamic_flash_light") != nullptr);
 #endif
 
   std::printf("[PASS] Arena geometry & BVH/render single-source-of-truth (%zu tris, %zu meshes)\n",
@@ -185,6 +193,30 @@ void testSimulationSyncAndOffscreenRender() {
     if (pe.camera) {
       min_ads_fov = std::min(min_ads_fov, pe.camera->fov);
     }
+    const auto& local_state = client.localPredictedState();
+    const Vec3 listener_pos{local_state.position.x, local_state.position.y + 1.62, local_state.position.z};
+    const Vec3 listener_fwd = lookDirection(
+        static_cast<double>(local_state.yaw_rad), static_cast<double>(local_state.pitch_rad));
+    pe.processCombatEvents(server.lastTickShots(),
+                           server.lastTickTracers(),
+                           server.lastTickImpacts(),
+                           server.lastTickDetonations(),
+                           bvh,
+                           listener_pos,
+                           listener_fwd,
+                           nullptr);
+    if (!server.lastTickShots().empty()) {
+      assert(pe.vfx.flashLightActive());
+    }
+    if (!server.lastTickTracers().empty()) {
+      assert(pe.vfx.tracerCount() > 0u);
+    }
+    if (!server.lastTickImpacts().empty()) {
+      assert(pe.vfx.decalCount() > 0u);
+      assert(pe.vfx.particleCount() > 0u);
+    }
+    pe.vfx.step(kFixedDt);
+    pe.vfx.syncToScene();
 #endif
   }
 
@@ -293,6 +325,133 @@ void testSimulationSyncAndOffscreenRender() {
 #endif
 }
 
+void testCombatVfxAndSpatialAudio() {
+  spatial::Bvh3D bvh;
+  ShooterPeScene pe{};
+  const ArenaGeometrySpec spec = buildMultiStoryRangeArena(bvh, &pe);
+
+  // 1) Standalone CombatVfxSystem verification: decals, particles, timed tracers, flash light.
+  render::CombatVfxSystem vfx;
+  vfx.clear();
+  assert(vfx.decalCount() == 0u);
+  assert(vfx.particleCount() == 0u);
+  assert(vfx.tracerCount() == 0u);
+  assert(!vfx.flashLightActive());
+
+  vfx.spawnMuzzleFlash({0.0, 1.55, 17.5}, {0.0, 0.0, -1.0});
+  assert(vfx.particleCount() >= 6u);  // sparks + ejected brass shell casing
+  assert(vfx.flashLightActive());
+
+  vfx.spawnImpact({-4.0, 0.90, -10.12}, {0.0, 0.0, 1.0}, MaterialSurfaceId::WoodTimber);
+  vfx.spawnImpact({4.5, 1.25, -13.996}, {0.0, 0.0, 1.0}, MaterialSurfaceId::SteelRha);
+  vfx.spawnImpact({-4.5, 1.30, -15.008}, {0.0, 0.0, 1.0}, MaterialSurfaceId::GlassSodaLime);
+  vfx.spawnImpact({0.0, 1.2, -5.0}, {0.0, 0.0, 1.0}, MaterialSurfaceId::Concrete);
+  vfx.spawnImpact({0.0, 1.2, -3.0}, {0.0, 0.0, 1.0}, MaterialSurfaceId::SoftTissue);
+  assert(vfx.decalCount() == 5u);
+  assert(vfx.particleCount() > 20u);
+
+  vfx.addTracer({0.0, 1.5, 17.0}, {0.0, 1.5, -20.0});
+  assert(vfx.tracerCount() == 1u);
+
+  vfx.spawnExplosion({2.0, 0.1, -6.0}, 8.0);
+  assert(vfx.decalCount() == 6u);  // ground scorch decal
+  assert(vfx.particleCount() > 40u);
+  assert(vfx.flashLightActive());
+
+  // Advance time past tracer lifetime (~0.14 s) and flash light lifetime (~0.22 s) but before decals expire.
+  for (int i = 0; i < 30; ++i) {
+    vfx.step(0.02);
+  }
+  assert(vfx.tracerCount() == 0u);
+  assert(!vfx.flashLightActive());
+  assert(vfx.decalCount() == 6u);
+
+#if SH_HAS_PROGRESSIVE_ENGINE
+  // 2) SpatialAudioEngine verification triggered through ShooterPeScene::processCombatEvents.
+  fs::plat::native::manualClock(true);
+  {
+    fs::audio::SpatialAudioEngine audio;
+    assert(audio.init());
+    audio.registerDefaultCombatClips();
+    assert(audio.activeVoiceCount() == 0u);
+
+    const Vec3 listener_pos{0.0, 1.62, 12.0};
+    const Vec3 listener_fwd{0.0, 0.0, -1.0};
+    fs::audio::Listener3D listener{};
+    listener.position = fs::Vector3(listener_pos.x, listener_pos.y, listener_pos.z);
+    listener.forward = fs::Vector3(listener_fwd.x, listener_fwd.y, listener_fwd.z);
+    audio.setListener(listener);
+
+    std::vector<net::ShotFiredNetEvent> shots{
+        net::ShotFiredNetEvent{
+            .shooter_id = 2,
+            .weapon_id = 1,
+            .muzzle_pos = {6.0, 1.5, 2.0},
+            .dir = {0.0, 0.0, -1.0},
+        }};
+    std::vector<combat::TracerSegment> tracers{
+        combat::TracerSegment{
+            .start = {6.0, 1.5, 2.0},
+            .end = {0.5, 1.5, 10.0},  // passes within 4 m of listener for supersonic crack
+            .projectile_id = 1,
+            .speed_mps = 880.0,
+        }};
+    std::vector<combat::ProjectileImpactEvent> impacts{
+        combat::ProjectileImpactEvent{
+            .projectile_id = 1,
+            .point = {4.5, 1.25, -13.996},
+            .normal = {0.0, 0.0, 1.0},
+            .material = MaterialSurfaceId::SteelRha,
+            .impact_speed_mps = 820.0,
+            .damage = 34.0,
+        }};
+    std::vector<combat::GrenadeDetonationEvent> detonations{
+        combat::GrenadeDetonationEvent{
+            .grenade_id = 1,
+            .position = {3.0, 0.2, -4.0},
+            .blast_radius_m = 8.0,
+            .max_damage = 140.0,
+        }};
+
+    pe.processCombatEvents(shots,
+                           tracers,
+                           impacts,
+                           detonations,
+                           bvh,
+                           listener_pos,
+                           listener_fwd,
+                           &audio);
+
+    // Gunshot + shell casing + impact + explosion + supersonic crack voices must be active.
+    assert(audio.activeVoiceCount() >= 5u);
+    assert(pe.vfx.decalCount() >= 2u);
+    assert(pe.vfx.tracerCount() >= 1u);
+    assert(pe.vfx.flashLightActive());
+
+    // Mix stereo audio frames and ensure non-zero signal without NaNs/errors.
+    std::vector<float> pcm(512 * 2, 0.0f);
+    fs::plat::native::advance(5.0);
+    audio.updateAll();
+    fs::audioNative::mix(pcm.data(), 512, 48000.0);
+    double energy = 0.0;
+    for (float s : pcm) {
+      assert(std::isfinite(s));
+      energy += static_cast<double>(s) * static_cast<double>(s);
+    }
+    assert(energy > 0.0);
+
+    audio.stopAll();
+    audio.shutdown();
+  }
+  fs::plat::native::manualClock(false);
+#endif
+
+  std::printf(
+      "[PASS] CombatVfxSystem + SpatialAudioEngine verified (arena_tris=%zu, decals=%zu)\n",
+      spec.bvh_triangle_count,
+      vfx.decalCount());
+}
+
 void testOptionalGlbIntegration() {
 #if SH_HAS_PROGRESSIVE_ENGINE
   const std::filesystem::path fixture =
@@ -330,6 +489,7 @@ void testOptionalGlbIntegration() {
 int main() {
   testArenaGeometryAndBvhConsistency();
   testSimulationSyncAndOffscreenRender();
+  testCombatVfxAndSpatialAudio();
   testOptionalGlbIntegration();
   std::printf("pe_sandbox_render_test: all checks passed\n");
   return 0;

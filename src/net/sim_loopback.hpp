@@ -114,6 +114,13 @@ class AuthoritativeCellWorld {
     bool throw_held_prev = false;
   };
 
+  struct ShotFiredRecord {
+    EntityId shooter_id = kInvalidEntityId;
+    std::uint16_t weapon_id = 1;
+    Vec3 muzzle_pos{};
+    Vec3 dir{0.0, 0.0, -1.0};
+  };
+
   AuthoritativeCellWorld();
 
   void setWorldBvh(const spatial::Bvh3D* bvh) noexcept { world_bvh_ = bvh; }
@@ -123,6 +130,7 @@ class AuthoritativeCellWorld {
   void setAoiRadiusMeters(double radius_m) noexcept { aoi_radius_m_ = radius_m; }
 
   EntityId spawnPlayer(const Vec3& pos, std::uint8_t team_id = 0);
+  bool removePlayer(EntityId player_id);
   EntityId spawnPatrolBot(const Vec3& patrol_a,
                           const Vec3& patrol_b,
                           double speed_mps = 4.5,
@@ -140,6 +148,9 @@ class AuthoritativeCellWorld {
   [[nodiscard]] const HitboxHistory& hitboxHistory() const noexcept { return hitbox_history_; }
   [[nodiscard]] const combat::ProjectilePool& projectiles() const noexcept { return projectiles_; }
   [[nodiscard]] const combat::GrenadeSim& grenades() const noexcept { return grenades_; }
+  [[nodiscard]] const std::vector<ShotFiredRecord>& lastTickShots() const noexcept {
+    return last_shots_;
+  }
   [[nodiscard]] const std::vector<combat::ProjectileImpactEvent>& lastTickImpacts() const noexcept {
     return last_impacts_;
   }
@@ -167,6 +178,7 @@ class AuthoritativeCellWorld {
   HitboxHistory hitbox_history_;
   combat::ProjectilePool projectiles_;
   combat::GrenadeSim grenades_;
+  std::vector<ShotFiredRecord> last_shots_;
   std::vector<combat::ProjectileImpactEvent> last_impacts_;
   std::vector<combat::TracerSegment> last_tracers_;
   std::vector<combat::GrenadeDetonationEvent> last_detonations_;

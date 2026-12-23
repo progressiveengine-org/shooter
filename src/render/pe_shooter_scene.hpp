@@ -15,17 +15,23 @@
 #endif
 
 #if SH_HAS_PROGRESSIVE_ENGINE
+#include "audio/spatial3d.h"
 #include "engine/engine.h"
+#include "net/net_protocol.hpp"
+#include "platform/audio.h"
+
+namespace fs {
+using GroupPtr = std::shared_ptr<Group>;
+using InstancedMeshPtr = std::shared_ptr<InstancedMesh>;
+using LineSegmentsPtr = std::shared_ptr<LineSegments>;
+}  // namespace fs
+
+#include "render/combat_vfx.hpp"
 #endif
 
 namespace shooter {
 
 #if SH_HAS_PROGRESSIVE_ENGINE
-namespace net {
-class AuthoritativeCellWorld;
-class PredictedClient;
-}  // namespace net
-
 using ScenePtr = std::shared_ptr<fs::Scene>;
 using CameraPtr = std::shared_ptr<fs::Camera>;
 using GroupPtr = std::shared_ptr<fs::Group>;
@@ -85,16 +91,56 @@ struct ShooterPeScene {
   std::vector<RecentTracer> recent_tracers_;
   std::uint32_t last_synced_tick_ = 0xFFFFFFFFu;
 
+  /// Clean-room combat VFX manager (decals, instanced particles, tracers, dynamic flash light).
+  render::CombatVfxSystem vfx;
+
   /**
    * Synchronizes remote character targets (alive/damaged/dead color coding),
    * active grenade meshes, rolling tracer `LineSegments`, optional debug hitbox
    * wire-segments (live server capsules plus rewound lag-comp ghost capsules),
-   * and camera eye position, yaw/pitch orientation, and ADS FOV.
+   * VFX state, and camera eye position, yaw/pitch orientation, and ADS FOV.
    */
   void syncFromWorld(const net::AuthoritativeCellWorld& world,
                      const net::PredictedClient& client,
                      bool show_debug_hitboxes,
                      double rewind_preview_s);
+
+  /**
+   * Synchronizes remote entities in networked UDP client mode using only
+   * `PredictedClient` (no local authoritative world instance), updating
+   * camera orientation/ADS FOV, target meshes, optional debug capsules, and VFX.
+   */
+  void syncFromRemoteEntities(const net::PredictedClient& client,
+                              const spatial::Bvh3D* world_bvh,
+                              bool show_debug_hitboxes,
+                              double rewind_preview_s = 0.0);
+
+  /**
+   * Processes combat events into the 3D VFX system (muzzle flashes, decals,
+   * particles, explosions, timed tracers) and, when `audio` is initialized,
+   * triggers BVH-occluded 3D spatial audio (gunshots, shell casings, surface
+   * impacts, explosions with speed-of-sound delay, and supersonic bullet cracks).
+   */
+  void processCombatEvents(
+      const std::vector<net::ShotFiredNetEvent>& shots,
+      const std::vector<combat::TracerSegment>& tracers,
+      const std::vector<combat::ProjectileImpactEvent>& impacts,
+      const std::vector<combat::GrenadeDetonationEvent>& detonations,
+      const spatial::Bvh3D& bvh,
+      const Vec3& listener_pos,
+      const Vec3& listener_fwd,
+      fs::audio::SpatialAudioEngine* audio = nullptr);
+
+  /// Overload accepting local `AuthoritativeCellWorld::ShotFiredRecord` entries.
+  void processCombatEvents(
+      const std::vector<net::AuthoritativeCellWorld::ShotFiredRecord>& shots,
+      const std::vector<combat::TracerSegment>& tracers,
+      const std::vector<combat::ProjectileImpactEvent>& impacts,
+      const std::vector<combat::GrenadeDetonationEvent>& detonations,
+      const spatial::Bvh3D& bvh,
+      const Vec3& listener_pos,
+      const Vec3& listener_fwd,
+      fs::audio::SpatialAudioEngine* audio = nullptr);
 };
 
 /**

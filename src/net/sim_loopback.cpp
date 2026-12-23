@@ -468,6 +468,17 @@ EntityId AuthoritativeCellWorld::spawnPatrolBot(const Vec3& patrol_a,
   return id;
 }
 
+bool AuthoritativeCellWorld::removePlayer(EntityId player_id) {
+  pending_inputs_.erase(player_id);
+  for (std::size_t i = 0; i < players_.size(); ++i) {
+    if (players_[i].character.entity_id == player_id) {
+      players_.erase(players_.begin() + static_cast<std::ptrdiff_t>(i));
+      return true;
+    }
+  }
+  return false;
+}
+
 void AuthoritativeCellWorld::submitInput(EntityId player_id, const InputCmd& cmd) {
   pending_inputs_[player_id] = cmd;
 }
@@ -494,6 +505,7 @@ AuthoritativeCellWorld::PlayerSlot* AuthoritativeCellWorld::findPlayerMut(
 
 void AuthoritativeCellWorld::stepTick() {
   ++tick_;
+  last_shots_.clear();
   last_impacts_.clear();
   last_tracers_.clear();
   last_detonations_.clear();
@@ -583,6 +595,12 @@ void AuthoritativeCellWorld::stepTick() {
       psp.spawn_tick = tick_;
       psp.shooter_rtt_ms = cmd.client_rtt_ms;
       projectiles_.spawn(psp);
+      last_shots_.push_back(ShotFiredRecord{
+          .shooter_id = ch.entity_id,
+          .weapon_id = wspec.weapon_id,
+          .muzzle_pos = eye,
+          .dir = wev.shot_dir,
+      });
     }
 
     const bool throw_held = (cmd.buttons & InputButton::kThrowGrenade) != 0;
