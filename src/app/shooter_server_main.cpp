@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "net/dedicated_server.hpp"
+#include "net/ws_bridge.hpp"
 #include "render/pe_shooter_scene.hpp"
 
 #include <algorithm>
@@ -22,9 +23,11 @@ void handleStopSignal(int) {
 
 void printUsage() {
   std::printf(
-      "Usage: sh_server [--port <N>] [--bots <N>] [--aoi <meters>] "
-      "[--max-ticks <N>] [--loopback]\n"
+      "Usage: sh_server [--port <N>] [--ws-port <N>] [--no-ws] "
+      "[--bots <N>] [--aoi <meters>] [--max-ticks <N>] [--loopback]\n"
       "  --port <N>        UDP listen port (default 27015; 0 for ephemeral)\n"
+      "  --ws-port <N>     WebSocket TCP listen port (default 27016 when --port is 27015; 0 disables)\n"
+      "  --no-ws           Disable the binary WebSocket bridge\n"
       "  --bots <N>        Number of patrolling bots to spawn (default 3)\n"
       "  --aoi <meters>    Area-of-interest radius in meters (default 120)\n"
       "  --max-ticks <N>   Stop after N ticks (default 0 = run until SIGINT)\n"
@@ -35,6 +38,9 @@ void printUsage() {
 
 int main(int argc, char** argv) {
   std::uint16_t port = 27015u;
+  std::uint16_t ws_port = 0u;
+  bool ws_port_explicit = false;
+  bool no_ws = false;
   int bot_count = 3;
   double aoi_radius_m = 120.0;
   std::uint64_t max_ticks = 0u;
@@ -49,6 +55,17 @@ int main(int argc, char** argv) {
         return 1;
       }
       port = static_cast<std::uint16_t>(value);
+    } else if (arg == "--ws-port" && i + 1 < argc) {
+      const long value = std::atol(argv[++i]);
+      if (value < 0 || value > 65535) {
+        std::fprintf(stderr, "[sh_server] invalid --ws-port value: %s\n",
+                     argv[i]);
+        return 1;
+      }
+      ws_port = static_cast<std::uint16_t>(value);
+      ws_port_explicit = true;
+    } else if (arg == "--no-ws") {
+      no_ws = true;
     } else if (arg == "--bots" && i + 1 < argc) {
       const int value = std::atoi(argv[++i]);
       bot_count = std::max(0, value);
@@ -72,6 +89,12 @@ int main(int argc, char** argv) {
       printUsage();
       return 1;
     }
+  }
+
+  if (no_ws) {
+    ws_port = 0u;
+  } else if (!ws_port_explicit && port == 27015u) {
+    ws_port = 27016u;
   }
 
   std::signal(SIGINT, handleStopSignal);
@@ -109,6 +132,23 @@ int main(int argc, char** argv) {
       aoi_radius_m,
       bot_count);
   std::fflush(stdout);
+
+  shooter::net::WsServerBridge ws_bridge;
+  if (ws_port > 0u) {
+    std::string ws_why;
+    if (!ws_bridge.start(ws_port, loopback_only, &ws_why)) {
+      std::fprintf(stderr,
+                   "[sh_server] failed to bind WebSocket port %u: %s\n",
+                   static_cast<unsigned int>(ws_port), ws_why.c_str());
+      server.stop();
+      return 1;
+    }
+    std::printf(
+        "[sh_server] websocket bridge listening on %s port %u\n",
+        loopback_only ? "127.0.0.1" : "0.0.0.0",
+        static_cast<unsigned int>(ws_bridge.boundPort()));
+    std::fflush(stdout);
+  }
 
   // Spawn the standard arena patrol bots plus any extra requested patrol lanes.
   for (int i = 0; i < bot_count; ++i) {
@@ -156,7 +196,13 @@ int main(int argc, char** argv) {
         std::chrono::duration<double>(now_tp - start_tp).count();
 
     server.pollNetwork(now_s);
+    if (ws_bridge.isRunning()) {
+      ws_bridge.poll(now_s, server.world());
+    }
     server.stepAndBroadcast(now_s);
+    if (ws_bridge.isRunning()) {
+      ws_bridge.broadcastTick(now_s, server.world());
+    }
 
     total_ticks += 1u;
     total_tick_ms_sum += server.stats().last_tick_ms;
@@ -177,15 +223,28 @@ int main(int argc, char** argv) {
           static_cast<double>(server.stats().bytes_out - last_bytes_out) /
           (1024.0 * dt_s);
 
-      std::printf(
-          "[sh_server] clients=%zu ticks=%u avg_tick=%.3fms "
-          "max_tick=%.3fms in=%.2fKB/s out=%.2fKB/s\n",
-          server.stats().connected_clients,
-          static_cast<unsigned int>(server.stats().ticks_run),
-          avg_tick_ms,
-          server.stats().max_tick_ms,
-          kb_in_s,
-          kb_out_s);
+      if (ws_bridge.isRunning()) {
+        std::printf(
+            "[sh_server] clients=%zu ws_clients=%zu ticks=%u "
+            "avg_tick=%.3fms max_tick=%.3fms in=%.2fKB/s out=%.2fKB/s\n",
+            server.stats().connected_clients,
+            ws_bridge.connectedClientCount(),
+            static_cast<unsigned int>(server.stats().ticks_run),
+            avg_tick_ms,
+            server.stats().max_tick_ms,
+            kb_in_s,
+            kb_out_s);
+      } else {
+        std::printf(
+            "[sh_server] clients=%zu ticks=%u avg_tick=%.3fms "
+            "max_tick=%.3fms in=%.2fKB/s out=%.2fKB/s\n",
+            server.stats().connected_clients,
+            static_cast<unsigned int>(server.stats().ticks_run),
+            avg_tick_ms,
+            server.stats().max_tick_ms,
+            kb_in_s,
+            kb_out_s);
+      }
       std::fflush(stdout);
 
       last_log_tp = log_now;
@@ -220,6 +279,7 @@ int main(int argc, char** argv) {
       static_cast<unsigned long long>(server.stats().bytes_out));
   std::fflush(stdout);
 
+  ws_bridge.stop();
   server.stop();
   return 0;
 }

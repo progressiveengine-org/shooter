@@ -32,3 +32,30 @@ jobs:
 
       - name: Run unit tests
         run: ctest --test-dir build --output-on-failure -j2
+
+  wasm:
+    name: WebAssembly (Emscripten) build
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Setup Emscripten SDK
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 3.1.74
+
+      - name: Install Ninja
+        run: sudo apt-get update -q && sudo apt-get install -y -q ninja-build
+
+      - name: Configure & build WebAssembly bundle
+        run: |
+          emcmake cmake -S . -B build-web -G Ninja -DSH_TESTS=OFF -DSH_SANDBOX=OFF
+          cmake --build build-web -j4
+          ls -la build-web/site
+          test -s build-web/site/shooter_web.js
+          test -s build-web/site/shooter_web.wasm
+          test -s build-web/site/index.html
+          test -s build-web/site/sw.js

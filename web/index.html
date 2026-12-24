@@ -1,0 +1,370 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Shooter Lab - Progressive Engine WebAssembly</title>
+  <style>
+    :root {
+      --bg: #0a0f14;
+      --panel: rgba(10, 16, 24, 0.78);
+      --panel-border: rgba(130, 185, 220, 0.34);
+      --text: #e4f0fc;
+      --muted: #9ab4cb;
+      --accent: #48d6a2;
+      --accent-hover: #63e6b5;
+      --button: rgba(64, 160, 255, 0.22);
+      --button-border: rgba(96, 196, 255, 0.65);
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html,
+    body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--bg);
+      color: var(--text);
+      font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+
+    #canvas {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      display: block;
+      background: #121820;
+      touch-action: none;
+      z-index: 1;
+    }
+
+    #hud {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      display: block;
+      pointer-events: none;
+      z-index: 2;
+    }
+
+    #boot-overlay {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      background: radial-gradient(circle at center, #16202c 0%, #0a0f14 75%);
+      color: var(--text);
+      z-index: 20;
+      text-align: center;
+      padding: 24px;
+    }
+
+    #boot-overlay[hidden] {
+      display: none;
+    }
+
+    #boot-title {
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+    }
+
+    #boot-status {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 13px;
+      color: var(--muted);
+      max-width: 520px;
+    }
+
+    /* Collapsible top-right connection panel */
+    #conn-panel {
+      position: fixed;
+      top: 12px;
+      right: 12px;
+      z-index: 10;
+      width: min(300px, calc(100vw - 24px));
+      background: var(--panel);
+      border: 1px solid var(--panel-border);
+      border-radius: 8px;
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      font-size: 12px;
+      box-shadow: 0 4px 18px rgba(0, 0, 0, 0.35);
+    }
+
+    #conn-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 7px 10px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-weight: 700;
+      color: var(--text);
+      gap: 8px;
+    }
+
+    #conn-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #8b949e;
+      display: inline-block;
+      margin-right: 6px;
+      vertical-align: middle;
+    }
+
+    #conn-dot.live {
+      background: var(--accent);
+      box-shadow: 0 0 8px var(--accent);
+    }
+
+    #conn-toggle {
+      background: transparent;
+      border: 1px solid rgba(130, 185, 220, 0.3);
+      border-radius: 4px;
+      color: var(--muted);
+      cursor: pointer;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11px;
+      padding: 2px 7px;
+    }
+
+    #conn-toggle:hover {
+      color: var(--text);
+      border-color: var(--panel-border);
+    }
+
+    #conn-body {
+      padding: 0 10px 10px 10px;
+      border-top: 1px solid rgba(130, 185, 220, 0.16);
+    }
+
+    #conn-body[hidden] {
+      display: none;
+    }
+
+    #conn-row {
+      display: flex;
+      gap: 6px;
+      margin-top: 8px;
+    }
+
+    #ws-url {
+      flex: 1;
+      min-width: 0;
+      background: rgba(6, 10, 15, 0.85);
+      border: 1px solid rgba(130, 185, 220, 0.32);
+      border-radius: 5px;
+      color: var(--text);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px;
+      padding: 5px 7px;
+      outline: none;
+    }
+
+    #ws-url:focus {
+      border-color: var(--button-border);
+    }
+
+    .btn {
+      background: var(--button);
+      border: 1px solid var(--button-border);
+      border-radius: 5px;
+      color: var(--text);
+      cursor: pointer;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 5px 9px;
+      white-space: nowrap;
+    }
+
+    .btn:hover {
+      background: rgba(64, 160, 255, 0.34);
+    }
+
+    .btn-secondary {
+      background: rgba(255, 255, 255, 0.06);
+      border-color: rgba(130, 185, 220, 0.28);
+    }
+
+    .btn-secondary:hover {
+      background: rgba(255, 255, 255, 0.13);
+    }
+
+    #conn-actions {
+      display: flex;
+      gap: 6px;
+      margin-top: 6px;
+    }
+
+    #conn-meta {
+      margin-top: 6px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 10px;
+      color: var(--muted);
+    }
+
+    /* Compact collapsible controls legend below top-left telemetry bar */
+    #controls-panel {
+      position: fixed;
+      top: 46px;
+      left: 12px;
+      z-index: 10;
+      background: var(--panel);
+      border: 1px solid var(--panel-border);
+      border-radius: 8px;
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11px;
+      max-width: min(360px, calc(100vw - 24px));
+    }
+
+    #controls-panel summary {
+      cursor: pointer;
+      list-style: none;
+      padding: 7px 11px;
+      font-weight: 700;
+      color: var(--text);
+      user-select: none;
+      white-space: nowrap;
+    }
+
+    #controls-panel summary::-webkit-details-marker {
+      display: none;
+    }
+
+    #controls-panel[open] summary {
+      border-bottom: 1px solid rgba(130, 185, 220, 0.16);
+    }
+
+    #controls-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 4px 12px;
+      padding: 8px 11px 10px 11px;
+      color: var(--muted);
+    }
+
+    #controls-grid span strong {
+      color: var(--text);
+    }
+
+    @media (max-width: 780px) {
+      #controls-panel {
+        display: none;
+      }
+    }
+  </style>
+</head>
+<body>
+  <canvas id="canvas"></canvas>
+  <canvas id="hud"></canvas>
+
+  <div id="boot-overlay">
+    <div id="boot-title">Shooter Lab</div>
+    <div id="boot-status">Loading WebAssembly and WebGL 2 runtime...</div>
+  </div>
+
+  <details id="controls-panel">
+    <summary>Controls (click to expand)</summary>
+    <div id="controls-grid">
+      <span><strong>WASD</strong> Move</span>
+      <span><strong>Mouse</strong> Aim (Lock)</span>
+      <span><strong>LMB</strong> Fire</span>
+      <span><strong>RMB</strong> Aim Down Sights</span>
+      <span><strong>Space / Shift / Ctrl</strong> Jump / Sprint / Crouch</span>
+      <span><strong>R / G / B</strong> Reload / Grenade / Fire Mode</span>
+      <span><strong>1 / 2</strong> Primary / Secondary</span>
+      <span><strong>T / L</strong> A-Life Squad / Toggle Pause</span>
+      <span><strong>P</strong> Cycle Loopback RTT (0 / 50 / 150 ms)</span>
+      <span><strong>H / Esc</strong> Hitbox Wireframes / Release Lock</span>
+    </div>
+  </details>
+
+  <aside id="conn-panel" aria-label="WebSocket connection">
+    <div id="conn-header">
+      <span><span id="conn-dot"></span>WS Connection</span>
+      <button id="conn-toggle" type="button" aria-expanded="true">Hide</button>
+    </div>
+    <div id="conn-body">
+      <div id="conn-row">
+        <input id="ws-url" type="text" value="ws://127.0.0.1:27016" spellcheck="false" autocomplete="off" aria-label="WebSocket server URL">
+        <button id="ws-connect" class="btn" type="button">Connect</button>
+      </div>
+      <div id="conn-actions">
+        <button id="ws-local" class="btn btn-secondary" type="button">Local Loopback</button>
+      </div>
+      <div id="conn-meta">Mode: Local Loopback</div>
+    </div>
+  </aside>
+
+  <script>
+    (function () {
+      const urlInput = document.getElementById('ws-url');
+      const connectBtn = document.getElementById('ws-connect');
+      const localBtn = document.getElementById('ws-local');
+      const toggleBtn = document.getElementById('conn-toggle');
+      const body = document.getElementById('conn-body');
+      const dot = document.getElementById('conn-dot');
+      const meta = document.getElementById('conn-meta');
+
+      const params = new URLSearchParams(window.location.search);
+      const existingConnect = params.get('connect');
+      const defaultUrl = 'ws://127.0.0.1:27016';
+      if (existingConnect) {
+        urlInput.value = existingConnect;
+        dot.classList.add('live');
+        meta.textContent = 'Mode: WS Live (' + existingConnect + ')';
+      } else {
+        urlInput.value = defaultUrl;
+        meta.textContent = 'Mode: Local Loopback';
+      }
+
+      connectBtn.addEventListener('click', function () {
+        const target = urlInput.value.trim();
+        if (!target) return;
+        const nextUrl = window.location.pathname + '?connect=' + encodeURIComponent(target);
+        window.location.href = nextUrl;
+      });
+
+      urlInput.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Enter') {
+          connectBtn.click();
+          ev.stopPropagation();
+        }
+      });
+
+      localBtn.addEventListener('click', function () {
+        window.location.href = window.location.pathname;
+      });
+
+      toggleBtn.addEventListener('click', function () {
+        const hidden = body.hidden;
+        body.hidden = !hidden;
+        toggleBtn.textContent = hidden ? 'Hide' : 'Show';
+        toggleBtn.setAttribute('aria-expanded', hidden ? 'true' : 'false');
+      });
+    })();
+
+    if ('serviceWorker' in navigator && window.isSecureContext) {
+      navigator.serviceWorker.register('./sw.js').catch(function (err) {
+        console.warn('[shooter_web] Service Worker registration failed:', err);
+      });
+    }
+  </script>
+  <script src="shooter_web.js"></script>
+</body>
+</html>

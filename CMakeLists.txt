@@ -8,15 +8,109 @@ project(shooter VERSION 0.1.0 LANGUAGES CXX C)
 
 set(CMAKE_CXX_STANDARD 26)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(CMAKE_CXX_EXTENSIONS OFF)
+if(EMSCRIPTEN)
+  set(CMAKE_CXX_EXTENSIONS ON)
+else()
+  set(CMAKE_CXX_EXTENSIONS OFF)
+endif()
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+option(SH_WASM "Build WebAssembly browser client (Emscripten)" ${EMSCRIPTEN})
 option(SH_TESTS "Build Shooter unit tests" ON)
 option(SH_WITH_ENGINE "Link Progressive Engine submodule when initialized" ON)
 option(SH_SANDBOX "Build interactive SDL3 + GLES3 3D sandbox when SDL3 is available" ON)
 
 set(SH_WARN -Wall -Wextra -Wpedantic -Wno-unused-parameter)
 
+# --- WebAssembly (Emscripten) browser build ----------------------------------
+if(SH_WASM)
+  if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/external/progressive-engine/CMakeLists.txt")
+    message(FATAL_ERROR "Progressive Engine submodule not found at external/progressive-engine.")
+  endif()
+
+  set(PE_WASM ON CACHE BOOL "Build Progressive Engine for WebAssembly" FORCE)
+  set(PE_SDL OFF CACHE BOOL "Disable Progressive Engine pe_sdl in WASM build" FORCE)
+  set(PE_TESTS OFF CACHE BOOL "Disable Progressive Engine tests in WASM build" FORCE)
+  set(PE_TOOLS OFF CACHE BOOL "Disable Progressive Engine tools in WASM build" FORCE)
+  set(PE_GAME_NAME "Shooter" CACHE STRING "Progressive Engine host application name" FORCE)
+  add_subdirectory(external/progressive-engine)
+
+  set(SH_WASM_SOURCES
+    src/app/shooter_web_main.cpp
+    src/core/shooter_core.cpp
+    src/spatial/bvh3d.cpp
+    src/weapons/weapon_core.cpp
+    src/combat/ballistics_and_grenades.cpp
+    src/net/bitstream.cpp
+    src/net/hitbox_history.cpp
+    src/net/sim_loopback.cpp
+    src/net/net_protocol.cpp
+    src/net/ws_bridge.cpp
+    src/net/cell_cluster.cpp
+    src/ai/tactical_ai_alife.cpp
+    src/gameplay/inventory_and_modes.cpp
+    src/adapters/ecosystem_bridges.cpp
+    src/render/combat_vfx.cpp
+    src/render/combat_hud.cpp
+    src/render/pe_shooter_scene.cpp
+  )
+
+  add_executable(shooter_web
+    ${SH_WASM_SOURCES}
+    ${PE_WASM_SOURCES}
+  )
+  target_include_directories(shooter_web PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${PE_INCLUDE_DIR}"
+    "${PE_CONFIG_INCLUDE_DIR}"
+  )
+  target_compile_definitions(shooter_web PRIVATE
+    SH_HAS_PROGRESSIVE_ENGINE=1
+    SH_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+  )
+  target_compile_options(shooter_web PRIVATE
+    -O2 -Wall -Wextra -Wno-unused-parameter -fwasm-exceptions -pthread -sUSE_ZLIB=1
+  )
+  target_precompile_headers(shooter_web PRIVATE ${PE_PCH})
+
+  set(SH_SITE_DIR "${CMAKE_BINARY_DIR}/site")
+  file(MAKE_DIRECTORY "${SH_SITE_DIR}")
+  set_target_properties(shooter_web PROPERTIES
+    OUTPUT_NAME "shooter_web"
+    SUFFIX ".js"
+    RUNTIME_OUTPUT_DIRECTORY "${SH_SITE_DIR}"
+  )
+  target_link_options(shooter_web PRIVATE
+    -O2 -fwasm-exceptions -pthread -sUSE_ZLIB=1
+    "SHELL:-s WASM=1"
+    "SHELL:-s MIN_WEBGL_VERSION=2"
+    "SHELL:-s MAX_WEBGL_VERSION=2"
+    "SHELL:-s ALLOW_MEMORY_GROWTH=1"
+    "SHELL:-s INITIAL_MEMORY=134217728"
+    "SHELL:-s MAXIMUM_MEMORY=2147483648"
+    "SHELL:-s STACK_SIZE=4194304"
+    "SHELL:-s PTHREAD_POOL_SIZE=4"
+    "SHELL:-s PTHREAD_POOL_SIZE_STRICT=0"
+    "SHELL:-s ENVIRONMENT=web,worker"
+    "SHELL:-s EXIT_RUNTIME=0"
+    "SHELL:-s EXPORTED_RUNTIME_METHODS=['UTF8ToString','stringToUTF8','lengthBytesUTF8','HEAPU8','HEAPF32','HEAPF64','HEAP32']"
+    "SHELL:-s EXPORTED_FUNCTIONS=['_main','_malloc','_free','_fsx_back']"
+    "SHELL:-s EXPORT_EXCEPTION_HANDLING_HELPERS=1"
+    "SHELL:-s ASSERTIONS=0"
+  )
+  foreach(lib IN LISTS PE_WASM_JS_LIBS)
+    target_link_options(shooter_web PRIVATE "SHELL:--js-library ${lib}")
+  endforeach()
+  set_property(TARGET shooter_web APPEND PROPERTY LINK_DEPENDS ${PE_WASM_JS_LIBS})
+
+  add_custom_command(TARGET shooter_web POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/web" "${SH_SITE_DIR}"
+    COMMENT "Copying browser shell (web/) beside shooter_web.js/.wasm"
+  )
+  return()
+endif()
+
+# --- Native (Linux, macOS, Windows) ------------------------------------------
 set(SH_SDL3_AVAILABLE FALSE)
 if(SH_SANDBOX)
   find_package(SDL3 QUIET CONFIG)
@@ -49,8 +143,11 @@ add_library(shooter_core STATIC
   src/net/udp_transport.cpp
   src/net/net_protocol.cpp
   src/net/dedicated_server.cpp
+  src/net/ws_bridge.cpp
   src/net/cell_cluster.cpp
   src/ai/tactical_ai_alife.cpp
+  src/gameplay/inventory_and_modes.cpp
+  src/adapters/ecosystem_bridges.cpp
   src/render/combat_vfx.cpp
   src/render/combat_hud.cpp
   src/render/pe_shooter_scene.cpp
@@ -78,7 +175,7 @@ else()
   target_compile_definitions(shooter_core PUBLIC SH_HAS_PROGRESSIVE_ENGINE=0)
 endif()
 
-# Headless dedicated authoritative UDP server (builds without SDL3/display).
+# Headless dedicated authoritative UDP + WebSocket server (builds without SDL3/display).
 add_executable(sh_server src/app/shooter_server_main.cpp)
 target_link_libraries(sh_server PRIVATE shooter_core)
 target_compile_options(sh_server PRIVATE ${SH_WARN})
@@ -101,8 +198,11 @@ if(SH_TESTS)
       weapon_combat_test
       net_lagcomp_test
       net_udp_server_test
+      ws_bridge_crossplay_test
       mmo_cell_cluster_test
       tactical_ai_alife_test
+      inventory_modes_test
+      ecosystem_bridges_test
       combat_hud_test
       pe_sandbox_render_test)
     add_executable(sh_${t} tests/${t}.cpp)
