@@ -2,9 +2,11 @@
 #include "render/pe_shooter_scene.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <fstream>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -15,6 +17,9 @@
 #include "engine/gltf.h"
 #include "net/sim_loopback.hpp"
 #include "platform/plat.h"
+#ifndef __EMSCRIPTEN__
+#include "platform/native/native.h"
+#endif
 #endif
 
 namespace shooter {
@@ -37,7 +42,8 @@ struct ArenaBuilder {
     if (pe_scene != nullptr) {
       pe_scene->scene = fs::make<fs::Scene>();
       pe_scene->scene->name = "shooter_multi_story_range";
-      pe_scene->scene->background = fs::Color(0x121820);
+      pe_scene->scene->background = fs::Color(0x6D8294);
+      pe_scene->scene->fog = std::make_shared<fs::Fog>(fs::Color(0x52616D), 35.0, 130.0);
 
       auto hemi = fs::hemisphereLight(fs::Color(0xdbe8ff), fs::Color(0x2b3340), 0.85);
       hemi->name = "range_hemisphere_light";
@@ -60,12 +66,19 @@ struct ArenaBuilder {
       pe_scene->grenade_meshes.clear();
       pe_scene->zone_meshes.clear();
       pe_scene->loot_meshes.clear();
+      pe_scene->smoke_meshes.clear();
+      pe_scene->ping_meshes.clear();
+      pe_scene->safe_zone_meshes.clear();
+      pe_scene->barrel_groups.clear();
+      pe_scene->loot_prop_groups.clear();
       pe_scene->recent_tracers_.clear();
       pe_scene->last_synced_tick_ = 0xFFFFFFFFu;
       pe_scene->target_geometry = nullptr;
       pe_scene->grenade_geometry = nullptr;
       pe_scene->zone_ring_geometry = nullptr;
       pe_scene->loot_crate_geometry = nullptr;
+      pe_scene->smoke_sphere_geometry = nullptr;
+      pe_scene->ping_beam_geometry = nullptr;
 
       // Ballistic tracer wireframe segments
       auto tracer_geo = fs::make<fs::BufferGeometry>();
@@ -170,6 +183,14 @@ struct ArenaBuilder {
       mesh->position.set(center.x, center.y, center.z);
       mesh->castShadow = !transparent_glass;
       mesh->receiveShadow = !transparent_glass;
+      mesh->userData["surface_id"] = static_cast<double>(static_cast<int>(material));
+      if (auto uv_attr = geo->uv()) {
+        const double scale_u = std::max(1.0, std::round((half_extents.x * 2.0 + half_extents.z * 2.0) / 5.0));
+        const double scale_v = std::max(1.0, std::round((half_extents.z * 2.0 + half_extents.y * 2.0) / 5.0));
+        for (std::size_t k = 0; k < uv_attr->count(); ++k) {
+          uv_attr->setXY(k, uv_attr->getX(k) * scale_u, uv_attr->getY(k) * scale_v);
+        }
+      }
       static_group->add(mesh);
       ++spec.pe_static_mesh_count;
     }
@@ -196,21 +217,24 @@ struct ArenaBuilder {
 #if SH_HAS_PROGRESSIVE_ENGINE
     if (static_group != nullptr && tris.size() > tri_start) {
       std::vector<float> positions;
+      std::vector<float> uvs;
       positions.reserve((tris.size() - tri_start) * 9u);
+      uvs.reserve((tris.size() - tri_start) * 6u);
       for (std::size_t i = tri_start; i < tris.size(); ++i) {
         const auto& t = tris[i];
-        positions.push_back(static_cast<float>(t.v0.x));
-        positions.push_back(static_cast<float>(t.v0.y));
-        positions.push_back(static_cast<float>(t.v0.z));
-        positions.push_back(static_cast<float>(t.v1.x));
-        positions.push_back(static_cast<float>(t.v1.y));
-        positions.push_back(static_cast<float>(t.v1.z));
-        positions.push_back(static_cast<float>(t.v2.x));
-        positions.push_back(static_cast<float>(t.v2.y));
-        positions.push_back(static_cast<float>(t.v2.z));
+        const Vec3 verts[3] = {t.v0, t.v1, t.v2};
+        for (int vi = 0; vi < 3; ++vi) {
+          const Vec3& p = verts[vi];
+          positions.push_back(static_cast<float>(p.x));
+          positions.push_back(static_cast<float>(p.y));
+          positions.push_back(static_cast<float>(p.z));
+          uvs.push_back(static_cast<float>(p.x * 0.25 + p.z * 0.25));
+          uvs.push_back(static_cast<float>(p.y * 0.25 + p.z * 0.25));
+        }
       }
       auto geo = fs::make<fs::BufferGeometry>();
       geo->setAttribute("position", fs::attr(std::move(positions), 3));
+      geo->setAttribute("uv", fs::attr(std::move(uvs), 2));
       geo->computeVertexNormals();
       geo->computeBoundingBox();
       geo->computeBoundingSphere();
@@ -222,6 +246,7 @@ struct ArenaBuilder {
       mesh->name = name;
       mesh->castShadow = true;
       mesh->receiveShadow = true;
+      mesh->userData["surface_id"] = static_cast<double>(static_cast<int>(material));
       static_group->add(mesh);
       ++spec.pe_static_mesh_count;
     }
@@ -964,6 +989,9 @@ void ShooterPeScene::syncObjectivesAndLoot(
     auto& mesh = loot_meshes[i];
     if (drop.picked_up) {
       mesh->visible = false;
+      if (i < loot_prop_groups.size() && loot_prop_groups[i]) {
+        loot_prop_groups[i]->visible = false;
+      }
       continue;
     }
 
@@ -974,26 +1002,72 @@ void ShooterPeScene::syncObjectivesAndLoot(
     mesh->rotation.set(0.0, elapsed_s * 1.4 + static_cast<double>(drop.drop_id) * 0.7, 0.0);
 
     std::uint32_t hex = 0xfde047u;  // AmmoBox: yellow
+    const char* prop_key = "ammo_box";
     switch (drop.item.kind) {
       case gameplay::LootItemKind::ValuableIntel:
         hex = 0xffd700u;  // gold
+        prop_key = "binoculars";
         break;
       case gameplay::LootItemKind::Medkit:
         hex = 0x22c55eu;  // green
+        prop_key = "medical_box";
         break;
       case gameplay::LootItemKind::ArmorPlate:
         hex = 0x22d3eeu;  // cyan
+        prop_key = "old_gas_mask";
         break;
       case gameplay::LootItemKind::Attachment:
         hex = 0xf97316u;  // orange
+        prop_key = "ammo_box";
         break;
       case gameplay::LootItemKind::AmmoBox:
       default:
         hex = 0xfde047u;  // yellow
+        prop_key = "ammo_box";
         break;
     }
     if (mesh->material) {
       mesh->material->color.setHex(hex);
+    }
+
+    const auto prop_it = prop_models.find(prop_key);
+    if (prop_it != prop_models.end()) {
+      while (loot_prop_groups.size() <= i) {
+        auto grp = fs::make<fs::Group>();
+        grp->name = "loot_prop_group_" + std::to_string(loot_prop_groups.size());
+        grp->visible = false;
+        dynamic_group->add(grp);
+        loot_prop_groups.push_back(std::move(grp));
+      }
+      auto& grp = loot_prop_groups[i];
+      if (grp->children.empty()) {
+        fs::ObjectPtr prop_obj = fs::gltf::buildObject(prop_it->second);
+        if (prop_obj) {
+          prop_obj->name = std::string("loot_prop_") + prop_key;
+          grp->add(prop_obj);
+        }
+      }
+      grp->visible = true;
+      const double prop_scale = (std::string(prop_key) == "old_gas_mask")
+                                    ? 0.55
+                                    : ((std::string(prop_key) == "medical_box")
+                                           ? 2.2
+                                           : ((std::string(prop_key) == "binoculars")
+                                                  ? 1.4
+                                                  : 1.8));
+      const double y_off = (std::string(prop_key) == "old_gas_mask") ? 0.58 : 0.0;
+      grp->position.set(drop.position.x, drop.position.y + 0.35 + y_off, drop.position.z);
+      grp->rotation.set(0.0, elapsed_s * 1.1 + static_cast<double>(drop.drop_id) * 0.7, 0.0);
+      grp->scale.set(prop_scale, prop_scale, prop_scale);
+
+      // Keep a glowing base marker beneath the floating Poly Haven prop.
+      mesh->position.set(drop.position.x, drop.position.y + 0.14, drop.position.z);
+      mesh->scale.set(0.55, 0.28, 0.55);
+    } else {
+      mesh->scale.set(1.0, 1.0, 1.0);
+      if (i < loot_prop_groups.size() && loot_prop_groups[i]) {
+        loot_prop_groups[i]->visible = false;
+      }
     }
     mesh->userData["drop_id"] = static_cast<double>(drop.drop_id);
     mesh->userData["loot_kind"] = static_cast<double>(static_cast<std::uint8_t>(drop.item.kind));
@@ -1001,6 +1075,518 @@ void ShooterPeScene::syncObjectivesAndLoot(
 
   for (std::size_t i = drops.size(); i < loot_meshes.size(); ++i) {
     loot_meshes[i]->visible = false;
+  }
+  for (std::size_t i = drops.size(); i < loot_prop_groups.size(); ++i) {
+    if (loot_prop_groups[i]) {
+      loot_prop_groups[i]->visible = false;
+    }
+  }
+
+  dynamic_group->updateMatrixWorld(true);
+}
+
+void ShooterPeScene::registerWorldTexture(const std::string& key,
+                                          const fs::Image& img,
+                                          double repeat_u,
+                                          double repeat_v) {
+  if (!scene || !img) {
+    return;
+  }
+
+  auto tex = std::make_shared<fs::Texture>();
+  tex->name = "world_tex_" + key;
+  tex->image = img.handle;
+  tex->width = img.width;
+  tex->height = img.height;
+  tex->srgb = true;
+  tex->flipY = true;
+  tex->wrapS = fs::Wrapping::Repeat;
+  tex->wrapT = fs::Wrapping::Repeat;
+  tex->repeat.set(repeat_u, repeat_v);
+  tex->anisotropy = 4;
+  tex->needsUpdate();
+  world_textures[key] = tex;
+
+  auto lowerOf = [](std::string s) {
+    for (char& c : s) {
+      c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    return s;
+  };
+
+  auto meshMatchesKey = [&](const fs::Mesh& mesh, const std::string& k) -> bool {
+    const std::string nm = lowerOf(mesh.name);
+    const std::string mname = mesh.material ? lowerOf(mesh.material->name) : std::string();
+    const auto surf_it = mesh.userData.find("surface_id");
+    const int surf = (surf_it != mesh.userData.end())
+                         ? static_cast<int>(surf_it->second)
+                         : -1;
+
+    if (k == "concrete_floor") {
+      if (surf == static_cast<int>(MaterialSurfaceId::Concrete)) {
+        return nm.find("floor") != std::string::npos ||
+               nm.find("deck") != std::string::npos ||
+               nm.find("ramp") != std::string::npos;
+      }
+      return nm.find("floor") != std::string::npos ||
+             nm.find("deck") != std::string::npos ||
+             nm.find("ramp") != std::string::npos;
+    }
+    if (k == "concrete_wall") {
+      return nm.find("pillar") != std::string::npos ||
+             nm.find("column") != std::string::npos ||
+             nm.find("parapet") != std::string::npos ||
+             nm.find("wall") != std::string::npos ||
+             nm.find("backstop") != std::string::npos ||
+             (surf == static_cast<int>(MaterialSurfaceId::Concrete) &&
+              nm.find("glass") == std::string::npos &&
+              nm.find("steel") == std::string::npos);
+    }
+    if (k == "rusty_metal") {
+      return surf == static_cast<int>(MaterialSurfaceId::SteelRha) ||
+             nm.find("steel") != std::string::npos ||
+             nm.find("metal") != std::string::npos ||
+             nm.find("rail") != std::string::npos ||
+             mname.find("steel") != std::string::npos;
+    }
+    if (k == "asphalt_road") {
+      return surf == static_cast<int>(MaterialSurfaceId::SoilAsphalt) ||
+             nm.find("ground_floor") != std::string::npos ||
+             nm.find("lane_floor") != std::string::npos ||
+             nm.find("fs_drivable_deck_eg") != std::string::npos;
+    }
+    return false;
+  };
+
+  scene->traverse([&](fs::Object3D& obj) {
+    if (!obj.isMesh() || !obj.visible) {
+      return;
+    }
+    auto* mesh = dynamic_cast<fs::Mesh*>(&obj);
+    if (!mesh || !mesh->material) {
+      return;
+    }
+    // Skip dynamic/VFX/transparent/basic materials.
+    if (mesh->material->transparent ||
+        mesh->material->type == fs::MaterialType::Basic ||
+        mesh->material->type == fs::MaterialType::Line ||
+        mesh->material->type == fs::MaterialType::Sprite) {
+      return;
+    }
+    if (mesh->name.rfind("loot_", 0) == 0 ||
+        mesh->name.rfind("capture_zone_", 0) == 0 ||
+        mesh->name.rfind("extraction_zone_", 0) == 0) {
+      return;
+    }
+    if (!meshMatchesKey(*mesh, key)) {
+      return;
+    }
+    if (mesh->geometry && !mesh->geometry->hasAttribute("uv")) {
+      if (auto pos = mesh->geometry->position()) {
+        std::vector<float> uvs;
+        uvs.reserve(pos->count() * 2u);
+        for (std::size_t vi = 0; vi < pos->count(); ++vi) {
+          uvs.push_back(static_cast<float>(pos->getX(vi) * 0.25));
+          uvs.push_back(static_cast<float>(pos->getY(vi) * 0.25 + pos->getZ(vi) * 0.25));
+        }
+        mesh->geometry->setAttribute("uv", fs::attr(std::move(uvs), 2));
+        mesh->geometry->invalidateLayout();
+      }
+    }
+    mesh->material->map = tex;
+    mesh->material->color.setHex(0xffffffu);
+    mesh->material->needsUpdate();
+  });
+}
+
+void ShooterPeScene::loadPolyHavenTexturesFromDir(const std::string& textures_dir) {
+#ifndef __EMSCRIPTEN__
+  if (!scene || textures_dir.empty()) {
+    return;
+  }
+  struct TextureSpec {
+    const char* key;
+    const char* file_name;
+    double repeat_u;
+    double repeat_v;
+  };
+  const TextureSpec specs[] = {
+      {"concrete_floor", "concrete_floor.jpg", 2.0, 2.0},
+      {"concrete_wall", "concrete_wall.jpg", 2.0, 2.0},
+      {"rusty_metal", "rusty_metal.jpg", 2.0, 2.0},
+      {"asphalt_road", "asphalt_road.jpg", 2.0, 2.0},
+  };
+  for (const TextureSpec& s : specs) {
+    const std::string path = textures_dir + "/" + s.file_name;
+    std::ifstream file(path, std::ios::binary);
+    if (!file) {
+      continue;
+    }
+    file.seekg(0, std::ios::end);
+    const std::streamoff sz = file.tellg();
+    if (sz <= 0) {
+      continue;
+    }
+    file.seekg(0, std::ios::beg);
+    fs::Bytes bytes(static_cast<std::size_t>(sz));
+    file.read(reinterpret_cast<char*>(bytes.data()), sz);
+    if (!file) {
+      continue;
+    }
+    const fs::Image img = fs::plat::native::wait(
+        fs::decodeImage(std::move(bytes), "image/jpeg"));
+    if (img) {
+      registerWorldTexture(s.key, img, s.repeat_u, s.repeat_v);
+    }
+  }
+#else
+  (void)textures_dir;
+#endif
+}
+
+bool ShooterPeScene::registerPropGlbBytes(const std::string& key,
+                                          const fs::Bytes& glb_bytes) {
+  if (key.empty() || glb_bytes.empty() || !fs::gltf::isGlb(glb_bytes)) {
+    return false;
+  }
+  fs::gltf::Model model{};
+  std::string why;
+  if (!fs::gltf::parseGlb(glb_bytes, model, &why)) {
+    return false;
+  }
+  prop_models[key] = std::move(model);
+  return true;
+}
+
+void ShooterPeScene::loadPolyHavenPropsFromDir(const std::string& models_dir) {
+#ifndef __EMSCRIPTEN__
+  if (models_dir.empty()) {
+    return;
+  }
+  struct PropSpec {
+    const char* key;
+    const char* file_name;
+  };
+  const PropSpec specs[] = {
+      {"barrel_explosive", "barrel_explosive.glb"},
+      {"ammo_box", "ammo_box.glb"},
+      {"medical_box", "medical_box.glb"},
+      {"old_gas_mask", "old_gas_mask.glb"},
+      {"binoculars", "binoculars.glb"},
+  };
+  for (const PropSpec& s : specs) {
+    const std::string path = models_dir + "/" + s.file_name;
+    std::ifstream file(path, std::ios::binary);
+    if (!file) {
+      continue;
+    }
+    file.seekg(0, std::ios::end);
+    const std::streamoff sz = file.tellg();
+    if (sz <= 0) {
+      continue;
+    }
+    file.seekg(0, std::ios::beg);
+    fs::Bytes bytes(static_cast<std::size_t>(sz));
+    file.read(reinterpret_cast<char*>(bytes.data()), sz);
+    if (!file) {
+      continue;
+    }
+    registerPropGlbBytes(s.key, bytes);
+  }
+#else
+  (void)models_dir;
+#endif
+}
+
+void ShooterPeScene::syncStep7WorldEffects(const gameplay::WorldCombatDirector& director,
+                                           const gameplay::SquadCoordinator& squad,
+                                           const gameplay::TacticalUtilitySystem& tactical,
+                                           double elapsed_s) {
+  if (!scene || !dynamic_group) {
+    return;
+  }
+
+  if (!smoke_sphere_geometry) {
+    smoke_sphere_geometry = fs::sphereGeometry(1.0, 14, 10);
+  }
+  if (!ping_beam_geometry) {
+    ping_beam_geometry = fs::cylinderGeometry(0.065, 0.065, 5.0, 10, 1, false);
+  }
+
+  // 1) Expanding translucent smoke clouds.
+  const auto& clouds = tactical.smokeClouds();
+  for (std::size_t i = 0; i < clouds.size(); ++i) {
+    const gameplay::SmokeCloud& cloud = clouds[i];
+    while (smoke_meshes.size() <= i) {
+      auto mat = fs::lambert({
+          .color = fs::Color(0xcbd5e1),
+          .transparent = true,
+          .opacity = 0.70,
+          .depthWrite = false,
+          .name = "smoke_cloud_material",
+      });
+      auto mesh = fs::make<fs::Mesh>(smoke_sphere_geometry, mat);
+      mesh->name = "smoke_cloud_" + std::to_string(i);
+      mesh->castShadow = false;
+      mesh->receiveShadow = false;
+
+      // Layered billowing lobes attached as child spheres.
+      const fs::Vector3 lobe_offsets[3] = {{-0.55, 0.15, -0.30},
+                                           {0.52, 0.22, 0.28},
+                                           {0.05, 0.42, -0.48}};
+      for (int li = 0; li < 3; ++li) {
+        auto lobe_mat = fs::lambert({
+            .color = fs::Color(0xd6dde6),
+            .transparent = true,
+            .opacity = 0.45,
+            .depthWrite = false,
+            .name = "smoke_cloud_lobe",
+        });
+        auto lobe = fs::make<fs::Mesh>(smoke_sphere_geometry, lobe_mat);
+        lobe->name = "smoke_lobe_" + std::to_string(li);
+        lobe->position.set(lobe_offsets[li].x, lobe_offsets[li].y, lobe_offsets[li].z);
+        lobe->scale.set(0.72, 0.68, 0.72);
+        lobe->castShadow = false;
+        lobe->receiveShadow = false;
+        mesh->add(lobe);
+      }
+
+      dynamic_group->add(mesh);
+      smoke_meshes.push_back(std::move(mesh));
+    }
+
+    auto& mesh = smoke_meshes[i];
+    const double r = std::max(0.0, cloud.current_radius_m);
+    mesh->visible = (r > 0.05);
+    if (mesh->visible) {
+      const double bob = 0.08 * std::sin(elapsed_s * 1.7 + static_cast<double>(cloud.id));
+      mesh->position.set(cloud.center.x, cloud.center.y + r * 0.55 + bob, cloud.center.z);
+      const double pulse = 1.0 + 0.04 * std::sin(elapsed_s * 2.3 + static_cast<double>(cloud.id) * 1.3);
+      mesh->scale.set(r * 1.08 * pulse, r * 0.86 * pulse, r * 1.08 * pulse);
+      mesh->rotation.set(0.0, elapsed_s * 0.35 + static_cast<double>(i), 0.0);
+
+      double fade = 1.0;
+      if (cloud.duration_s > 0.0) {
+        const double rem = cloud.duration_s - cloud.age_s;
+        if (rem < 2.0) {
+          fade = std::clamp(rem / 2.0, 0.0, 1.0);
+        }
+      }
+      if (mesh->material) {
+        mesh->material->opacity = 0.72 * fade;
+        mesh->material->needsUpdate();
+      }
+    }
+  }
+  for (std::size_t i = clouds.size(); i < smoke_meshes.size(); ++i) {
+    smoke_meshes[i]->visible = false;
+  }
+
+  // 2) Tactical squad pings: vertical laser beam + floating diamond beacon.
+  const auto& pings = squad.pings();
+  for (std::size_t i = 0; i < pings.size(); ++i) {
+    const gameplay::SquadPing& ping = pings[i];
+    while (ping_meshes.size() <= i) {
+      auto beam_mat = fs::basic({
+          .color = fs::Color(0xf59e0b),
+          .transparent = true,
+          .opacity = 0.76,
+          .depthWrite = false,
+          .fog = false,
+          .blending = fs::Blending::Additive,
+          .name = "squad_ping_beam",
+      });
+      auto beam = fs::make<fs::Mesh>(ping_beam_geometry, beam_mat);
+      beam->name = "squad_ping_" + std::to_string(i);
+      beam->castShadow = false;
+      beam->receiveShadow = false;
+
+      auto diamond_geo = fs::polyhedronGeometry(
+          {0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, -1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, -1.0, 0.0},
+          {0, 1, 2, 0, 2, 3, 0, 3, 4, 0, 4, 1, 5, 2, 1, 5, 3, 2, 5, 4, 3, 5, 1, 4},
+          0.32,
+          0);
+      auto diamond_mat = fs::basic({
+          .color = fs::Color(0xf59e0b),
+          .fog = false,
+          .name = "squad_ping_diamond",
+      });
+      auto diamond = fs::make<fs::Mesh>(diamond_geo, diamond_mat);
+      diamond->name = "squad_ping_diamond_" + std::to_string(i);
+      diamond->castShadow = false;
+      diamond->receiveShadow = false;
+      diamond->position.set(0.0, -0.85, 0.0);
+      beam->add(diamond);
+
+      dynamic_group->add(beam);
+      ping_meshes.push_back(std::move(beam));
+    }
+
+    auto& beam = ping_meshes[i];
+    beam->visible = true;
+    beam->position.set(ping.position.x, ping.position.y + 2.5, ping.position.z);
+
+    std::uint32_t hex = 0xf59e0bu;  // amber
+    if (ping.kind == gameplay::PingKind::Enemy ||
+        ping.kind == gameplay::PingKind::Danger) {
+      hex = 0xef4444u;  // crimson
+    } else if (ping.kind == gameplay::PingKind::Loot) {
+      hex = 0xfbbf24u;  // amber-gold
+    }
+
+    const double rem = std::max(0.0, ping.lifetime_s - ping.age_s);
+    const double life_frac = (ping.lifetime_s > 1e-3)
+                                 ? std::clamp(rem / ping.lifetime_s, 0.0, 1.0)
+                                 : 1.0;
+    const double pulse = 0.78 + 0.22 * std::sin(elapsed_s * 7.0 + static_cast<double>(i));
+    if (beam->material) {
+      beam->material->color.setHex(hex);
+      beam->material->opacity = (0.45 + 0.45 * pulse) * std::min(1.0, life_frac * 2.5);
+    }
+    if (!beam->children.empty()) {
+      if (auto* diamond = dynamic_cast<fs::Mesh*>(beam->children[0].get())) {
+        diamond->position.set(0.0, -0.85 + 0.12 * std::sin(elapsed_s * 4.5 + static_cast<double>(i)), 0.0);
+        diamond->rotation.set(0.0, elapsed_s * 2.6 + static_cast<double>(i) * 0.7, 0.0);
+        if (diamond->material) {
+          diamond->material->color.setHex(hex);
+        }
+      }
+    }
+  }
+  for (std::size_t i = pings.size(); i < ping_meshes.size(); ++i) {
+    ping_meshes[i]->visible = false;
+  }
+
+  // 3) Glowing emerald Safe Zone floor rings.
+  const auto& safe_zones = director.safeZones();
+  for (std::size_t i = 0; i < safe_zones.size(); ++i) {
+    const gameplay::SafeZoneVolume& zone = safe_zones[i];
+    while (safe_zone_meshes.size() <= i) {
+      auto ring_geo = fs::torusGeometry(1.0, 0.055, 8, 40);
+      ring_geo->rotateX(kPi * 0.5);
+      auto ring_mat = fs::basic({
+          .color = fs::Color(0x10b981),
+          .transparent = true,
+          .opacity = 0.88,
+          .fog = false,
+          .name = "safe_zone_emerald_ring",
+      });
+      auto ring = fs::make<fs::Mesh>(ring_geo, ring_mat);
+      ring->name = "safe_zone_ring_" + std::to_string(i);
+      ring->castShadow = false;
+      ring->receiveShadow = false;
+      dynamic_group->add(ring);
+      safe_zone_meshes.push_back(std::move(ring));
+    }
+
+    auto& ring = safe_zone_meshes[i];
+    ring->visible = true;
+    const double r = std::max(0.5, zone.radius_m);
+    const double pulse = 1.0 + 0.02 * std::sin(elapsed_s * 2.4 + static_cast<double>(zone.id));
+    ring->position.set(zone.center.x, zone.center.y + 0.08, zone.center.z);
+    ring->scale.set(r * pulse, 1.0, r * pulse);
+    if (ring->material) {
+      ring->material->color.setHex(0x10b981u);
+      ring->material->opacity = 0.78 + 0.16 * std::sin(elapsed_s * 3.0 + static_cast<double>(zone.id));
+    }
+  }
+  for (std::size_t i = safe_zones.size(); i < safe_zone_meshes.size(); ++i) {
+    safe_zone_meshes[i]->visible = false;
+  }
+
+  // 4) Explosive red barrels (real Poly Haven `barrel_explosive.glb` or red hazard fallback).
+  const auto& barrels = director.barrels();
+  for (std::size_t i = 0; i < barrels.size(); ++i) {
+    const gameplay::ExplosiveBarrel& barrel = barrels[i];
+    while (barrel_groups.size() <= i) {
+      auto grp = fs::make<fs::Group>();
+      grp->name = "explosive_barrel_" + std::to_string(barrel_groups.size());
+      const auto model_it = prop_models.find("barrel_explosive");
+      if (model_it != prop_models.end()) {
+        fs::ObjectPtr prop_obj = fs::gltf::buildObject(model_it->second);
+        if (prop_obj) {
+          prop_obj->name = "barrel_explosive_prop";
+          prop_obj->position.set(0.0, 0.02, 0.0);
+          grp->add(prop_obj);
+        }
+      } else {
+        auto body_mat = fs::phong({
+            .color = fs::Color(0xd63031),
+            .specular = fs::Color(0xffaaaa),
+            .shininess = 45.0,
+            .name = "explosive_barrel_red",
+        });
+        auto body = fs::make<fs::Mesh>(
+            fs::cylinderGeometry(0.28, 0.30, 0.88, 14, 1, false), body_mat);
+        body->name = "barrel_cylinder";
+        body->position.set(0.0, 0.44, 0.0);
+        body->castShadow = true;
+        grp->add(body);
+
+        auto band_mat = fs::basic({
+            .color = fs::Color(0xfacc15),
+            .name = "explosive_barrel_hazard_band",
+        });
+        auto band = fs::make<fs::Mesh>(
+            fs::cylinderGeometry(0.305, 0.305, 0.14, 14, 1, false), band_mat);
+        band->name = "barrel_hazard_band";
+        band->position.set(0.0, 0.48, 0.0);
+        grp->add(band);
+      }
+      dynamic_group->add(grp);
+      barrel_groups.push_back(std::move(grp));
+    }
+
+    auto& grp = barrel_groups[i];
+    if (barrel.exploded) {
+      grp->visible = false;
+      continue;
+    }
+    grp->visible = true;
+    grp->position.set(barrel.position.x, barrel.position.y, barrel.position.z);
+    grp->rotation.set(0.0, 0.0, 0.0);
+    grp->scale.set(1.0, 1.0, 1.0);
+    grp->userData["barrel_id"] = static_cast<double>(barrel.id);
+    grp->userData["health"] = static_cast<double>(barrel.health);
+  }
+  for (std::size_t i = barrels.size(); i < barrel_groups.size(); ++i) {
+    if (barrel_groups[i]) {
+      barrel_groups[i]->visible = false;
+    }
+  }
+
+  // 5) Hide shattered breakable glass panels in the static scene.
+  const auto& glass_panels = director.glassPanels();
+  if (!glass_panels.empty()) {
+    scene->traverse([&](fs::Object3D& obj) {
+      if (!obj.isMesh()) {
+        return;
+      }
+      std::string nm = obj.name;
+      for (char& c : nm) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+      }
+      if (nm.find("glass") == std::string::npos ||
+          nm.rfind("loot_", 0) == 0) {
+        return;
+      }
+      std::size_t matched = 0u;
+      std::size_t shattered = 0u;
+      for (const gameplay::BreakableGlassPanel& panel : glass_panels) {
+        const double dx = obj.position.x - panel.center.x;
+        const double dy = obj.position.y - panel.center.y;
+        const double dz = obj.position.z - panel.center.z;
+        if ((dx * dx + dz * dz) <= 36.0 && std::abs(dy) <= 3.5) {
+          ++matched;
+          if (panel.shattered) {
+            ++shattered;
+          }
+        }
+      }
+      if (matched > 0u) {
+        obj.visible = (shattered < matched);
+      }
+    });
   }
 
   dynamic_group->updateMatrixWorld(true);

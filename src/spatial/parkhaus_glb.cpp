@@ -84,6 +84,7 @@ struct GlbMeshData {
   std::string name;
   std::vector<float> positions;
   std::vector<float> normals;
+  std::vector<float> uvs;
   std::vector<std::uint16_t> indices;
   int material = kMatConcrete;
 };
@@ -96,6 +97,9 @@ void pushQuad(GlbMeshData& mesh,
               const Vec3& normal) {
   const std::uint16_t base = static_cast<std::uint16_t>(mesh.positions.size() / 3u);
   const std::array<Vec3, 4> pts = {a, b, c, d};
+  const double ax = std::abs(normal.x);
+  const double ay = std::abs(normal.y);
+  const double az = std::abs(normal.z);
   for (const Vec3& p : pts) {
     mesh.positions.push_back(static_cast<float>(p.x));
     mesh.positions.push_back(static_cast<float>(p.y));
@@ -103,6 +107,20 @@ void pushQuad(GlbMeshData& mesh,
     mesh.normals.push_back(static_cast<float>(normal.x));
     mesh.normals.push_back(static_cast<float>(normal.y));
     mesh.normals.push_back(static_cast<float>(normal.z));
+    double u = 0.0;
+    double v = 0.0;
+    if (ay >= 0.5) {
+      u = p.x * 0.25;
+      v = p.z * 0.25;
+    } else if (ax >= az) {
+      u = p.z * 0.30;
+      v = p.y * 0.30;
+    } else {
+      u = p.x * 0.30;
+      v = p.y * 0.30;
+    }
+    mesh.uvs.push_back(static_cast<float>(u));
+    mesh.uvs.push_back(static_cast<float>(v));
   }
   mesh.indices.push_back(base);
   mesh.indices.push_back(static_cast<std::uint16_t>(base + 1u));
@@ -383,6 +401,7 @@ void padBinTo4(std::vector<std::uint8_t>& bin) {
     const std::size_t vert_count = m.positions.size() / 3u;
     const std::size_t pos_bytes = m.positions.size() * sizeof(float);
     const std::size_t nor_bytes = m.normals.size() * sizeof(float);
+    const std::size_t uv_bytes = m.uvs.size() * sizeof(float);
     const std::size_t idx_bytes = m.indices.size() * sizeof(std::uint16_t);
 
     padBinTo4(bin);
@@ -392,6 +411,12 @@ void padBinTo4(std::vector<std::uint8_t>& bin) {
     padBinTo4(bin);
     const std::size_t nor_off = bin.size();
     appendBytes(bin, m.normals.data(), nor_bytes);
+
+    padBinTo4(bin);
+    const std::size_t uv_off = bin.size();
+    if (!m.uvs.empty()) {
+      appendBytes(bin, m.uvs.data(), uv_bytes);
+    }
 
     padBinTo4(bin);
     const std::size_t idx_off = bin.size();
@@ -415,6 +440,7 @@ void padBinTo4(std::vector<std::uint8_t>& bin) {
 
     const int bv_pos = bv_idx++;
     const int bv_nor = bv_idx++;
+    const int bv_uv = bv_idx++;
     const int bv_idx_buf = bv_idx++;
 
     if (!buffer_views_json.empty()) {
@@ -432,11 +458,15 @@ void padBinTo4(std::vector<std::uint8_t>& bin) {
         "{\"buffer\":0,\"byteOffset\":" + std::to_string(nor_off) +
         ",\"byteLength\":" + std::to_string(nor_bytes) + ",\"target\":34962},";
     buffer_views_json +=
+        "{\"buffer\":0,\"byteOffset\":" + std::to_string(uv_off) +
+        ",\"byteLength\":" + std::to_string(uv_bytes) + ",\"target\":34962},";
+    buffer_views_json +=
         "{\"buffer\":0,\"byteOffset\":" + std::to_string(idx_off) +
         ",\"byteLength\":" + std::to_string(idx_bytes) + ",\"target\":34963}";
 
     const int acc_pos = acc_idx++;
     const int acc_nor = acc_idx++;
+    const int acc_uv = acc_idx++;
     const int acc_indices = acc_idx++;
 
     accessors_json +=
@@ -451,6 +481,10 @@ void padBinTo4(std::vector<std::uint8_t>& bin) {
         ",\"componentType\":5126,\"count\":" + std::to_string(vert_count) +
         ",\"type\":\"VEC3\"},";
     accessors_json +=
+        "{\"bufferView\":" + std::to_string(bv_uv) +
+        ",\"componentType\":5126,\"count\":" + std::to_string(vert_count) +
+        ",\"type\":\"VEC2\"},";
+    accessors_json +=
         "{\"bufferView\":" + std::to_string(bv_idx_buf) +
         ",\"componentType\":5123,\"count\":" +
         std::to_string(m.indices.size()) + ",\"type\":\"SCALAR\"}";
@@ -459,6 +493,7 @@ void padBinTo4(std::vector<std::uint8_t>& bin) {
         "{\"name\":\"" + m.name +
         "\",\"primitives\":[{\"attributes\":{\"POSITION\":" +
         std::to_string(acc_pos) + ",\"NORMAL\":" + std::to_string(acc_nor) +
+        ",\"TEXCOORD_0\":" + std::to_string(acc_uv) +
         "},\"indices\":" + std::to_string(acc_indices) +
         ",\"material\":" + std::to_string(m.material) + "}]}";
 
@@ -696,17 +731,46 @@ void initParkhausScene(ShooterPeScene& pe_scene,
                        const fs::gltf::Model& model) {
   pe_scene.scene = fs::make<fs::Scene>();
   pe_scene.scene->name = "shooter_parkhaus_arena";
-  pe_scene.scene->background = fs::Color(0x121820);
+  pe_scene.scene->background = fs::Color(0x6D8294);
+  pe_scene.scene->fog = std::make_shared<fs::Fog>(fs::Color(0x52616D), 28.0, 110.0);
 
-  auto ambient = fs::ambientLight(fs::Color(0x8899aa), 0.30);
+  auto ambient = fs::ambientLight(fs::Color(0x9aa8ba), 0.45);
   ambient->name = "parkhaus_ambient_light";
-  auto hemi = fs::hemisphereLight(fs::Color(0xdbe8ff), fs::Color(0x2b3340), 0.85);
+  auto hemi = fs::hemisphereLight(fs::Color(0xe2efff), fs::Color(0x3a4552), 0.95);
   hemi->name = "parkhaus_hemisphere_light";
-  auto sun = fs::directionalLight(fs::Color(0xfff5e6), 1.20);
+  auto sun = fs::directionalLight(fs::Color(0xfff5e6), 1.30);
   sun->position.set(35.0, 55.0, 25.0);
   sun->castShadow = true;
   sun->name = "parkhaus_sun_light";
   pe_scene.scene->add(ambient, hemi, sun);
+
+  // Interior ceiling fixtures across EG (y=2.8), OG1 (y=6.0), and OG2 (y=9.2).
+  struct DeckFixture {
+    int floor_index;
+    double ceiling_y;
+    double x;
+    double z;
+    std::uint32_t color_hex;
+    const char* label;
+  };
+  const DeckFixture fixtures[] = {
+      {0, 2.8, -8.0, 0.0, 0xffdfb2u, "eg_warm"},
+      {0, 2.8, 8.0, 0.0, 0xd2e8ffu, "eg_cool"},
+      {1, 6.0, -8.0, 0.0, 0xd2e8ffu, "og1_cool"},
+      {1, 6.0, 8.0, 0.0, 0xffdfb2u, "og1_warm"},
+      {2, 9.2, -8.0, 0.0, 0xffdfb2u, "og2_warm"},
+      {2, 9.2, 8.0, 0.0, 0xd2e8ffu, "og2_cool"},
+  };
+  const int floor_count = static_cast<int>(info.floor_y_m.size());
+  for (const DeckFixture& fx : fixtures) {
+    if (fx.floor_index >= floor_count - 1 || floor_count < 2) {
+      continue;
+    }
+    auto lamp = fs::pointLight(fs::Color(fx.color_hex), 4.2, 20.0, 1.8);
+    lamp->name = "parkhaus_lamp_" + std::string(fx.label);
+    lamp->position.set(fx.x, fx.ceiling_y, fx.z);
+    pe_scene.scene->add(lamp);
+  }
 
   fs::ObjectPtr glb_obj = fs::gltf::buildObject(model);
   if (glb_obj) {

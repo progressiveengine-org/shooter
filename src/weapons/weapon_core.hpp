@@ -20,6 +20,9 @@ enum class WeaponPhase : std::uint8_t {
   Cycling = 2,
   ReloadingTactical = 3,
   ReloadingEmpty = 4,
+  BoltCycling = 5,
+  Jammed = 6,
+  ClearingJam = 7,
 };
 
 struct WeaponSpec {
@@ -55,6 +58,13 @@ struct WeaponSpec {
   double spread_per_shot_rad = 0.0035;
   double spread_max_bloom_rad = 0.045;
   double spread_decay_rate = 6.5;
+
+  // Step 7: manual bolt-action cycling, mechanical wear/jamming, and sight sway.
+  bool bolt_action = false;
+  double bolt_cycle_time_s = 0.0;
+  double wear_per_shot = 0.0008;
+  double jam_clear_time_s = 0.75;
+  double sway_amplitude_rad = 0.0024;
 };
 
 struct WeaponState {
@@ -73,6 +83,14 @@ struct WeaponState {
   bool trigger_held_prev = false;
   bool toggle_mode_held_prev = false;
   std::uint32_t shot_counter = 0;
+
+  // Step 7: condition, bolt animation, and sight sway telemetry.
+  double condition = 1.0;            // [0, 1] mechanical condition
+  double bolt_cycle_progress = 0.0;  // [0, 1] during BoltCycling
+  double sway_phase_rad = 0.0;
+  double sway_yaw_rad = 0.0;
+  double sway_pitch_rad = 0.0;
+  bool holding_breath = false;
 };
 
 struct WeaponStepInput {
@@ -84,6 +102,7 @@ struct WeaponStepInput {
   Stance stance = Stance::Standing;
   double horiz_speed_mps = 0.0;
   std::uint64_t rng_seed = 0;
+  bool hold_breath_held = false;
 };
 
 struct WeaponStepEvent {
@@ -92,6 +111,10 @@ struct WeaponStepEvent {
   bool reload_started = false;
   bool reload_finished = false;
   bool fire_mode_changed = false;
+  bool bolt_cycled = false;
+  bool jammed = false;
+  bool jam_cleared = false;
+  bool eject_brass = false;
   Vec3 shot_dir{0.0, 0.0, -1.0};
   double recoil_kick_pitch_rad = 0.0;
   double recoil_kick_yaw_rad = 0.0;
@@ -101,6 +124,7 @@ struct WeaponStepEvent {
 [[nodiscard]] const WeaponSpec& presetCarbine556() noexcept;
 [[nodiscard]] const WeaponSpec& presetPistol9mm() noexcept;
 [[nodiscard]] const WeaponSpec& presetDmr762() noexcept;
+[[nodiscard]] const WeaponSpec& presetBoltRifle762() noexcept;
 [[nodiscard]] const WeaponSpec& findWeaponPreset(std::uint16_t weapon_id) noexcept;
 
 [[nodiscard]] WeaponState makeInitialWeaponState(const WeaponSpec& spec,

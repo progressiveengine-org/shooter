@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "core/shooter_types.hpp"
@@ -73,6 +74,7 @@ struct HudSquadMember {
 struct HudQuickSlot {
   int slot_number = 1;  // 1..6
   std::string label;
+  std::string icon_key;  // matches assets/icons/<icon_key>.png
   int count = -1;       // <0 hides badge
   bool active = false;
   double cooldown_ratio = 0.0;  // [0, 1]
@@ -80,10 +82,35 @@ struct HudQuickSlot {
 
 struct HudInventoryCell {
   std::string label;
+  std::string icon_key;  // matches assets/icons/<icon_key>.png
   std::uint16_t quantity = 1;
   std::uint32_t value_credits = 0;
   std::uint8_t category = 0;  // 0=ammo, 1=armor, 2=med, 3=att, 4=intel
+  std::uint16_t subtype = 0;  // AttachmentKind or caliber_id
+  bool equipped = false;
 };
+
+struct HudRect {
+  double x = 0.0;
+  double y = 0.0;
+  double w = 0.0;
+  double h = 0.0;
+
+  [[nodiscard]] bool contains(double px, double py) const noexcept {
+    return px >= x && px <= (x + w) && py >= y && py <= (y + h);
+  }
+};
+
+struct InventoryModalLayout {
+  HudRect modal{};
+  HudRect tab_backpack{};
+  HudRect tab_stash{};
+  HudRect close_button{};
+  HudRect grid_cells[20]{};  // 5x4 backpack/stash grid
+};
+
+/** Computes exact pixel-aligned hit rects for the clickable 5x4 Grid Inventory modal. */
+[[nodiscard]] InventoryModalLayout computeInventoryModalLayout(int view_w, int view_h) noexcept;
 
 struct CombatHudState {
   float health = 100.0f;
@@ -138,6 +165,21 @@ struct CombatHudState {
   double flash_blind_alpha = 0.0;    // [0, 1]
   double suppression_alpha = 0.0;    // [0, 1]
 
+  // Step 7: Safe Zone, weapon condition/jamming, 4x Scope reticle, respawn, clickable tabs.
+  bool in_safe_zone = false;
+  double weapon_condition = 1.0;     // [0, 1]
+  bool weapon_jammed = false;
+  bool holding_breath = false;
+  bool scope_4x_overlay = false;
+  bool player_dead = false;
+  double respawn_countdown_s = 0.0;
+  std::uint32_t kills = 0;
+  std::uint32_t deaths = 0;
+  std::uint32_t headshots = 0;
+  int inventory_tab = 0;             // 0 = BACKPACK, 1 = STASH
+  int hovered_grid_slot = -1;        // 0..19 or -1
+  std::vector<HudInventoryCell> stash_cells;
+
   HitMarkerKind hit_marker = HitMarkerKind::None;
   double hit_marker_timer_s = 0.0;
   std::vector<DamageIndicator> damage_indicators;
@@ -165,6 +207,11 @@ class CombatHudRenderer {
   [[nodiscard]] const std::vector<std::uint8_t>& rgbaPixels() const noexcept { return rgba_; }
 
 #if SH_HAS_PROGRESSIVE_ENGINE
+  /** Registers a decoded PNG icon image (`assets/icons/<key>.png`) for HUD drawing. */
+  void registerIcon(const std::string& icon_key, const fs::Image& img);
+  /** Native helper loading all studio PNG icons from `<assets_dir>/icons/`. */
+  void loadIconsFromDirectory(const std::string& icons_dir);
+
   [[nodiscard]] fs::OverlayImage overlayImage() const noexcept;
   void installSdlOverlay();
   void uninstallSdlOverlay();
@@ -177,6 +224,7 @@ class CombatHudRenderer {
   std::vector<std::uint8_t> rgba_;
 #if SH_HAS_PROGRESSIVE_ENGINE
   fs::Canvas canvas_;
+  std::unordered_map<std::string, fs::Image> icons_;
 #endif
 };
 

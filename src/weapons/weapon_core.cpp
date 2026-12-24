@@ -160,12 +160,54 @@ const WeaponSpec& presetDmr762() noexcept {
   return kSpec;
 }
 
+const WeaponSpec& presetBoltRifle762() noexcept {
+  static const WeaponSpec kSpec{
+      .weapon_id = 4,
+      .name = "bolt_rifle_762",
+      .caliber_id = 4,
+      .muzzle_velocity_mps = 835.0,
+      .projectile_mass_kg = 0.0096,
+      .drag_coeff = 0.24,
+      .base_damage = 92.0,
+      .rpm = 48.0,
+      .mag_capacity = 5,
+      .supports_chamber_round = false,
+      .fire_modes_mask = static_cast<std::uint8_t>(1u << 0),
+      .burst_count = 1,
+      .equip_time_s = 0.45,
+      .reload_tactical_s = 2.10,
+      .reload_empty_s = 2.65,
+      .ads_in_time_s = 0.26,
+      .ads_out_time_s = 0.18,
+      .ads_fov_scale = 0.52,
+      .recoil_pitch_rad = 0.036,
+      .recoil_yaw_std_rad = 0.008,
+      .recoil_recovery_rate = 6.5,
+      .spread_hip_base_rad = 0.022,
+      .spread_ads_base_rad = 0.0005,
+      .spread_move_penalty_rad = 0.028,
+      .spread_air_penalty_rad = 0.055,
+      .spread_crouch_factor = 0.55,
+      .spread_per_shot_rad = 0.006,
+      .spread_max_bloom_rad = 0.045,
+      .spread_decay_rate = 5.5,
+      .bolt_action = true,
+      .bolt_cycle_time_s = 0.88,
+      .wear_per_shot = 0.0014,
+      .jam_clear_time_s = 0.85,
+      .sway_amplitude_rad = 0.0038,
+  };
+  return kSpec;
+}
+
 const WeaponSpec& findWeaponPreset(std::uint16_t weapon_id) noexcept {
   switch (weapon_id) {
     case 2:
       return presetPistol9mm();
     case 3:
       return presetDmr762();
+    case 4:
+      return presetBoltRifle762();
     case 1:
     default:
       return presetCarbine556();
@@ -190,6 +232,12 @@ WeaponState makeInitialWeaponState(const WeaponSpec& spec,
   state.trigger_held_prev = false;
   state.toggle_mode_held_prev = false;
   state.shot_counter = 0;
+  state.condition = 1.0;
+  state.bolt_cycle_progress = 0.0;
+  state.sway_phase_rad = 0.0;
+  state.sway_yaw_rad = 0.0;
+  state.sway_pitch_rad = 0.0;
+  state.holding_breath = false;
   return state;
 }
 
@@ -257,6 +305,41 @@ WeaponStepEvent stepWeapon(WeaponState& state,
       state.burst_remaining = 0;
       ev.reload_finished = true;
     }
+  } else if (state.phase == WeaponPhase::BoltCycling) {
+    const double prev_progress = state.bolt_cycle_progress;
+    const double cycle_time =
+        (spec.bolt_cycle_time_s > 1e-6) ? spec.bolt_cycle_time_s : 0.88;
+    state.phase_timer_s -= dt;
+    state.bolt_cycle_progress =
+        std::clamp(1.0 - state.phase_timer_s / cycle_time, 0.0, 1.0);
+    if (prev_progress < 0.45 && state.bolt_cycle_progress >= 0.45) {
+      ev.eject_brass = true;
+    }
+    if (state.phase_timer_s <= kPhaseEps) {
+      state.phase = WeaponPhase::Ready;
+      state.phase_timer_s = 0.0;
+      state.bolt_cycle_progress = 0.0;
+      ev.bolt_cycled = true;
+      ev.eject_brass = true;
+    }
+  } else if (state.phase == WeaponPhase::Jammed) {
+    if (trigger_rising) {
+      ev.dry_fired = true;
+    }
+    if (input.reload_pressed) {
+      state.phase = WeaponPhase::ClearingJam;
+      state.phase_timer_s = spec.jam_clear_time_s;
+      state.burst_remaining = 0;
+    }
+  } else if (state.phase == WeaponPhase::ClearingJam) {
+    state.phase_timer_s -= dt;
+    if (state.phase_timer_s <= kPhaseEps) {
+      state.phase = WeaponPhase::Ready;
+      state.phase_timer_s = 0.0;
+      state.condition = std::min(1.0, state.condition + 0.03);
+      ev.jam_cleared = true;
+      ev.eject_brass = true;
+    }
   }
 
   // Smooth ADS interpolation.
@@ -272,6 +355,19 @@ WeaponStepEvent stepWeapon(WeaponState& state,
     state.ads_alpha = std::max(0.0, state.ads_alpha - rate * dt);
   }
   state.ads_alpha = std::clamp(state.ads_alpha, 0.0, 1.0);
+
+  // Smooth figure-8 sight sway and hold-breath stabilization.
+  state.sway_phase_rad += dt * 1.45;
+  state.holding_breath =
+      input.ads_held && input.hold_breath_held && input.horiz_speed_mps < 2.0;
+  const double sway_scale =
+      state.holding_breath
+          ? 0.15
+          : ((input.stance == Stance::Crouching) ? 0.65 : 1.0);
+  const double sway_amp = std::max(0.0, spec.sway_amplitude_rad) * sway_scale;
+  state.sway_yaw_rad = std::sin(state.sway_phase_rad) * sway_amp;
+  state.sway_pitch_rad =
+      std::sin(2.0 * state.sway_phase_rad) * sway_amp * 0.55;
 
   // Exponential decay for recoil offsets and spread bloom.
   const double recoil_decay = std::exp(-std::max(0.0, spec.recoil_recovery_rate) * dt);
@@ -358,8 +454,20 @@ WeaponStepEvent stepWeapon(WeaponState& state,
         state.burst_remaining = 0;
       }
 
-      state.phase = WeaponPhase::Cycling;
-      state.phase_timer_s = (spec.rpm > 1e-6) ? (60.0 / spec.rpm) : 0.05;
+      // Mechanical wear and deterministic jamming under low condition.
+      state.condition = std::max(0.0, state.condition - spec.wear_per_shot);
+      bool jammed_now = false;
+      if (state.condition < 0.60) {
+        const double jam_prob =
+            0.22 * std::clamp((0.60 - state.condition) / 0.60, 0.0, 1.0);
+        std::uint64_t jam_bits =
+            input.rng_seed ^ static_cast<std::uint64_t>(state.shot_counter);
+        jam_bits = (jam_bits ^ (jam_bits >> 30)) * kSplitMixMul1;
+        jam_bits = (jam_bits ^ (jam_bits >> 27)) * kSplitMixMul2;
+        jam_bits ^= (jam_bits >> 31);
+        const double jam_roll = unitDoubleFromBits(jam_bits);
+        jammed_now = (jam_roll < jam_prob);
+      }
 
       // Effective spread calculation.
       const double base_spread =
@@ -385,8 +493,13 @@ WeaponStepEvent stepWeapon(WeaponState& state,
 
       const double base_yaw = aim_yaw_rad + state.recoil_yaw_offset_rad;
       const double base_pitch = aim_pitch_rad + state.recoil_pitch_offset_rad;
-      const double final_yaw = base_yaw + yaw_offset;
-      const double final_pitch = std::clamp(base_pitch + pitch_offset, -(kHalfPi - 1e-4), kHalfPi - 1e-4);
+      double final_yaw = base_yaw + yaw_offset;
+      double final_pitch = base_pitch + pitch_offset;
+      if (spec.bolt_action || state.ads_alpha > 0.5) {
+        final_yaw += state.sway_yaw_rad;
+        final_pitch += state.sway_pitch_rad;
+      }
+      final_pitch = std::clamp(final_pitch, -(kHalfPi - 1e-4), kHalfPi - 1e-4);
 
       ev.shot_dir = lookDirection(final_yaw, final_pitch);
       ev.effective_spread_rad = effective_spread;
@@ -402,6 +515,22 @@ WeaponStepEvent stepWeapon(WeaponState& state,
       state.spread_bloom_rad = std::min(spec.spread_max_bloom_rad,
                                         state.spread_bloom_rad + spec.spread_per_shot_rad);
       state.shot_counter += 1u;
+
+      if (jammed_now) {
+        state.phase = WeaponPhase::Jammed;
+        state.phase_timer_s = 0.0;
+        state.bolt_cycle_progress = 0.0;
+        ev.jammed = true;
+      } else if (spec.bolt_action && state.ammo_in_mag > 0u) {
+        state.phase = WeaponPhase::BoltCycling;
+        state.phase_timer_s =
+            (spec.bolt_cycle_time_s > 1e-6) ? spec.bolt_cycle_time_s : 0.88;
+        state.bolt_cycle_progress = 0.0;
+      } else {
+        state.phase = WeaponPhase::Cycling;
+        state.phase_timer_s = (spec.rpm > 1e-6) ? (60.0 / spec.rpm) : 0.05;
+        ev.eject_brass = true;
+      }
       ev.fired = true;
     }
   }

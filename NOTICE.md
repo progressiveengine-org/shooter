@@ -11,3 +11,7 @@ Shooter is licensed under **GNU Affero General Public License v3.0 only** (`AGPL
 - **DriveSim** (`https://github.com/drivesim-org/driving-simulator.cpp`), `AGPL-3.0-only`
 - **Body Simulator** (`https://github.com/progressiveengine-org/body-simulator`), `AGPL-3.0-only`
 - **Material Simulator** (`https://github.com/progressiveengine-org/material-simulator`), `AGPL-3.0-only`
+
+## Public Domain 3D Models & PBR Textures
+
+- **Poly Haven** (`https://polyhaven.com/`), licensed under **CC0 1.0 Universal (Public Domain)**: concrete/asphalt/metal PBR textures (`assets/textures/`) and 3D weapon/prop `.glb` models (`assets/models/`), plus offline-baked studio icons (`assets/icons/`). See [assets/CREDITS.md](assets/CREDITS.md) for the complete per-asset manifest.

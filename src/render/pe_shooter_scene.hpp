@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "core/shooter_types.hpp"
@@ -18,8 +19,11 @@
 #include "adapters/ecosystem_bridges.hpp"
 #include "audio/spatial3d.h"
 #include "engine/engine.h"
+#include "engine/gltf.h"
 #include "engine/skinning.h"
 #include "gameplay/inventory_and_modes.hpp"
+#include "gameplay/safe_zone_and_world.hpp"
+#include "gameplay/squad_and_tactical.hpp"
 #include "net/net_protocol.hpp"
 #include "platform/audio.h"
 
@@ -112,12 +116,24 @@ struct ShooterPeScene {
   std::vector<MeshPtr> grenade_meshes;
   std::vector<MeshPtr> zone_meshes;
   std::vector<MeshPtr> loot_meshes;
+  std::vector<MeshPtr> smoke_meshes;
+  std::vector<MeshPtr> ping_meshes;
+  std::vector<MeshPtr> safe_zone_meshes;
+  std::vector<GroupPtr> barrel_groups;
+  std::vector<GroupPtr> loot_prop_groups;
 
-  /// Shared geometries for dynamic target, grenade, objective, and loot meshes.
+  /// Shared geometries for dynamic target, grenade, objective, smoke, ping, and loot meshes.
   fs::GeometryPtr target_geometry;
   fs::GeometryPtr grenade_geometry;
   fs::GeometryPtr zone_ring_geometry;
   fs::GeometryPtr loot_crate_geometry;
+  fs::GeometryPtr smoke_sphere_geometry;
+  fs::GeometryPtr ping_beam_geometry;
+
+  /// Optional Poly Haven CC0 textures (`concrete_floor`, `concrete_wall`, `rusty_metal`, `asphalt_road`).
+  std::unordered_map<std::string, fs::TexturePtr> world_textures;
+  /// Optional Poly Haven CC0 prop model templates (`barrel_explosive`, `ammo_box`, `medical_box`, `old_gas_mask`, `binoculars`).
+  std::unordered_map<std::string, fs::gltf::Model> prop_models;
 
   /// Optional 20-joint humanoid rig bridge driving procedural `fs::Skeleton` matrices.
   adapters::BodySimRigAdapter rig_adapter;
@@ -163,6 +179,30 @@ struct ShooterPeScene {
    */
   void syncObjectivesAndLoot(const gameplay::GameModeController& modes,
                              const gameplay::WorldLootRegistry& loot,
+                             double elapsed_s);
+
+  /**
+   * Registers a decoded Poly Haven texture (`concrete_floor`, `concrete_wall`,
+   * `rusty_metal`, `asphalt_road`) and applies it cleanly to matching static scene meshes.
+   */
+  void registerWorldTexture(const std::string& key, const fs::Image& img, double repeat_u = 6.0, double repeat_v = 6.0);
+
+  /** Native helper loading all Poly Haven CC0 textures from `<assets_dir>/textures/`. */
+  void loadPolyHavenTexturesFromDir(const std::string& textures_dir);
+
+  /** Registers a parsed Poly Haven prop `.glb` model (`barrel_explosive`, `ammo_box`, `medical_box`, `old_gas_mask`, `binoculars`). */
+  bool registerPropGlbBytes(const std::string& key, const fs::Bytes& glb_bytes);
+
+  /** Native helper loading Poly Haven prop `.glb` files from `<assets_dir>/models/`. */
+  void loadPolyHavenPropsFromDir(const std::string& models_dir);
+
+  /**
+   * Synchronizes 3D expanding smoke clouds, 3D squad ping beams/markers,
+   * permanent Safe Zone glowing perimeter rings, and explosive red barrels.
+   */
+  void syncStep7WorldEffects(const gameplay::WorldCombatDirector& director,
+                             const gameplay::SquadCoordinator& squad,
+                             const gameplay::TacticalUtilitySystem& tactical,
                              double elapsed_s);
 
   /**

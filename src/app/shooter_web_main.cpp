@@ -7,6 +7,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
+#include <optional>
+#include <sstream>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -24,6 +26,7 @@
 #include "engine/renderer.h"
 #include "gameplay/inventory_and_modes.hpp"
 #include "gameplay/mod_pack.hpp"
+#include "gameplay/safe_zone_and_world.hpp"
 #include "gameplay/squad_and_tactical.hpp"
 #include "input/actionmap.h"
 #include "net/bitstream.hpp"
@@ -36,6 +39,7 @@
 #include "platform/glhost.h"
 #include "platform/plat.h"
 #include "render/combat_hud.hpp"
+#include "render/weapon_viewmodel.hpp"
 #include "spatial/parkhaus_glb.hpp"
 
 namespace {
@@ -138,10 +142,119 @@ const char* gunshotClipForWeapon(std::uint16_t weapon_id) noexcept {
     case 2:
       return "gunshot_pistol9mm";
     case 3:
+    case 4:
       return "gunshot_dmr762";
     case 1:
     default:
       return "gunshot_carbine556";
+  }
+}
+
+const shooter::weapons::WeaponSpec& weaponSpecForId(std::uint16_t weapon_id) noexcept {
+  switch (weapon_id) {
+    case 4:
+      return shooter::weapons::presetBoltRifle762();
+    case 2:
+      return shooter::weapons::presetPistol9mm();
+    case 3:
+      return shooter::weapons::presetDmr762();
+    case 1:
+    default:
+      return shooter::weapons::presetCarbine556();
+  }
+}
+
+const char* weaponDisplayName(std::uint16_t weapon_id) noexcept {
+  switch (weapon_id) {
+    case 4:
+      return "BOLT RIFLE 7.62";
+    case 2:
+      return "PISTOL 9MM";
+    case 3:
+      return "DMR 7.62";
+    case 1:
+    default:
+      return "CARBINE 5.56";
+  }
+}
+
+const char* weaponCaliberLabel(std::uint16_t weapon_id) noexcept {
+  switch (weapon_id) {
+    case 4:
+      return "7.62x54R";
+    case 2:
+      return "9x19";
+    case 3:
+      return "7.62x51";
+    case 1:
+    default:
+      return "5.56x45";
+  }
+}
+
+const char* attachmentShortName(shooter::gameplay::AttachmentKind kind) noexcept {
+  switch (kind) {
+    case shooter::gameplay::AttachmentKind::Suppressor:
+      return "SUPP";
+    case shooter::gameplay::AttachmentKind::RedDotOptic:
+      return "REDDOT";
+    case shooter::gameplay::AttachmentKind::Scope4x:
+      return "SCOPE4X";
+    case shooter::gameplay::AttachmentKind::ExtendedMag:
+      return "EXTMAG";
+    case shooter::gameplay::AttachmentKind::VerticalGrip:
+      return "GRIP";
+    case shooter::gameplay::AttachmentKind::None:
+    default:
+      return "";
+  }
+}
+
+std::string attachmentSummaryLabel(const std::vector<shooter::gameplay::AttachmentKind>& atts) {
+  if (atts.empty()) {
+    return "STOCK";
+  }
+  std::string out;
+  for (std::size_t i = 0; i < atts.size(); ++i) {
+    const char* name = attachmentShortName(atts[i]);
+    if (name[0] == '\0') {
+      continue;
+    }
+    if (!out.empty()) {
+      out += "+";
+    }
+    out += name;
+  }
+  return out.empty() ? "STOCK" : out;
+}
+
+const char* lootIconKeyForKind(shooter::gameplay::LootItemKind kind, std::uint16_t subtype) noexcept {
+  switch (kind) {
+    case shooter::gameplay::LootItemKind::AmmoBox:
+      return "ammo_box";
+    case shooter::gameplay::LootItemKind::ArmorPlate:
+      return "armor_plate";
+    case shooter::gameplay::LootItemKind::Medkit:
+      return "medical_box";
+    case shooter::gameplay::LootItemKind::Attachment:
+      switch (static_cast<shooter::gameplay::AttachmentKind>(subtype)) {
+        case shooter::gameplay::AttachmentKind::Suppressor:
+          return "suppressor";
+        case shooter::gameplay::AttachmentKind::RedDotOptic:
+          return "red_dot";
+        case shooter::gameplay::AttachmentKind::Scope4x:
+          return "scope_4x";
+        case shooter::gameplay::AttachmentKind::ExtendedMag:
+          return "ext_mag";
+        case shooter::gameplay::AttachmentKind::VerticalGrip:
+          return "vertical_grip";
+        case shooter::gameplay::AttachmentKind::None:
+        default:
+          return "scope_4x";
+      }
+    case shooter::gameplay::LootItemKind::ValuableIntel:
+    default:
+      return (subtype % 2u == 0u) ? "binoculars" : "old_gas_mask";
   }
 }
 
@@ -269,7 +382,36 @@ struct WebShooterApp {
   shooter::gameplay::GameModeController game_modes;
   shooter::gameplay::WeaponLoadoutModifiers attachment_mods{};
   shooter::weapons::WeaponSpec active_carbine_spec;
+  shooter::weapons::WeaponSpec active_primary_spec;
   int attachment_loadout_index = 0;
+  std::uint16_t primary_weapon_id = 4;
+  bool has_scope_4x = false;
+  bool has_suppressor = false;
+  bool has_red_dot = false;
+  bool has_vertical_grip = false;
+  bool has_ext_mag = false;
+
+  // Step 7 state: articulated 3D weapon viewmodel, Safe Zone, tactical bots, barrels, stash.
+  shooter::render::WeaponViewmodelRig weapon_viewmodel;
+  std::unordered_map<std::string, fs::Image> hud_icons;
+  shooter::gameplay::WorldCombatDirector director;
+  shooter::gameplay::PlayerMatchStats match_stats;
+  std::vector<shooter::gameplay::BarrelDetonationEvent> pending_barrel_blasts;
+  std::vector<shooter::render::HudInventoryCell> backpack_attachments;
+  std::vector<shooter::render::HudInventoryCell> backpack_loot;
+  std::vector<shooter::render::HudInventoryCell> stash_cells_storage;
+  std::uint32_t stash_credits = 0;
+  std::uint32_t local_kills = 0;
+  std::uint32_t local_deaths = 0;
+  std::uint32_t local_headshots = 0;
+  double respawn_timer_s = 0.0;
+  bool was_local_alive = true;
+  double walk_bob_phase = 0.0;
+  double smooth_move_speed_norm = 0.0;
+  double vm_lag_x = 0.0;
+  double vm_lag_y = 0.0;
+  shooter::weapons::WeaponPhase prev_local_weapon_phase = shooter::weapons::WeaponPhase::Ready;
+  std::vector<shooter::weapons::WeaponPhase> prev_bot_phases;
 
   // Step 6 tactical survival state: snapshot interpolation, squad pings, utility, mod pack.
   shooter::net::SnapshotInterpolator interpolator;
@@ -383,20 +525,526 @@ struct WebShooterApp {
     action_map.defineAxis("move_right", "move_right", "move_left");
   }
 
+  void applyAttachmentFlagsFromInventory() {
+    has_scope_4x = false;
+    has_suppressor = false;
+    has_red_dot = false;
+    has_vertical_grip = false;
+    has_ext_mag = false;
+    for (const auto kind : player_inventory.primary_attachments) {
+      switch (kind) {
+        case shooter::gameplay::AttachmentKind::Scope4x:
+          has_scope_4x = true;
+          break;
+        case shooter::gameplay::AttachmentKind::Suppressor:
+          has_suppressor = true;
+          break;
+        case shooter::gameplay::AttachmentKind::RedDotOptic:
+          has_red_dot = true;
+          break;
+        case shooter::gameplay::AttachmentKind::VerticalGrip:
+          has_vertical_grip = true;
+          break;
+        case shooter::gameplay::AttachmentKind::ExtendedMag:
+          has_ext_mag = true;
+          break;
+        case shooter::gameplay::AttachmentKind::None:
+        default:
+          break;
+      }
+    }
+    active_primary_spec = shooter::gameplay::applyAttachments(
+        weaponSpecForId(primary_weapon_id), player_inventory.primary_attachments, &attachment_mods);
+    active_carbine_spec = shooter::gameplay::applyAttachments(
+        shooter::weapons::presetCarbine556(), player_inventory.primary_attachments, &attachment_mods);
+    hud_state.attachment_summary = attachmentSummaryLabel(player_inventory.primary_attachments);
+  }
+
   void applyCurrentAttachmentLoadout() {
     attachment_loadout_index = ((attachment_loadout_index % 4) + 4) % 4;
-    const std::vector<shooter::gameplay::AttachmentKind> atts =
+    std::vector<shooter::gameplay::AttachmentKind> atts =
         attachmentLoadoutList(attachment_loadout_index);
-    player_inventory.primary_attachments = atts;
-    active_carbine_spec = shooter::gameplay::applyAttachments(
-        shooter::weapons::presetCarbine556(), atts, &attachment_mods);
-    hud_state.attachment_summary = attachmentLoadoutLabel(attachment_loadout_index);
+    if (primary_weapon_id == 4u && player_inventory.primary_attachments.empty()) {
+      // Keep starter Scope4x available on the default bolt-action rifle.
+      atts = {shooter::gameplay::AttachmentKind::Scope4x};
+    }
+    player_inventory.primary_attachments = std::move(atts);
+    applyAttachmentFlagsFromInventory();
   }
 
   void cycleAttachmentLoadout() {
     attachment_loadout_index = (attachment_loadout_index + 1) % 4;
     applyCurrentAttachmentLoadout();
-    hud_state.pushKillFeed(std::string("ATTACHMENTS: ") + hud_state.attachment_summary);
+    hud_state.pushKillFeed(std::string("[ALL] ATTACHMENTS: ") + hud_state.attachment_summary);
+  }
+
+  void saveStashPersistence() {
+    if (!fs::plat::localStorage().setItem("shooter_stash_credits",
+                                          std::to_string(stash_credits))) {
+      return;
+    }
+    std::ostringstream items;
+    for (std::size_t i = 0; i < stash_cells_storage.size(); ++i) {
+      if (i > 0u) {
+        items << ';';
+      }
+      items << static_cast<int>(stash_cells_storage[i].category) << ','
+            << static_cast<int>(stash_cells_storage[i].subtype) << ','
+            << stash_cells_storage[i].quantity << ','
+            << stash_cells_storage[i].value_credits << ','
+            << stash_cells_storage[i].label;
+    }
+    (void)fs::plat::localStorage().setItem("shooter_stash_items", items.str());
+  }
+
+  void loadStashPersistence() {
+    if (const auto cred_str = fs::plat::localStorage().getItem("shooter_stash_credits")) {
+      try {
+        const unsigned long val = std::stoul(*cred_str);
+        stash_credits = static_cast<std::uint32_t>(val);
+      } catch (...) {
+        stash_credits = 0u;
+      }
+    }
+    if (const auto items_str = fs::plat::localStorage().getItem("shooter_stash_items")) {
+      stash_cells_storage.clear();
+      std::size_t pos = 0;
+      while (pos < items_str->size() && stash_cells_storage.size() < 20u) {
+        const std::size_t semi = items_str->find(';', pos);
+        const std::string row = items_str->substr(
+            pos, semi == std::string::npos ? std::string::npos : (semi - pos));
+        if (!row.empty()) {
+          std::istringstream iss(row);
+          std::string cat_s, sub_s, qty_s, val_s, lbl;
+          if (std::getline(iss, cat_s, ',') && std::getline(iss, sub_s, ',') &&
+              std::getline(iss, qty_s, ',') && std::getline(iss, val_s, ',') &&
+              std::getline(iss, lbl)) {
+            shooter::render::HudInventoryCell cell{};
+            try {
+              cell.category = static_cast<std::uint8_t>(std::stoi(cat_s));
+              cell.subtype = static_cast<std::uint16_t>(std::stoi(sub_s));
+              cell.quantity = static_cast<std::uint16_t>(std::stoi(qty_s));
+              cell.value_credits = static_cast<std::uint32_t>(std::stoul(val_s));
+            } catch (...) {
+              cell = shooter::render::HudInventoryCell{};
+            }
+            cell.label = lbl;
+            if (cell.category == 3u) {
+              cell.icon_key = lootIconKeyForKind(
+                  shooter::gameplay::LootItemKind::Attachment, cell.subtype);
+            } else if (cell.category == 1u) {
+              cell.icon_key = "armor_plate";
+            } else if (cell.category == 2u) {
+              cell.icon_key = "medical_box";
+            } else if (cell.category == 0u) {
+              cell.icon_key = "ammo_box";
+            } else {
+              cell.icon_key = (cell.subtype % 2u == 0u) ? "binoculars" : "old_gas_mask";
+            }
+            if (!cell.label.empty()) {
+              stash_cells_storage.push_back(std::move(cell));
+            }
+          }
+        }
+        if (semi == std::string::npos) {
+          break;
+        }
+        pos = semi + 1u;
+      }
+    }
+    if (stash_cells_storage.empty()) {
+      stash_cells_storage.push_back(shooter::render::HudInventoryCell{
+          "SPARE SCOPE 4X", "scope_4x", 1u, 450u, 3u,
+          static_cast<std::uint16_t>(shooter::gameplay::AttachmentKind::Scope4x), false});
+      stash_cells_storage.push_back(shooter::render::HudInventoryCell{
+          "FIELD MEDKIT", "medical_box", 2u, 200u, 2u, 0u, false});
+      stash_cells_storage.push_back(shooter::render::HudInventoryCell{
+          "ARMOR PLATE", "armor_plate", 2u, 150u, 1u, 0u, false});
+      stash_cells_storage.push_back(shooter::render::HudInventoryCell{
+          "5.56 AMMO", "ammo_box", 120u, 50u, 0u, 1u, false});
+      stash_cells_storage.push_back(shooter::render::HudInventoryCell{
+          "BINOCULARS", "binoculars", 1u, 600u, 4u, 0u, false});
+      saveStashPersistence();
+    }
+  }
+
+  void playSfxTone(const char* kind) {
+    if (!audio || !audio->initialized()) {
+      return;
+    }
+    const std::string clip_name = std::string("sfx_") + kind;
+    if (audio->hasClip(clip_name)) {
+      fs::audio::SpatialSourceParams params{};
+      params.position = audio->listener().position;
+      params.gain = 0.65;
+      params.refDistance = 2.0;
+      params.maxDistance = 80.0;
+      params.enableDoppler = false;
+      audio->playClip3D(clip_name, params);
+    }
+  }
+
+  void registerProceduralSfxClips() {
+    if (!audio || !audio->initialized()) {
+      return;
+    }
+    struct ToneDef {
+      const char* name;
+      double freq0;
+      double freq1;
+      double dur_s;
+      double gain;
+      bool noise_burst;
+    };
+    static const ToneDef kTones[] = {
+        {"sfx_hit_body", 580.0, 420.0, 0.055, 0.45, false},
+        {"sfx_hit_armor", 1420.0, 980.0, 0.075, 0.52, false},
+        {"sfx_hit_head", 1760.0, 2240.0, 0.095, 0.62, false},
+        {"sfx_kill", 1320.0, 660.0, 0.16, 0.72, false},
+        {"sfx_bolt_cycle", 340.0, 210.0, 0.11, 0.48, true},
+        {"sfx_jam", 190.0, 110.0, 0.14, 0.55, true},
+        {"sfx_barrel_boom", 120.0, 38.0, 0.55, 0.95, true},
+        {"sfx_ui_click", 860.0, 740.0, 0.04, 0.35, false},
+    };
+    const fs::AudioContext& ctx = audio->context();
+    const double sr = ctx.sampleRate() > 0.0 ? ctx.sampleRate() : 44100.0;
+    std::uint32_t rng = 0x5A17C0DEu;
+    for (const auto& td : kTones) {
+      const int n = std::max(64, static_cast<int>(std::lround(td.dur_s * sr)));
+      const fs::AudioBuffer buf = ctx.createBuffer(1, n, sr);
+      if (!buf) {
+        continue;
+      }
+      std::vector<float> samples(static_cast<std::size_t>(n), 0.0f);
+      double phase = 0.0;
+      float lp = 0.0f;
+      for (int i = 0; i < n; ++i) {
+        const double t = static_cast<double>(i) / static_cast<double>(n);
+        const double freq = td.freq0 + (td.freq1 - td.freq0) * t;
+        phase += (2.0 * kPi * freq) / sr;
+        const float env = static_cast<float>(std::pow(1.0 - t, 1.7));
+        float val = static_cast<float>(std::sin(phase)) * 0.72f;
+        if (td.noise_burst) {
+          rng = rng * 1664525u + 1013904223u;
+          const float nz = static_cast<float>((static_cast<int>(rng >> 16) % 2001) - 1000) / 1000.0f;
+          lp = lp * 0.62f + nz * 0.38f;
+          val = val * 0.45f + lp * 0.85f;
+        }
+        samples[static_cast<std::size_t>(i)] = val * env * static_cast<float>(td.gain);
+      }
+      buf.copyToChannel(samples, 0, 0);
+      audio->registerClip(td.name, buf);
+    }
+  }
+
+  std::string resolveAssetUrl(const std::string& rel_path) const {
+    const std::string base = fs::plat::locationBase();
+    std::string dir = base;
+    const std::size_t slash = dir.rfind('/');
+    if (slash != std::string::npos) {
+      dir.resize(slash + 1u);
+    } else {
+      dir.clear();
+    }
+    return dir + rel_path;
+  }
+
+  fs::Task<void> loadGlbAssetCoroutine(std::string rel_path,
+                                       int target_kind,
+                                       std::string key) {
+    const fs::plat::Response resp =
+        co_await fs::plat::fetch(resolveAssetUrl(rel_path));
+    if (!resp.ok() || resp.body.empty()) {
+      fs::plat::warn("[shooter_web] failed to fetch asset " + rel_path +
+                     " status=" + std::to_string(resp.status));
+      co_return;
+    }
+    if (target_kind == 0) {
+      std::string why;
+      if (weapon_viewmodel.loadBoltRifleGlbBytes(resp.body, &why)) {
+        fs::plat::log("[shooter_web] loaded bolt rifle GLB bytes=" +
+                      std::to_string(resp.body.size()));
+      } else {
+        fs::plat::warn("[shooter_web] bolt rifle GLB parse failed: " + why);
+      }
+    } else {
+      if (pe_scene.registerPropGlbBytes(key, resp.body)) {
+        fs::plat::log("[shooter_web] loaded prop GLB " + key +
+                      " bytes=" + std::to_string(resp.body.size()));
+      }
+    }
+  }
+
+  fs::Task<void> loadTextureAssetCoroutine(std::string rel_path,
+                                           std::string key,
+                                           double repeat_u,
+                                           double repeat_v) {
+    fs::Image img = co_await fs::loadImage(resolveAssetUrl(rel_path));
+    if (!img) {
+      fs::plat::warn("[shooter_web] failed to decode texture " + rel_path);
+      co_return;
+    }
+    pe_scene.registerWorldTexture(key, img, repeat_u, repeat_v);
+    fs::freeImage(img);
+  }
+
+  fs::Task<void> loadIconAssetCoroutine(std::string key) {
+    const std::string rel = "assets/icons/" + key + ".png";
+    fs::Image img = co_await fs::loadImage(resolveAssetUrl(rel));
+    if (!img) {
+      co_return;
+    }
+    hud_icons.insert_or_assign(key, img);
+  }
+
+  void startAsyncAssetLoading() {
+    // 1. Articulated Poly Haven bolt-action rifle GLB for first-person viewmodel.
+    loadGlbAssetCoroutine("assets/models/bolt_action_rifle_7_62.glb", 0, "bolt_action_rifle_7_62").detach();
+
+    // 2. Poly Haven CC0 world prop models.
+    loadGlbAssetCoroutine("assets/models/barrel_explosive.glb", 1, "barrel_explosive").detach();
+    loadGlbAssetCoroutine("assets/models/ammo_box.glb", 1, "ammo_box").detach();
+    loadGlbAssetCoroutine("assets/models/medical_box.glb", 1, "medical_box").detach();
+    loadGlbAssetCoroutine("assets/models/old_gas_mask.glb", 1, "old_gas_mask").detach();
+    loadGlbAssetCoroutine("assets/models/binoculars.glb", 1, "binoculars").detach();
+
+    // 3. Poly Haven CC0 world surface textures.
+    loadTextureAssetCoroutine("assets/textures/concrete_floor.jpg", "concrete_floor", 6.0, 6.0).detach();
+    loadTextureAssetCoroutine("assets/textures/concrete_wall.jpg", "concrete_wall", 4.0, 2.0).detach();
+    loadTextureAssetCoroutine("assets/textures/rusty_metal.jpg", "rusty_metal", 3.0, 3.0).detach();
+    loadTextureAssetCoroutine("assets/textures/asphalt_road.jpg", "asphalt_road", 8.0, 8.0).detach();
+
+    // 4. All 16 baked studio PNG icons for quickbar and 5x4 inventory/stash grids.
+    static const char* kIconKeys[] = {
+        "ammo_box",
+        "armor_plate",
+        "barrel_explosive",
+        "binoculars",
+        "bolt_action_rifle_7_62",
+        "carbine_556",
+        "ext_mag",
+        "fish_knife",
+        "medical_box",
+        "old_gas_mask",
+        "pistol_9mm",
+        "red_dot",
+        "scope_4x",
+        "smoke_can",
+        "suppressor",
+        "vertical_grip",
+    };
+    for (const char* key : kIconKeys) {
+      loadIconAssetCoroutine(key).detach();
+    }
+  }
+
+  void equipPrimaryWeapon(std::uint16_t weapon_id) {
+    primary_weapon_id = weapon_id;
+    applyAttachmentFlagsFromInventory();
+    if (!isWsLive()) {
+      if (auto* slot = findLocalServerSlotMut()) {
+        if (weapon_id == 2u) {
+          slot->active_slot = 1;
+        } else {
+          slot->active_slot = 0;
+          if (slot->primary_weapon.weapon_id != weapon_id) {
+            const std::uint16_t reserve = (weapon_id == 4u) ? 60u : 120u;
+            slot->primary_weapon = shooter::weapons::makeInitialWeaponState(
+                active_primary_spec, reserve);
+          } else {
+            slot->primary_weapon.ammo_in_mag = std::min<std::uint16_t>(
+                active_primary_spec.mag_capacity, slot->primary_weapon.ammo_in_mag);
+          }
+        }
+      }
+    }
+    hud_state.pushKillFeed(std::string("[ALL] EQUIPPED ") + weaponDisplayName(weapon_id));
+    playSfxTone("ui_click");
+  }
+
+  shooter::weapons::WeaponState activeLocalWeaponState() const {
+    if (isWsLive() && ws_client) {
+      return ws_client->predicted().localWeaponState();
+    }
+    if (const auto* sslot = server.findPlayer(local_player_id)) {
+      return (sslot->active_slot == 0) ? sslot->primary_weapon : sslot->secondary_weapon;
+    }
+    return client.localWeaponState();
+  }
+
+  void toggleAttachmentEquip(shooter::gameplay::AttachmentKind kind) {
+    if (kind == shooter::gameplay::AttachmentKind::None) {
+      return;
+    }
+    auto it = std::find(player_inventory.primary_attachments.begin(),
+                        player_inventory.primary_attachments.end(), kind);
+    if (it != player_inventory.primary_attachments.end()) {
+      player_inventory.primary_attachments.erase(it);
+      hud_state.pushKillFeed(std::string("[ALL] UNEQUIPPED ") + attachmentShortName(kind));
+    } else {
+      player_inventory.primary_attachments.push_back(kind);
+      hud_state.pushKillFeed(std::string("[ALL] EQUIPPED ") + attachmentShortName(kind));
+    }
+    applyAttachmentFlagsFromInventory();
+    playSfxTone("ui_click");
+  }
+
+  void dropBackpackCellToWorld(std::size_t idx) {
+    if (idx >= backpack_attachments.size() && idx >= backpack_loot.size()) {
+      return;
+    }
+    shooter::gameplay::LootItem drop{};
+    drop.item_id = static_cast<std::uint32_t>(idx + 100u);
+    if (idx < backpack_attachments.size()) {
+      const auto& cell = backpack_attachments[idx];
+      drop.kind = shooter::gameplay::LootItemKind::Attachment;
+      drop.subtype = cell.subtype;
+      drop.quantity = 1u;
+      drop.value_credits = cell.value_credits;
+      drop.label = cell.label;
+      const auto kind = static_cast<shooter::gameplay::AttachmentKind>(cell.subtype);
+      auto it = std::find(player_inventory.primary_attachments.begin(),
+                          player_inventory.primary_attachments.end(), kind);
+      if (it != player_inventory.primary_attachments.end()) {
+        player_inventory.primary_attachments.erase(it);
+        applyAttachmentFlagsFromInventory();
+      }
+      backpack_attachments.erase(backpack_attachments.begin() + static_cast<std::ptrdiff_t>(idx));
+    } else {
+      const std::size_t loot_idx = idx - backpack_attachments.size();
+      if (loot_idx < backpack_loot.size()) {
+        const auto& cell = backpack_loot[loot_idx];
+        drop.kind = static_cast<shooter::gameplay::LootItemKind>(cell.category);
+        drop.subtype = cell.subtype;
+        drop.quantity = cell.quantity;
+        drop.value_credits = cell.value_credits;
+        drop.label = cell.label;
+        backpack_loot.erase(backpack_loot.begin() + static_cast<std::ptrdiff_t>(loot_idx));
+        for (auto it = player_inventory.backpack.begin(); it != player_inventory.backpack.end(); ++it) {
+          if (it->label == cell.label) {
+            player_inventory.backpack.erase(it);
+            break;
+          }
+        }
+      }
+    }
+    const shooter::Vec3 fwd = shooter::lookDirection(yaw_rad, 0.0);
+    const shooter::Vec3 drop_pos = player_spawn_pos + fwd * 1.8;
+    (void)loot_registry.spawnDrop(drop_pos, drop);
+    hud_state.pushKillFeed("[LOOT] DROPPED " + drop.label);
+    playSfxTone("ui_click");
+  }
+
+  void activateInventoryCell(std::size_t idx) {
+    if (hud_state.inventory_tab == 0) {
+      // Attachments (in backpack_attachments) always toggle equip/unequip directly onto the 3D rifle.
+      if (idx < backpack_attachments.size()) {
+        const auto& cell = backpack_attachments[idx];
+        toggleAttachmentEquip(static_cast<shooter::gameplay::AttachmentKind>(cell.subtype));
+        return;
+      }
+      const std::size_t loot_idx = idx - backpack_attachments.size();
+      // Loot / consumables in Safe Zone bank to persistent Stash on LMB click.
+      if (hud_state.in_safe_zone && loot_idx < backpack_loot.size()) {
+        const auto cell = backpack_loot[loot_idx];
+        if (stash_cells_storage.size() < 20u) {
+          stash_cells_storage.push_back(cell);
+          backpack_loot.erase(backpack_loot.begin() + static_cast<std::ptrdiff_t>(loot_idx));
+          for (auto it = player_inventory.backpack.begin(); it != player_inventory.backpack.end(); ++it) {
+            if (it->label == cell.label) {
+              player_inventory.backpack.erase(it);
+              break;
+            }
+          }
+          stash_credits += cell.value_credits;
+          saveStashPersistence();
+          hud_state.pushKillFeed("[STASH] BANKED " + cell.label + " +" +
+                                 std::to_string(cell.value_credits) + " CR");
+          playSfxTone("ui_click");
+          return;
+        }
+      }
+      if (idx < backpack_attachments.size()) {
+        const auto& cell = backpack_attachments[idx];
+        toggleAttachmentEquip(static_cast<shooter::gameplay::AttachmentKind>(cell.subtype));
+        return;
+      }
+      if (loot_idx < backpack_loot.size()) {
+        const auto& cell = backpack_loot[loot_idx];
+        if (cell.category == 1u) {
+          if (player_inventory.armor_plates > 0u) {
+            --player_inventory.armor_plates;
+            if (auto* slot = findLocalServerSlotMut()) {
+              slot->character.armor = std::min(100.0f, slot->character.armor + 50.0f);
+            }
+            hud_state.pushKillFeed("[ALL] APPLIED ARMOR PLATE");
+            playSfxTone("ui_click");
+          }
+        } else if (cell.category == 2u) {
+          if (player_inventory.medkits > 0u) {
+            --player_inventory.medkits;
+            if (auto* slot = findLocalServerSlotMut()) {
+              slot->character.health = std::min(100.0f, slot->character.health + 60.0f);
+            }
+            hud_state.pushKillFeed("[ALL] USED FIELD MEDKIT");
+            playSfxTone("ui_click");
+          }
+        } else if (cell.category == 0u) {
+          pickup_ammo_bonus = static_cast<std::uint16_t>(std::min<int>(
+              9999, static_cast<int>(pickup_ammo_bonus) + static_cast<int>(cell.quantity)));
+          if (auto* slot = findLocalServerSlotMut()) {
+            slot->primary_weapon.reserve_ammo = static_cast<std::uint16_t>(std::min<int>(
+                9999, static_cast<int>(slot->primary_weapon.reserve_ammo) +
+                          static_cast<int>(cell.quantity)));
+          }
+          hud_state.pushKillFeed("[LOOT] LOADED +" + std::to_string(cell.quantity) + " AMMO");
+          playSfxTone("ui_click");
+        } else if (cell.category == 3u) {
+          toggleAttachmentEquip(static_cast<shooter::gameplay::AttachmentKind>(cell.subtype));
+        }
+      }
+    } else {
+      // Stash tab: left click withdraws item into backpack.
+      if (idx < stash_cells_storage.size() && backpack_attachments.size() + backpack_loot.size() < 20u) {
+        const auto cell = stash_cells_storage[idx];
+        if (cell.category == 3u) {
+          const auto kind = static_cast<shooter::gameplay::AttachmentKind>(cell.subtype);
+          if (std::find(player_inventory.primary_attachments.begin(),
+                        player_inventory.primary_attachments.end(), kind) ==
+              player_inventory.primary_attachments.end()) {
+            player_inventory.primary_attachments.push_back(kind);
+            applyAttachmentFlagsFromInventory();
+            backpack_attachments.push_back(cell);
+          }
+        } else {
+          backpack_loot.push_back(cell);
+        }
+        stash_cells_storage.erase(stash_cells_storage.begin() + static_cast<std::ptrdiff_t>(idx));
+        saveStashPersistence();
+        hud_state.pushKillFeed("[STASH] WITHDREW " + cell.label);
+        playSfxTone("ui_click");
+      }
+    }
+  }
+
+  void dropStashCellToWorld(std::size_t idx) {
+    if (idx >= stash_cells_storage.size()) {
+      return;
+    }
+    const auto cell = stash_cells_storage[idx];
+    shooter::gameplay::LootItem drop{};
+    drop.item_id = static_cast<std::uint32_t>(200u + idx);
+    drop.kind = static_cast<shooter::gameplay::LootItemKind>(cell.category);
+    drop.subtype = cell.subtype;
+    drop.quantity = cell.quantity;
+    drop.value_credits = cell.value_credits;
+    drop.label = cell.label;
+    stash_cells_storage.erase(stash_cells_storage.begin() + static_cast<std::ptrdiff_t>(idx));
+    saveStashPersistence();
+    const shooter::Vec3 fwd = shooter::lookDirection(yaw_rad, 0.0);
+    (void)loot_registry.spawnDrop(player_spawn_pos + fwd * 1.8, drop);
+    hud_state.pushKillFeed("[STASH] DROPPED " + drop.label);
+    playSfxTone("ui_click");
   }
 
   void setupSuppressedAudioClip() {
@@ -489,6 +1137,93 @@ struct WebShooterApp {
     }
   }
 
+  void setInventoryOpen(bool open) {
+    hud_state.inventory_open = open;
+    if (open) {
+      action_map.clearHeldState();
+      if (fs::dom::pointerLockElement() == canvas) {
+        fs::dom::exitPointerLock();
+      }
+      hud_state.pushKillFeed("[ALL] INVENTORY & STASH OPENED");
+      playSfxTone("ui_click");
+    } else {
+      hud_state.hovered_grid_slot = -1;
+      hud_state.pushKillFeed("[ALL] INVENTORY & STASH CLOSED");
+      playSfxTone("ui_click");
+    }
+  }
+
+  void triggerPlayerRespawn() {
+    if (!hud_state.player_dead) {
+      return;
+    }
+    if (!isWsLive()) {
+      if (auto* slot = findLocalServerSlotMut()) {
+        slot->character.alive = true;
+        slot->character.health = 100.0f;
+        slot->character.armor = 50.0f;
+        slot->character.velocity = {};
+        slot->character.grounded = true;
+        (void)director.respawnPlayerInSafeZone(server, local_player_id, player_spawn_pos);
+        const auto* respawned = server.findPlayer(local_player_id);
+        if (respawned != nullptr) {
+          const shooter::Vec3 p = respawned->character.position;
+          player_spawn_pos = p;
+          yaw_rad = respawned->character.yaw_rad;
+          pitch_rad = 0.0f;
+          client.init(local_player_id, p);
+          client.applyServerSnapshot(server.buildSnapshotFor(local_player_id), bvh);
+        }
+      }
+    } else if (ws_client) {
+      ws_consumable_initialized = false;
+    }
+    respawn_timer_s = 0.0;
+    hud_state.player_dead = false;
+    was_local_alive = true;
+    hud_state.pushKillFeed("[SAFE ZONE] RESPAWNED - INVULNERABLE IN SPAWN CAMP");
+    playSfxTone("ui_click");
+  }
+
+  void handleInventoryPointerDown(const fs::dom::Event& ev) {
+    if (!hud_state.inventory_open) {
+      return;
+    }
+    const double px = ev.clientX;
+    const double py = ev.clientY;
+    const shooter::render::InventoryModalLayout layout =
+        shooter::render::computeInventoryModalLayout(hud_css_w, hud_css_h);
+
+    if (layout.close_button.contains(px, py)) {
+      setInventoryOpen(false);
+      return;
+    }
+    if (layout.tab_backpack.contains(px, py)) {
+      hud_state.inventory_tab = 0;
+      playSfxTone("ui_click");
+      return;
+    }
+    if (layout.tab_stash.contains(px, py)) {
+      hud_state.inventory_tab = 1;
+      playSfxTone("ui_click");
+      return;
+    }
+    for (int i = 0; i < 20; ++i) {
+      if (layout.grid_cells[i].contains(px, py)) {
+        if (ev.button == 0) {
+          activateInventoryCell(static_cast<std::size_t>(i));
+        } else if (ev.button == 2) {
+          if (hud_state.inventory_tab == 0) {
+            dropBackpackCellToWorld(static_cast<std::size_t>(i));
+          } else {
+            dropStashCellToWorld(static_cast<std::size_t>(i));
+          }
+        }
+        return;
+      }
+    }
+  }
+
   void attachInputHandlers() {
     auto on_keydown = [this](fs::dom::Event& ev) {
       if (isTextInputFocused()) {
@@ -497,16 +1232,32 @@ struct WebShooterApp {
       unlockAudio();
       action_map.feedKey(ev.code, true);
       if (!ev.repeat) {
+        if (hud_state.player_dead) {
+          if (ev.code == "Space" || ev.code == "KeyR") {
+            triggerPlayerRespawn();
+            ev.preventDefault();
+            return;
+          }
+        }
         if (ev.code == "KeyR") {
           pending_tap_buttons |= shooter::InputButton::kReload;
-        } else if (ev.code == "KeyG" || ev.code == "Digit3") {
+        } else if (ev.code == "KeyG") {
           pending_tap_buttons |= shooter::InputButton::kThrowGrenade;
         } else if (ev.code == "KeyB") {
           pending_tap_buttons |= shooter::InputButton::kToggleFireMode;
         } else if (ev.code == "Digit1") {
+          equipPrimaryWeapon(4u);  // Poly Haven Bolt-Action 7.62x54R
           pending_tap_buttons |= shooter::InputButton::kSwitchPrimary;
         } else if (ev.code == "Digit2") {
+          equipPrimaryWeapon(1u);  // Carbine 5.56
+          pending_tap_buttons |= shooter::InputButton::kSwitchPrimary;
+        } else if (ev.code == "Digit3") {
+          equipPrimaryWeapon(2u);  // Pistol 9mm
           pending_tap_buttons |= shooter::InputButton::kSwitchSecondary;
+        } else if (ev.code == "Digit4") {
+          pending_tap_buttons |= shooter::InputButton::kNone;
+        } else if (ev.code == "Digit5") {
+          pending_tap_buttons |= shooter::InputButton::kNone;
         } else if (ev.code == "KeyP") {
           const std::uint16_t next_rtt =
               (emulated_rtt_ms == 0) ? 50 : (emulated_rtt_ms == 50 ? 150 : 0);
@@ -534,7 +1285,7 @@ struct WebShooterApp {
           }
         } else if (ev.code == "Escape") {
           if (hud_state.inventory_open) {
-            hud_state.inventory_open = false;
+            setInventoryOpen(false);
           } else if (fs::dom::pointerLockElement() == canvas) {
             fs::dom::exitPointerLock();
           }
@@ -551,6 +1302,11 @@ struct WebShooterApp {
 
     auto on_pointer_down = [this](fs::dom::Event& ev) {
       unlockAudio();
+      if (hud_state.inventory_open) {
+        handleInventoryPointerDown(ev);
+        ev.preventDefault();
+        return;
+      }
       if (fs::dom::pointerLockElement() != canvas) {
         canvas.requestPointerLock();
       }
@@ -563,6 +1319,19 @@ struct WebShooterApp {
     };
 
     auto on_pointer_move = [this](fs::dom::Event& ev) {
+      if (hud_state.inventory_open) {
+        const shooter::render::InventoryModalLayout layout =
+            shooter::render::computeInventoryModalLayout(hud_css_w, hud_css_h);
+        int hovered = -1;
+        for (int i = 0; i < 20; ++i) {
+          if (layout.grid_cells[i].contains(ev.clientX, ev.clientY)) {
+            hovered = i;
+            break;
+          }
+        }
+        hud_state.hovered_grid_slot = hovered;
+        return;
+      }
       if (fs::dom::pointerLockElement() != canvas) {
         return;
       }
@@ -573,7 +1342,12 @@ struct WebShooterApp {
       ev.preventDefault();
     };
 
-    auto on_context_menu = [](fs::dom::Event& ev) { ev.preventDefault(); };
+    auto on_context_menu = [this](fs::dom::Event& ev) {
+      if (hud_state.inventory_open) {
+        handleInventoryPointerDown(ev);
+      }
+      ev.preventDefault();
+    };
 
     fs::dom::window().on("keydown", on_keydown);
     fs::dom::window().on("keyup", on_keyup);
@@ -801,6 +1575,71 @@ struct WebShooterApp {
                                            : "[ALL] MODE: DOMINATION");
   }
 
+  void setupStep7Director(const shooter::Vec3& spawn_pos) {
+    director.clear();
+    match_stats = shooter::gameplay::PlayerMatchStats{};
+    pending_barrel_blasts.clear();
+
+    // Permanent spawn Safe Zone around spawn_pos (radius 6.5m, stash access enabled).
+    shooter::gameplay::SafeZoneVolume sz{};
+    sz.id = 1u;
+    sz.center = spawn_pos;
+    sz.radius_m = 6.5;
+    sz.min_y = spawn_pos.y - 2.0;
+    sz.max_y = spawn_pos.y + 8.0;
+    sz.stash_access = true;
+    director.addSafeZone(sz);
+
+    if (is_parkhaus_map) {
+      // 5 explosive red barrels distributed across ground floor & mid deck.
+      director.addExplosiveBarrel(spawn_pos + shooter::Vec3{0.0, 0.0, -11.0}, 35.0f);
+      director.addExplosiveBarrel(spawn_pos + shooter::Vec3{-9.5, 0.0, -14.0}, 35.0f);
+      director.addExplosiveBarrel(spawn_pos + shooter::Vec3{9.5, 0.0, -14.0}, 35.0f);
+      director.addExplosiveBarrel(spawn_pos + shooter::Vec3{-6.5, 3.2, -8.0}, 35.0f);
+      director.addExplosiveBarrel(spawn_pos + shooter::Vec3{6.5, 3.2, -8.0}, 35.0f);
+      // Breakable glass partitions.
+      director.addBreakableGlass(spawn_pos + shooter::Vec3{0.0, 1.2, -13.5},
+                                 shooter::Vec3{0.12, 1.2, 2.0});
+      director.addBreakableGlass(spawn_pos + shooter::Vec3{-7.0, 1.2, -11.0},
+                                 shooter::Vec3{2.0, 1.2, 0.12});
+      director.addBreakableGlass(spawn_pos + shooter::Vec3{7.0, 1.2, -11.0},
+                                 shooter::Vec3{2.0, 1.2, 0.12});
+      director.setCoverPoints({
+          spawn_pos + shooter::Vec3{-6.0, 0.0, -7.0},
+          spawn_pos + shooter::Vec3{6.0, 0.0, -7.0},
+          spawn_pos + shooter::Vec3{-3.0, 0.0, -14.0},
+          spawn_pos + shooter::Vec3{3.0, 0.0, -14.0},
+      });
+    } else {
+      // Range: 5 explosive red barrels across lanes and upper deck.
+      director.addExplosiveBarrel({0.0, 0.0, -5.0}, 35.0f);
+      director.addExplosiveBarrel({-9.5, 0.0, -8.5}, 35.0f);
+      director.addExplosiveBarrel({9.5, 0.0, -8.5}, 35.0f);
+      director.addExplosiveBarrel({-4.5, 0.0, -18.5}, 35.0f);
+      director.addExplosiveBarrel({4.5, 4.0, -17.5}, 35.0f);
+      // Breakable glass panels.
+      director.addBreakableGlass({0.0, 1.2, -11.0}, shooter::Vec3{0.12, 1.2, 2.2});
+      director.addBreakableGlass({-12.0, 1.2, -10.0}, shooter::Vec3{2.0, 1.2, 0.12});
+      director.addBreakableGlass({12.0, 1.2, -10.0}, shooter::Vec3{2.0, 1.2, 0.12});
+      director.setCoverPoints({
+          {-7.5, 0.0, -4.0},
+          {7.5, 0.0, -4.0},
+          {-5.0, 0.0, -16.0},
+          {5.0, 0.0, -16.0},
+      });
+    }
+
+    // Register all non-local patrol bots with live TacticalCombatBrain AI.
+    prev_bot_phases.clear();
+    for (const auto& slot : server.players()) {
+      if (slot.character.entity_id == local_player_id || !slot.is_bot) {
+        continue;
+      }
+      director.registerTacticalBot(slot.character.entity_id, slot.character.position);
+      prev_bot_phases.push_back(slot.primary_weapon.phase);
+    }
+  }
+
   void recordHitFeedback(const shooter::CharacterProxyState& local_state,
                          shooter::EntityId local_id,
                          const shooter::combat::ProjectileImpactEvent& imp,
@@ -816,20 +1655,34 @@ struct WebShooterApp {
       shooter::render::HitMarkerKind kind = shooter::render::HitMarkerKind::Body;
       if (target_died) {
         kind = shooter::render::HitMarkerKind::Kill;
+        ++local_kills;
+        if (headshot) {
+          ++local_headshots;
+        }
+        match_stats.kills = local_kills;
+        match_stats.headshots = local_headshots;
+        match_stats.damage_dealt += imp.damage;
         hud_state.triggerHitMarker(kind, 0.34);
         const std::string text =
             headshot ? "[COMBAT] YOU [HEADSHOT] -> TARGET"
                      : "[COMBAT] YOU -> TARGET";
         hud_state.pushKillFeed(text, headshot);
+        playSfxTone("kill");
       } else if (headshot) {
         kind = shooter::render::HitMarkerKind::Headshot;
+        match_stats.damage_dealt += imp.damage;
         hud_state.triggerHitMarker(kind);
+        playSfxTone("hit_head");
       } else if (hit_armor) {
         kind = shooter::render::HitMarkerKind::Armor;
+        match_stats.damage_dealt += imp.damage;
         hud_state.triggerHitMarker(kind);
+        playSfxTone("hit_armor");
       } else {
         kind = shooter::render::HitMarkerKind::Body;
+        match_stats.damage_dealt += imp.damage;
         hud_state.triggerHitMarker(kind);
+        playSfxTone("hit_body");
       }
     } else if (imp.hit_entity_id == local_id) {
       shooter::Vec3 src = imp.point;
@@ -947,10 +1800,7 @@ struct WebShooterApp {
 
     // Tab / KeyI: toggle Grid Inventory & Stash modal.
     if (action_map.wasPressed("inventory")) {
-      hud_state.inventory_open = !hud_state.inventory_open;
-      hud_state.pushKillFeed(hud_state.inventory_open
-                                 ? "[ALL] INVENTORY & STASH OPENED"
-                                 : "[ALL] INVENTORY & STASH CLOSED");
+      setInventoryOpen(!hud_state.inventory_open);
     }
 
     // KeyZ: BVH-raycasted 3D squad ping.
@@ -1042,6 +1892,9 @@ struct WebShooterApp {
           pickup_ammo_bonus = static_cast<std::uint16_t>(std::min<int>(
               9999,
               static_cast<int>(pickup_ammo_bonus) + static_cast<int>(picked.quantity)));
+          backpack_loot.push_back(shooter::render::HudInventoryCell{
+              picked.label, "ammo_box", picked.quantity, picked.value_credits, 0u,
+              picked.subtype, false});
           if (!ws_live) {
             if (auto* slot = findLocalServerSlotMut()) {
               if (slot->active_slot == 0) {
@@ -1058,10 +1911,29 @@ struct WebShooterApp {
         } else if (picked.kind == shooter::gameplay::LootItemKind::Medkit) {
           hud_state.pushKillFeed("[LOOT] +MEDKIT (" +
                                  std::to_string(player_inventory.medkits) + ")");
+        } else if (picked.kind == shooter::gameplay::LootItemKind::Attachment) {
+          const std::string icon_k = lootIconKeyForKind(picked.kind, picked.subtype);
+          const bool eq = std::find(player_inventory.primary_attachments.begin(),
+                                    player_inventory.primary_attachments.end(),
+                                    static_cast<shooter::gameplay::AttachmentKind>(picked.subtype)) !=
+                          player_inventory.primary_attachments.end();
+          if (backpack_attachments.size() + backpack_loot.size() < 20u) {
+            backpack_attachments.push_back(shooter::render::HudInventoryCell{
+                picked.label, icon_k, picked.quantity, picked.value_credits, 3u,
+                picked.subtype, eq});
+          }
+          applyAttachmentFlagsFromInventory();
         } else if (picked.kind == shooter::gameplay::LootItemKind::ValuableIntel) {
+          const std::string icon_k = lootIconKeyForKind(picked.kind, picked.subtype);
+          if (backpack_attachments.size() + backpack_loot.size() < 20u) {
+            backpack_loot.push_back(shooter::render::HudInventoryCell{
+                picked.label, icon_k, picked.quantity, picked.value_credits, 4u,
+                picked.subtype, false});
+          }
           hud_state.pushKillFeed("[LOOT] +INTEL " + std::to_string(picked.value_credits) +
                                  " CR");
         }
+        playSfxTone("ui_click");
       }
     }
 
@@ -1251,6 +2123,10 @@ struct WebShooterApp {
       return;
     }
 
+    // Step 7: snapshot Safe Zone state before stepping bots/world.
+    director.snapshotPreTickSafePlayers(server);
+    director.stepTacticalBots(server, bvh, &tactical, shooter::kFixedDt);
+
     const shooter::InputCmd predicted_cmd =
         client.sampleAndPredict(raw_cmd, bvh, shooter::kFixedDt);
 
@@ -1291,6 +2167,73 @@ struct WebShooterApp {
 
     const auto& local_state = client.localPredictedState();
     server.stepTick();
+    director.enforcePostTickSafeZoneProtection(server);
+
+    // Detect bot bolting / jamming sounds and local player death / bolting / jamming.
+    {
+      std::size_t bot_idx = 0;
+      for (const auto& slot : server.players()) {
+        if (slot.character.entity_id == local_player_id || !slot.is_bot) {
+          continue;
+        }
+        if (bot_idx < prev_bot_phases.size()) {
+          const auto new_phase = slot.primary_weapon.phase;
+          const auto old_phase = prev_bot_phases[bot_idx];
+          if (new_phase != old_phase) {
+            if (new_phase == shooter::weapons::WeaponPhase::BoltCycling) {
+              playSfxTone("bolt_cycle");
+            } else if (new_phase == shooter::weapons::WeaponPhase::Jammed) {
+              playSfxTone("jam");
+            }
+          }
+          prev_bot_phases[bot_idx] = new_phase;
+        }
+        ++bot_idx;
+      }
+    }
+    if (const auto* local_slot_now = server.findPlayer(local_player_id)) {
+      const auto cur_phase = local_slot_now->primary_weapon.phase;
+      if (cur_phase != prev_local_weapon_phase) {
+        if (cur_phase == shooter::weapons::WeaponPhase::BoltCycling) {
+          playSfxTone("bolt_cycle");
+        } else if (cur_phase == shooter::weapons::WeaponPhase::Jammed) {
+          playSfxTone("jam");
+          hud_state.pushKillFeed("[WEAPON] JAMMED - PRESS R TO CLEAR");
+        } else if (cur_phase == shooter::weapons::WeaponPhase::ClearingJam) {
+          playSfxTone("bolt_cycle");
+        }
+      }
+      prev_local_weapon_phase = cur_phase;
+
+      if (was_local_alive && !local_slot_now->character.alive) {
+        ++local_deaths;
+        match_stats.deaths = local_deaths;
+        respawn_timer_s = 0.0;
+        hud_state.player_dead = true;
+        hud_state.inventory_open = false;
+        hud_state.pushKillFeed("[COMBAT] YOU WERE ELIMINATED - SPACE / R TO RESPAWN");
+        if (fs::dom::pointerLockElement() == canvas) {
+          fs::dom::exitPointerLock();
+        }
+      }
+      was_local_alive = local_slot_now->character.alive;
+    }
+
+    // Step 7: barrel detonations and breakable glass combat effects.
+    pending_barrel_blasts.clear();
+    director.processCombatEffects(server,
+                                  bvh,
+                                  loot_registry,
+                                  match_stats,
+                                  local_player_id,
+                                  pending_barrel_blasts);
+    for (const auto& blast : pending_barrel_blasts) {
+      pe_scene.vfx.spawnExplosion(blast.position, blast.blast_radius_m);
+      playSfxTone("barrel_boom");
+    }
+    if (const auto* local_slot_now = server.findPlayer(local_player_id)) {
+      respawn_timer_s = local_slot_now->character.alive ? 0.0 : (respawn_timer_s + shooter::kFixedDt);
+    }
     for (const auto& imp : server.lastTickImpacts()) {
       ++total_impacts;
       if (imp.hit_character) {
@@ -1330,6 +2273,9 @@ struct WebShooterApp {
       std::vector<shooter::net::ShotFiredNetEvent> local_shots;
       local_shots.reserve(server.lastTickShots().size());
       for (const auto& s : server.lastTickShots()) {
+        if (s.shooter_id == local_player_id) {
+          weapon_viewmodel.triggerShot(true);
+        }
         local_shots.push_back(shooter::net::ShotFiredNetEvent{
             .shooter_id = s.shooter_id,
             .weapon_id = s.weapon_id,
@@ -2245,6 +3191,29 @@ struct WebShooterApp {
         g.roundRect(rx, ry, std::max(2.0, rw * progress), 4.5, 2.0);
         g.fill();
       }
+    } else {
+      // Step 7: Weapon condition bar and jammed warning.
+      const double cond = std::clamp(hud_state.weapon_condition, 0.0, 1.0);
+      const double rx = px + 10.0;
+      const double rw = pw - 20.0;
+      const double ry = py + ph - 8.5;
+      g.fillStyle("rgba(255, 255, 255, 0.14)");
+      g.beginPath();
+      g.roundRect(rx, ry, rw, 3.5, 1.5);
+      g.fill();
+      if (cond > 0.0) {
+        const bool low_c = cond < 0.35;
+        g.fillStyle(low_c ? "rgba(240, 84, 72, 0.96)" : "rgba(120, 198, 152, 0.92)");
+        g.beginPath();
+        g.roundRect(rx, ry, std::max(2.0, rw * cond), 3.5, 1.5);
+        g.fill();
+      }
+      if (hud_state.weapon_jammed) {
+        g.font("700 9px ui-monospace, monospace");
+        g.textAlign("right");
+        g.fillStyle("rgba(255, 94, 86, 0.99)");
+        g.fillText("WEAPON JAMMED [R]", px + pw - 10.0, py + 58.0);
+      }
     }
     g.textAlign("left");
   }
@@ -2476,11 +3445,25 @@ struct WebShooterApp {
         g.fillText(std::to_string(slot.count), sx + slot_w - 6.0, y + 11.0);
       }
 
+      // Step 7: Baked 3D studio PNG icon inside quickbar slot.
+      if (!slot.icon_key.empty()) {
+        const auto icon_it = hud_icons.find(slot.icon_key);
+        if (icon_it != hud_icons.end() && icon_it->second) {
+          const double icon_sz = compact ? 20.0 : 25.0;
+          const double ix = sx + (slot_w - icon_sz) * 0.5;
+          const double iy = y + 12.0;
+          g.save();
+          g.globalAlpha(active ? 1.0 : 0.88);
+          g.drawImage(icon_it->second, ix, iy, icon_sz, icon_sz);
+          g.restore();
+        }
+      }
+
       // Slot label
       g.font("700 8.5px ui-monospace, monospace");
       g.textAlign("center");
       g.fillStyle(active ? "rgba(244, 230, 190, 0.98)" : "rgba(206, 216, 196, 0.90)");
-      g.fillText(fitTextLabel(slot.label, compact ? 7u : 8u), sx + slot_w * 0.5, y + slot_h - 14.0);
+      g.fillText(fitTextLabel(slot.label, compact ? 7u : 8u), sx + slot_w * 0.5, y + slot_h - 9.0);
     }
     g.textAlign("left");
   }
@@ -2529,52 +3512,285 @@ struct WebShooterApp {
     g.textAlign("left");
   }
 
+  void drawScope4xOverlay(fs::Ctx2D& g, int w, int h) {
+    if (!hud_state.scope_4x_overlay || hud_state.inventory_open || hud_state.player_dead) {
+      return;
+    }
+    const double sw = static_cast<double>(w);
+    const double sh = static_cast<double>(h);
+    const double cx = sw * 0.5;
+    const double cy = sh * 0.5;
+    const double lens_r = std::min(sw, sh) * 0.43;
+
+    // Dark vignette outside the circular optical lens.
+    g.save();
+    g.fillStyle("rgba(4, 7, 6, 0.94)");
+    g.beginPath();
+    g.rect(0.0, 0.0, sw, sh);
+    g.arc(cx, cy, lens_r, 0.0, kPi * 2.0, true);
+    g.fill();
+
+    // Clip reticle lines to the circular optical lens.
+    g.beginPath();
+    g.arc(cx, cy, lens_r, 0.0, kPi * 2.0, false);
+    g.clip();
+
+    // Subtle emerald glass tint gradient.
+    const fs::CanvasGradient tint =
+        g.createRadialGradient(cx, cy, lens_r * 0.15, cx, cy, lens_r);
+    tint.addColorStop(0.0, "rgba(42, 92, 72, 0.04)");
+    tint.addColorStop(0.82, "rgba(18, 42, 32, 0.10)");
+    tint.addColorStop(1.0, "rgba(2, 6, 4, 0.75)");
+    g.fillStyle(tint);
+    g.fillRect(0.0, 0.0, sw, sh);
+
+    // Thick outer MIL-DOT stadia posts.
+    const double post_gap = lens_r * 0.24;
+    g.strokeStyle("rgba(6, 10, 8, 0.94)");
+    g.lineWidth(9.0);
+    g.beginPath();
+    g.moveTo(cx, cy - lens_r);
+    g.lineTo(cx, cy - post_gap);
+    g.moveTo(cx, cy + post_gap);
+    g.lineTo(cx, cy + lens_r);
+    g.moveTo(cx - lens_r, cy);
+    g.lineTo(cx - post_gap, cy);
+    g.moveTo(cx + post_gap, cy);
+    g.lineTo(cx + lens_r, cy);
+    g.stroke();
+
+    g.strokeStyle("rgba(16, 20, 18, 0.96)");
+    g.lineWidth(4.5);
+    g.beginPath();
+    g.moveTo(cx, cy - lens_r);
+    g.lineTo(cx, cy - post_gap);
+    g.moveTo(cx, cy + post_gap);
+    g.lineTo(cx, cy + lens_r);
+    g.moveTo(cx - lens_r, cy);
+    g.lineTo(cx - post_gap, cy);
+    g.moveTo(cx + post_gap, cy);
+    g.lineTo(cx + lens_r, cy);
+    g.stroke();
+
+    // Fine crosshair wires and MIL-DOT range ticks.
+    g.strokeStyle("rgba(18, 22, 20, 0.88)");
+    g.lineWidth(1.4);
+    g.beginPath();
+    g.moveTo(cx - post_gap, cy);
+    g.lineTo(cx + post_gap, cy);
+    g.moveTo(cx, cy - post_gap);
+    g.lineTo(cx, cy + post_gap);
+    g.stroke();
+
+    g.fillStyle("rgba(16, 20, 18, 0.94)");
+    for (int i = 1; i <= 4; ++i) {
+      const double d = static_cast<double>(i) * (lens_r * 0.062);
+      g.beginPath();
+      g.arc(cx, cy + d, 2.1, 0.0, kPi * 2.0, false);
+      g.fill();
+      g.beginPath();
+      g.arc(cx - d, cy, 1.8, 0.0, kPi * 2.0, false);
+      g.fill();
+      g.beginPath();
+      g.arc(cx + d, cy, 1.8, 0.0, kPi * 2.0, false);
+      g.fill();
+    }
+
+    // Illuminated crimson center dot.
+    g.fillStyle("rgba(248, 62, 54, 0.98)");
+    g.beginPath();
+    g.arc(cx, cy, 2.4, 0.0, kPi * 2.0, false);
+    g.fill();
+    g.restore();
+
+    // Lens bezel ring.
+    g.strokeStyle("rgba(10, 14, 12, 0.96)");
+    g.lineWidth(8.0);
+    g.beginPath();
+    g.arc(cx, cy, lens_r, 0.0, kPi * 2.0, false);
+    g.stroke();
+    g.strokeStyle("rgba(116, 134, 102, 0.72)");
+    g.lineWidth(1.6);
+    g.beginPath();
+    g.arc(cx, cy, lens_r - 4.0, 0.0, kPi * 2.0, false);
+    g.stroke();
+
+    // Scope telemetry label.
+    g.font("700 10px ui-monospace, monospace");
+    g.textAlign("center");
+    g.textBaseline("middle");
+    g.fillStyle("rgba(242, 214, 138, 0.92)");
+    g.fillText("4X OPTICAL SCOPE  |  MIL-DOT RETICLE  |  SHIFT HOLD BREATH",
+               cx, cy + lens_r + 20.0);
+    g.textAlign("left");
+  }
+
+  void drawSafeZoneBanner(fs::Ctx2D& g, int w, int h) {
+    if (!hud_state.in_safe_zone || hud_state.player_dead) {
+      return;
+    }
+    const double cx = static_cast<double>(w) * 0.5;
+    const double by = std::min(static_cast<double>(h) * 0.5 - 62.0, 104.0);
+    const double bw = 274.0;
+    const double bh = 24.0;
+    const double bx = cx - bw * 0.5;
+
+    g.fillStyle("rgba(12, 36, 24, 0.86)");
+    g.beginPath();
+    g.roundRect(bx, by, bw, bh, 5.0);
+    g.fill();
+    g.strokeStyle("rgba(86, 226, 152, 0.88)");
+    g.lineWidth(1.4);
+    g.beginPath();
+    g.roundRect(bx, by, bw, bh, 5.0);
+    g.stroke();
+
+    g.font("700 11px ui-monospace, monospace");
+    g.textAlign("center");
+    g.textBaseline("middle");
+    g.fillStyle("rgba(138, 244, 184, 0.99)");
+    g.fillText("[SAFE ZONE] INVULNERABLE | STASH ACCESS", cx, by + bh * 0.5 + 0.5);
+    g.textAlign("left");
+  }
+
+  void drawEliminatedOverlay(fs::Ctx2D& g, int w, int h) {
+    if (!hud_state.player_dead) {
+      return;
+    }
+    const double sw = static_cast<double>(w);
+    const double sh = static_cast<double>(h);
+    g.fillStyle("rgba(10, 6, 6, 0.74)");
+    g.fillRect(0.0, 0.0, sw, sh);
+
+    const double bw = 420.0;
+    const double bh = 188.0;
+    const double bx = (sw - bw) * 0.5;
+    const double by = (sh - bh) * 0.5;
+    g.fillStyle("rgba(20, 16, 16, 0.96)");
+    g.beginPath();
+    g.roundRect(bx, by, bw, bh, 8.0);
+    g.fill();
+    g.strokeStyle("rgba(242, 78, 74, 0.90)");
+    g.lineWidth(1.8);
+    g.beginPath();
+    g.roundRect(bx, by, bw, bh, 8.0);
+    g.stroke();
+
+    g.textAlign("center");
+    g.textBaseline("middle");
+    g.font("700 24px ui-monospace, monospace");
+    g.fillStyle("rgba(250, 92, 86, 0.99)");
+    g.fillText("OPERATOR ELIMINATED", bx + bw * 0.5, by + 40.0);
+
+    g.font("600 12px ui-monospace, monospace");
+    g.fillStyle("rgba(228, 222, 214, 0.92)");
+    const std::string stats =
+        "KILLS: " + std::to_string(hud_state.kills) +
+        "  |  HEADSHOTS: " + std::to_string(hud_state.headshots) +
+        "  |  DEATHS: " + std::to_string(hud_state.deaths);
+    g.fillText(stats, bx + bw * 0.5, by + 82.0);
+
+    g.font("700 12px ui-monospace, monospace");
+    g.fillStyle("rgba(136, 242, 182, 0.98)");
+    g.fillText("PRESS [SPACE] OR [R] TO RESPAWN IN SAFE ZONE", bx + bw * 0.5, by + 126.0);
+
+    g.font("600 10px ui-monospace, monospace");
+    g.fillStyle("rgba(174, 186, 166, 0.88)");
+    g.fillText("Respawn restores full health, armor, and safe-zone protection",
+               bx + bw * 0.5, by + 156.0);
+    g.textAlign("left");
+  }
+
   void drawInventoryOverlay(fs::Ctx2D& g, int w, int h) {
     const double sw = static_cast<double>(w);
     const double sh = static_cast<double>(h);
     // Dimmed backdrop
-    g.fillStyle("rgba(6, 9, 8, 0.62)");
+    g.fillStyle("rgba(6, 9, 8, 0.64)");
     g.fillRect(0.0, 0.0, sw, sh);
 
-    const double mw = std::max(420.0, std::min(620.0, sw - 32.0));
-    const double mh = std::max(300.0, std::min(410.0, sh - 40.0));
-    const double mx = (sw - mw) * 0.5;
-    const double my = (sh - mh) * 0.5;
+    const shooter::render::InventoryModalLayout layout =
+        shooter::render::computeInventoryModalLayout(w, h);
+    const double mx = layout.modal.x;
+    const double my = layout.modal.y;
+    const double mw = layout.modal.w;
+    const double mh = layout.modal.h;
 
     g.fillStyle("rgba(15, 20, 18, 0.96)");
     g.beginPath();
     g.roundRect(mx, my, mw, mh, 8.0);
     g.fill();
 
-    g.strokeStyle("rgba(216, 169, 72, 0.72)");
+    g.strokeStyle("rgba(216, 169, 72, 0.76)");
     g.lineWidth(1.4);
     g.beginPath();
     g.roundRect(mx, my, mw, mh, 8.0);
     g.stroke();
 
-    // Modal header
-    g.font("700 13px ui-monospace, monospace");
+    // Clickable modal header tabs: [BACKPACK] / [STASH] / [CLOSE]
+    g.font("700 12px ui-monospace, monospace");
     g.textBaseline("middle");
-    g.textAlign("left");
-    g.fillStyle("rgba(242, 214, 138, 0.98)");
-    g.fillText("GRID INVENTORY & STASH", mx + 16.0, my + 20.0);
+    g.textAlign("center");
+    {
+      const bool bp_active = (hud_state.inventory_tab == 0);
+      g.fillStyle(bp_active ? "rgba(216, 169, 72, 0.25)" : "rgba(26, 34, 28, 0.85)");
+      g.beginPath();
+      g.roundRect(layout.tab_backpack.x, layout.tab_backpack.y,
+                  layout.tab_backpack.w, layout.tab_backpack.h, 4.0);
+      g.fill();
+      g.strokeStyle(bp_active ? "rgba(216, 169, 72, 0.98)" : "rgba(116, 134, 102, 0.55)");
+      g.lineWidth(bp_active ? 1.5 : 1.0);
+      g.beginPath();
+      g.roundRect(layout.tab_backpack.x, layout.tab_backpack.y,
+                  layout.tab_backpack.w, layout.tab_backpack.h, 4.0);
+      g.stroke();
+      g.fillStyle(bp_active ? "rgba(246, 224, 166, 0.98)" : "rgba(176, 192, 166, 0.88)");
+      g.fillText("[BACKPACK]", layout.tab_backpack.x + layout.tab_backpack.w * 0.5,
+                 layout.tab_backpack.y + layout.tab_backpack.h * 0.5 + 0.5);
 
-    g.font("600 10px ui-monospace, monospace");
-    g.textAlign("right");
-    g.fillStyle("rgba(166, 180, 154, 0.90)");
-    g.fillText("[TAB / I] CLOSE", mx + mw - 16.0, my + 20.0);
+      const bool st_active = (hud_state.inventory_tab == 1);
+      g.fillStyle(st_active ? "rgba(88, 214, 156, 0.25)" : "rgba(26, 34, 28, 0.85)");
+      g.beginPath();
+      g.roundRect(layout.tab_stash.x, layout.tab_stash.y,
+                  layout.tab_stash.w, layout.tab_stash.h, 4.0);
+      g.fill();
+      g.strokeStyle(st_active ? "rgba(98, 226, 166, 0.98)" : "rgba(116, 134, 102, 0.55)");
+      g.lineWidth(st_active ? 1.5 : 1.0);
+      g.beginPath();
+      g.roundRect(layout.tab_stash.x, layout.tab_stash.y,
+                  layout.tab_stash.w, layout.tab_stash.h, 4.0);
+      g.stroke();
+      g.fillStyle(st_active ? "rgba(166, 248, 206, 0.98)" : "rgba(176, 192, 166, 0.88)");
+      g.fillText("[STASH]", layout.tab_stash.x + layout.tab_stash.w * 0.5,
+                 layout.tab_stash.y + layout.tab_stash.h * 0.5 + 0.5);
+
+      g.fillStyle("rgba(142, 38, 38, 0.80)");
+      g.beginPath();
+      g.roundRect(layout.close_button.x, layout.close_button.y,
+                  layout.close_button.w, layout.close_button.h, 4.0);
+      g.fill();
+      g.strokeStyle("rgba(240, 104, 98, 0.92)");
+      g.lineWidth(1.1);
+      g.beginPath();
+      g.roundRect(layout.close_button.x, layout.close_button.y,
+                  layout.close_button.w, layout.close_button.h, 4.0);
+      g.stroke();
+      g.font("700 10px ui-monospace, monospace");
+      g.fillStyle("rgba(250, 224, 220, 0.98)");
+      g.fillText("[CLOSE]", layout.close_button.x + layout.close_button.w * 0.5,
+                 layout.close_button.y + layout.close_button.h * 0.5 + 0.5);
+    }
 
     g.strokeStyle("rgba(116, 134, 102, 0.35)");
     g.lineWidth(1.0);
     g.beginPath();
-    g.moveTo(mx + 12.0, my + 34.0);
-    g.lineTo(mx + mw - 12.0, my + 34.0);
+    g.moveTo(mx + 12.0, my + 44.0);
+    g.lineTo(mx + mw - 12.0, my + 44.0);
     g.stroke();
 
     // Equipped gear & stash summary column
-    const double left_w = 196.0;
-    const double lx = mx + 16.0;
-    double ly = my + 54.0;
+    const double left_w = 190.0;
+    const double lx = mx + 18.0;
+    double ly = my + 64.0;
     g.font("700 10px ui-monospace, monospace");
     g.textAlign("left");
     g.fillStyle("rgba(216, 169, 72, 0.95)");
@@ -2583,7 +3799,7 @@ struct WebShooterApp {
 
     g.font("600 10px ui-monospace, monospace");
     g.fillStyle("rgba(220, 228, 210, 0.92)");
-    g.fillText("PRIMARY: " + fitTextLabel(hud_state.weapon_name, 18u), lx, ly);
+    g.fillText("PRIMARY: " + fitTextLabel(hud_state.weapon_name, 17u), lx, ly);
     ly += 15.0;
     g.fillText("CALIBER: " + hud_state.caliber_label, lx, ly);
     ly += 15.0;
@@ -2596,19 +3812,25 @@ struct WebShooterApp {
                lx, ly);
     ly += 15.0;
     g.fillText("ATTACH: " + fitTextLabel(hud_state.attachment_summary, 16u), lx, ly);
-    ly += 24.0;
+    ly += 22.0;
 
     g.fillStyle("rgba(216, 169, 72, 0.95)");
     g.font("700 10px ui-monospace, monospace");
-    g.fillText("STASH CREDITS", lx, ly);
+    g.fillText("PERSISTENT STASH", lx, ly);
     ly += 18.0;
     g.font("700 14px ui-monospace, monospace");
     g.fillStyle("rgba(132, 232, 180, 0.98)");
-    g.fillText(std::to_string(hud_state.extracted_credits) + " CR", lx, ly);
+    g.fillText(std::to_string(stash_credits) + " CR", lx, ly);
     ly += 18.0;
     g.font("600 10px ui-monospace, monospace");
     g.fillStyle("rgba(176, 192, 166, 0.90)");
     g.fillText("RAID BAG: " + std::to_string(hud_state.backpack_credits) + " CR", lx, ly);
+    ly += 18.0;
+    g.fillStyle(hud_state.in_safe_zone ? "rgba(118, 236, 168, 0.98)"
+                                       : "rgba(216, 169, 72, 0.88)");
+    g.fillText(hud_state.in_safe_zone ? "SAFE ZONE: BANKING ON"
+                                      : "LEAVE SAFE ZONE TO BANK",
+               lx, ly);
 
     // Carry weight bar (kg / max kg)
     const double wy = my + mh - 46.0;
@@ -2641,109 +3863,147 @@ struct WebShooterApp {
       g.fill();
     }
 
-    // Right side: 5x4 Backpack Grid
-    const double gx = mx + left_w + 32.0;
-    const double gw = mw - left_w - 48.0;
-    const double gy = my + 50.0;
-    const double gh = mh - 70.0;
-    const int cols = 5;
-    const int rows = 4;
-    const double cell_gap = 5.0;
-    const double cell_w = (gw - cell_gap * (cols - 1)) / static_cast<double>(cols);
-    const double cell_h = (gh - cell_gap * (rows - 1)) / static_cast<double>(rows);
-
+    // Right side header for active tab.
+    const bool stash_tab = (hud_state.inventory_tab == 1);
+    const auto& active_cells = stash_tab ? hud_state.stash_cells : hud_state.backpack_cells;
+    const double grid_top = layout.grid_cells[0].y;
     g.font("700 10px ui-monospace, monospace");
-    g.fillStyle("rgba(216, 169, 72, 0.95)");
-    g.fillText("BACKPACK (5x4)", gx, my + 40.0);
+    g.textAlign("left");
+    g.fillStyle(stash_tab ? "rgba(118, 236, 168, 0.96)" : "rgba(216, 169, 72, 0.96)");
+    g.fillText(stash_tab ? "STASH STORAGE (5x4)"
+                         : "BACKPACK (5x4) - LMB USE/EQUIP/BANK | RMB DROP",
+               layout.grid_cells[0].x, grid_top - 12.0);
 
-    for (int r = 0; r < rows; ++r) {
-      for (int c = 0; c < cols; ++c) {
-        const int idx = r * cols + c;
-        const double cx = gx + static_cast<double>(c) * (cell_w + cell_gap);
-        const double cy = gy + static_cast<double>(r) * (cell_h + cell_gap);
+    int hovered_idx = -1;
+    std::string hovered_text;
+    for (int idx = 0; idx < 20; ++idx) {
+      const shooter::render::HudRect& rect = layout.grid_cells[idx];
+      const double cx = rect.x;
+      const double cy = rect.y;
+      const double cell_w = rect.w;
+      const double cell_h = rect.h;
+      const bool hovered = (hud_state.hovered_grid_slot == idx);
 
-        const bool occupied =
-            static_cast<std::size_t>(idx) < hud_state.backpack_cells.size();
-        if (!occupied) {
-          g.fillStyle("rgba(22, 29, 24, 0.72)");
-          g.beginPath();
-          g.roundRect(cx, cy, cell_w, cell_h, 4.0);
-          g.fill();
-          g.strokeStyle("rgba(116, 134, 102, 0.28)");
-          g.lineWidth(1.0);
-          g.beginPath();
-          g.roundRect(cx, cy, cell_w, cell_h, 4.0);
-          g.stroke();
-          continue;
-        }
-
-        const auto& cell = hud_state.backpack_cells[static_cast<std::size_t>(idx)];
-        int cr = 88;
-        int cg = 168;
-        int cb = 224;
-        switch (cell.category) {
-          case 0:  // ammo
-            cr = 216;
-            cg = 169;
-            cb = 72;
-            break;
-          case 1:  // armor
-            cr = 88;
-            cg = 172;
-            cb = 220;
-            break;
-          case 2:  // med
-            cr = 94;
-            cg = 212;
-            cb = 132;
-            break;
-          case 3:  // attachment
-            cr = 176;
-            cg = 146;
-            cb = 98;
-            break;
-          case 4:  // intel
-          default:
-            cr = 224;
-            cg = 178;
-            cb = 78;
-            break;
-        }
-
-        g.fillStyle(rgbaCss(cr, cg, cb, 0.16));
+      const bool occupied =
+          static_cast<std::size_t>(idx) < active_cells.size();
+      if (!occupied) {
+        g.fillStyle(hovered ? "rgba(32, 42, 35, 0.88)" : "rgba(22, 29, 24, 0.72)");
         g.beginPath();
         g.roundRect(cx, cy, cell_w, cell_h, 4.0);
         g.fill();
-        g.strokeStyle(rgbaCss(cr, cg, cb, 0.78));
-        g.lineWidth(1.1);
+        g.strokeStyle(hovered ? "rgba(216, 169, 72, 0.75)" : "rgba(116, 134, 102, 0.28)");
+        g.lineWidth(hovered ? 1.4 : 1.0);
         g.beginPath();
         g.roundRect(cx, cy, cell_w, cell_h, 4.0);
         g.stroke();
-
-        const std::size_t max_lbl =
-            std::max<std::size_t>(5u, static_cast<std::size_t>((cell_w - 8.0) / 5.6));
-        const std::size_t max_sub =
-            std::max<std::size_t>(6u, static_cast<std::size_t>((cell_w - 8.0) / 5.2));
-        g.font("700 8.5px ui-monospace, monospace");
-        g.textAlign("left");
-        g.textBaseline("middle");
-        g.fillStyle(rgbaCss(cr, cg, cb, 0.98));
-        g.fillText(fitTextLabel(cell.label, max_lbl), cx + 4.0, cy + cell_h * 0.36);
-
-        g.font("600 8px ui-monospace, monospace");
-        g.fillStyle("rgba(226, 232, 216, 0.90)");
-        std::string sub = "x" + std::to_string(cell.quantity);
-        if (cell.value_credits > 0) {
-          sub += " " + std::to_string(cell.value_credits) + "cr";
-        }
-        g.fillText(fitTextLabel(sub, max_sub), cx + 4.0, cy + cell_h * 0.72);
+        continue;
       }
+
+      const auto& cell = active_cells[static_cast<std::size_t>(idx)];
+      int cr = 88;
+      int cg = 168;
+      int cb = 224;
+      switch (cell.category) {
+        case 0:  // ammo
+          cr = 216;
+          cg = 169;
+          cb = 72;
+          break;
+        case 1:  // armor
+          cr = 88;
+          cg = 172;
+          cb = 220;
+          break;
+        case 2:  // med
+          cr = 94;
+          cg = 212;
+          cb = 132;
+          break;
+        case 3:  // attachment
+          cr = 176;
+          cg = 146;
+          cb = 98;
+          break;
+        case 4:  // intel
+        default:
+          cr = 224;
+          cg = 178;
+          cb = 78;
+          break;
+      }
+
+      g.fillStyle(rgbaCss(cr, cg, cb, hovered ? 0.30 : 0.16));
+      g.beginPath();
+      g.roundRect(cx, cy, cell_w, cell_h, 4.0);
+      g.fill();
+      g.strokeStyle(hovered ? "rgba(242, 214, 138, 0.98)" : rgbaCss(cr, cg, cb, cell.equipped ? 0.96 : 0.74));
+      g.lineWidth(hovered || cell.equipped ? 1.8 : 1.0);
+      g.beginPath();
+      g.roundRect(cx, cy, cell_w, cell_h, 4.0);
+      g.stroke();
+
+      // Baked 3D studio PNG icon inside the occupied grid cell.
+      if (!cell.icon_key.empty()) {
+        const auto icon_it = hud_icons.find(cell.icon_key);
+        if (icon_it != hud_icons.end() && icon_it->second) {
+          const double icon_sz = std::min(cell_w * 0.56, cell_h * 0.56);
+          const double ix = cx + (cell_w - icon_sz) * 0.5;
+          const double iy = cy + 4.0;
+          g.drawImage(icon_it->second, ix, iy, icon_sz, icon_sz);
+        }
+      }
+
+      if (cell.equipped) {
+        g.font("700 7.5px ui-monospace, monospace");
+        g.textAlign("right");
+        g.fillStyle("rgba(126, 244, 176, 0.98)");
+        g.fillText("EQ", cx + cell_w - 4.0, cy + 9.0);
+      }
+
+      const std::size_t max_lbl =
+          std::max<std::size_t>(5u, static_cast<std::size_t>((cell_w - 8.0) / 5.4));
+      const std::size_t max_sub =
+          std::max<std::size_t>(6u, static_cast<std::size_t>((cell_w - 8.0) / 5.0));
+      g.font("700 8px ui-monospace, monospace");
+      g.textAlign("left");
+      g.textBaseline("middle");
+      g.fillStyle(rgbaCss(cr, cg, cb, 0.98));
+      g.fillText(fitTextLabel(cell.label, max_lbl), cx + 4.0, cy + cell_h - 17.0);
+
+      g.font("600 7.5px ui-monospace, monospace");
+      g.fillStyle("rgba(226, 232, 216, 0.90)");
+      std::string sub = "x" + std::to_string(cell.quantity);
+      if (cell.value_credits > 0) {
+        sub += " " + std::to_string(cell.value_credits) + "cr";
+      }
+      g.fillText(fitTextLabel(sub, max_sub), cx + 4.0, cy + cell_h - 7.0);
+
+      if (hovered) {
+        hovered_idx = idx;
+        hovered_text = cell.label + " x" + std::to_string(cell.quantity) +
+                       (cell.value_credits > 0 ? (" (" + std::to_string(cell.value_credits) + " CR)") : "");
+      }
+    }
+
+    // Footer hint + hovered item tooltip.
+    const double foot_y = my + mh - 14.0;
+    g.font("600 9.5px ui-monospace, monospace");
+    g.textAlign("center");
+    g.textBaseline("middle");
+    g.fillStyle("rgba(166, 180, 154, 0.92)");
+    if (hovered_idx >= 0) {
+      g.fillStyle("rgba(246, 224, 166, 0.98)");
+      g.fillText(hovered_text + "  |  LMB: USE/EQUIP/BANK  |  RMB: DROP",
+                 mx + mw * 0.5, foot_y);
+    } else {
+      g.fillText("LMB: USE / EQUIP / BANK IN SAFE ZONE  |  RMB: DROP  |  [TAB / I / ESC]: CLOSE",
+                 mx + mw * 0.5, foot_y);
     }
     g.textAlign("left");
   }
 
   void drawPointerLockHint(fs::Ctx2D& g, int w, int h) {
-    if (hud_state.inventory_open) {
+    if (hud_state.inventory_open || hud_state.player_dead || hud_state.scope_4x_overlay) {
       return;
     }
     const bool locked = (fs::dom::pointerLockElement() == canvas);
@@ -2798,11 +4058,14 @@ struct WebShooterApp {
     hud_ctx.lineJoin("round");
 
     drawScreenOverlays(hud_ctx, w, h);
+    drawScope4xOverlay(hud_ctx, w, h);
     drawCompassStrip(hud_ctx, w);
     drawObjectiveBar(hud_ctx, w);
     drawSquadFrame(hud_ctx, w, h);
     drawTacticalRadar(hud_ctx, w, h);
-    drawCrosshair(hud_ctx, w, h);
+    if (!hud_state.scope_4x_overlay) {
+      drawCrosshair(hud_ctx, w, h);
+    }
     drawHitMarker(hud_ctx, w, h);
     drawDamageIndicators(hud_ctx, w, h);
     drawVitalsPanel(hud_ctx, w, h);
@@ -2810,10 +4073,12 @@ struct WebShooterApp {
     drawQuickBar(hud_ctx, w, h);
     drawWeaponPanel(hud_ctx, w, h);
     drawConsumableProgress(hud_ctx, w, h);
+    drawSafeZoneBanner(hud_ctx, w, h);
     drawPointerLockHint(hud_ctx, w, h);
     if (hud_state.inventory_open) {
       drawInventoryOverlay(hud_ctx, w, h);
     }
+    drawEliminatedOverlay(hud_ctx, w, h);
   }
 
   void updateHudState(double dt_s) {
@@ -2828,11 +4093,11 @@ struct WebShooterApp {
                 : (server.findPlayer(local_player_id)
                        ? server.findPlayer(local_player_id)->character.position
                        : predicted_ch.position);
-    const auto& ws = pred.localWeaponState();
-    const shooter::weapons::WeaponSpec& base_spec =
-        shooter::weapons::findWeaponPreset(ws.weapon_id);
+    const auto& ws = activeLocalWeaponState();
+    const shooter::weapons::WeaponSpec& base_spec = weaponSpecForId(ws.weapon_id);
     const shooter::weapons::WeaponSpec spec =
-        (ws.weapon_id == 1) ? active_carbine_spec : base_spec;
+        (ws.weapon_id == 1) ? active_carbine_spec
+                            : ((ws.weapon_id == primary_weapon_id) ? active_primary_spec : base_spec);
     const double phase_dur =
         (ws.phase == shooter::weapons::WeaponPhase::ReloadingEmpty)
             ? spec.reload_empty_s
@@ -2844,21 +4109,8 @@ struct WebShooterApp {
     hud_state.max_armor = 50.0f;
     hud_state.stamina = static_cast<float>(std::clamp(stamina, 0.0, 100.0));
     hud_state.max_stamina = 100.0f;
-    switch (ws.weapon_id) {
-      case 2:
-        hud_state.weapon_name = "PISTOL 9MM";
-        hud_state.caliber_label = "9x19";
-        break;
-      case 3:
-        hud_state.weapon_name = "DMR 7.62";
-        hud_state.caliber_label = "7.62x51";
-        break;
-      case 1:
-      default:
-        hud_state.weapon_name = "CARBINE 5.56";
-        hud_state.caliber_label = "5.56x45";
-        break;
-    }
+    hud_state.weapon_name = weaponDisplayName(ws.weapon_id);
+    hud_state.caliber_label = weaponCaliberLabel(ws.weapon_id);
     hud_state.fire_mode = ws.fire_mode;
     hud_state.weapon_phase = ws.phase;
     hud_state.ammo_in_mag = ws.ammo_in_mag;
@@ -2875,6 +4127,19 @@ struct WebShooterApp {
       hud_state.reload_progress = 0.0;
     }
     hud_state.ads_alpha = ws.ads_alpha;
+    hud_state.in_safe_zone = director.isInsideAnySafeZone(local_pos);
+    hud_state.weapon_condition = std::clamp(ws.condition, 0.0, 1.0);
+    hud_state.weapon_jammed = (ws.phase == shooter::weapons::WeaponPhase::Jammed);
+    hud_state.holding_breath = (ws.holding_breath ||
+                                (action_map.isDown("ads") && action_map.isDown("sprint")));
+    hud_state.scope_4x_overlay = (has_scope_4x && ws.ads_alpha >= 0.72 &&
+                                  !hud_state.inventory_open && !hud_state.player_dead);
+    hud_state.player_dead = (ws_live ? !predicted_ch.alive : !ch.alive);
+    hud_state.respawn_countdown_s = respawn_timer_s;
+    hud_state.kills = local_kills;
+    hud_state.deaths = local_deaths;
+    hud_state.headshots = local_headshots;
+    hud_state.stash_cells = stash_cells_storage;
     const double base_spread =
         spec.spread_hip_base_rad * (1.0 - ws.ads_alpha) +
         spec.spread_ads_base_rad * ws.ads_alpha;
@@ -2907,7 +4172,7 @@ struct WebShooterApp {
       hud_state.zones.push_back(shooter::render::HudZoneBadge{
           zone.label, zone.owner_team, zone.progress, zone.contested});
     }
-    hud_state.attachment_summary = attachmentLoadoutLabel(attachment_loadout_index);
+    hud_state.attachment_summary = attachmentSummaryLabel(player_inventory.primary_attachments);
     hud_state.armor_plates = player_inventory.armor_plates;
     hud_state.medkits = player_inventory.medkits;
     hud_state.backpack_credits = player_inventory.backpackValue();
@@ -2968,24 +4233,33 @@ struct WebShooterApp {
             ? std::clamp(1.0 - player_inventory.medkit_timer_s / kMedkitActionDurationS, 0.0, 1.0)
             : 0.0;
     hud_state.quick_slots.push_back(shooter::render::HudQuickSlot{
-        1, "CARBINE", static_cast<int>(hud_state.ammo_in_mag), ws.weapon_id == 1, 0.0});
+        1, "BOLT", "bolt_action_rifle_7_62",
+        ws.weapon_id == 4u ? static_cast<int>(hud_state.ammo_in_mag) : -1,
+        ws.weapon_id == 4u, 0.0});
     hud_state.quick_slots.push_back(shooter::render::HudQuickSlot{
-        2, "PISTOL", -1, ws.weapon_id == 2, 0.0});
+        2, "CARBINE", "carbine_556",
+        ws.weapon_id == 1u ? static_cast<int>(hud_state.ammo_in_mag) : -1,
+        ws.weapon_id == 1u, 0.0});
     hud_state.quick_slots.push_back(shooter::render::HudQuickSlot{
-        3, "FRAG", frag_grenades, false, 0.0});
+        3, "PISTOL", "pistol_9mm",
+        ws.weapon_id == 2u ? static_cast<int>(hud_state.ammo_in_mag) : -1,
+        ws.weapon_id == 2u, 0.0});
     hud_state.quick_slots.push_back(shooter::render::HudQuickSlot{
-        4, "PLATE", static_cast<int>(hud_state.armor_plates), player_inventory.using_plate, plate_prog});
+        4, "PLATE", "armor_plate", static_cast<int>(hud_state.armor_plates),
+        player_inventory.using_plate, plate_prog});
     hud_state.quick_slots.push_back(shooter::render::HudQuickSlot{
-        5, "MEDKIT", static_cast<int>(hud_state.medkits), player_inventory.using_medkit, med_prog});
+        5, "MEDKIT", "medical_box", static_cast<int>(hud_state.medkits),
+        player_inventory.using_medkit, med_prog});
     hud_state.quick_slots.push_back(shooter::render::HudQuickSlot{
         6,
         "SMOKE",
+        "smoke_can",
         smoke_charges,
         false,
         smoke_cooldown_s > 0.0 ? std::clamp(1.0 - smoke_cooldown_s / kSmokeCooldownS, 0.0, 1.0)
                                : 0.0});
 
-    // Backpack 5x4 grid cells populated from PlayerInventory + equipped consumables.
+    // Backpack 5x4 grid cells populated from attachments + loot + consumables with icon keys.
     hud_state.backpack_cells.clear();
     hud_state.backpack_cells.reserve(20);
     for (const auto& item : player_inventory.backpack) {
@@ -3009,28 +4283,61 @@ struct WebShooterApp {
           break;
       }
       hud_state.backpack_cells.push_back(shooter::render::HudInventoryCell{
-          item.label, item.quantity, item.value_credits, cat});
+          item.label,
+          lootIconKeyForKind(item.kind, item.subtype),
+          item.quantity,
+          item.value_credits,
+          cat,
+          item.subtype,
+          false});
+    }
+    for (const auto& cell : backpack_attachments) {
+      if (hud_state.backpack_cells.size() >= 20u) {
+        break;
+      }
+      shooter::render::HudInventoryCell c = cell;
+      c.equipped = std::find(
+                       player_inventory.primary_attachments.begin(),
+                       player_inventory.primary_attachments.end(),
+                       static_cast<shooter::gameplay::AttachmentKind>(c.subtype)) !=
+                   player_inventory.primary_attachments.end();
+      hud_state.backpack_cells.push_back(std::move(c));
+    }
+    for (const auto& cell : backpack_loot) {
+      if (hud_state.backpack_cells.size() >= 20u) {
+        break;
+      }
+      hud_state.backpack_cells.push_back(cell);
     }
     if (hud_state.backpack_cells.size() < 20u && hud_state.armor_plates > 0u) {
       hud_state.backpack_cells.push_back(shooter::render::HudInventoryCell{
           "ARMOR PLATE",
+          "armor_plate",
           static_cast<std::uint16_t>(hud_state.armor_plates),
           150u,
-          1});
+          1u,
+          0u,
+          false});
     }
     if (hud_state.backpack_cells.size() < 20u && hud_state.medkits > 0u) {
       hud_state.backpack_cells.push_back(shooter::render::HudInventoryCell{
           "FIELD MEDKIT",
+          "medical_box",
           static_cast<std::uint16_t>(hud_state.medkits),
           200u,
-          2});
+          2u,
+          0u,
+          false});
     }
     if (hud_state.backpack_cells.size() < 20u && smoke_charges > 0) {
       hud_state.backpack_cells.push_back(shooter::render::HudInventoryCell{
           "SMOKE CHARGE",
+          "smoke_can",
           static_cast<std::uint16_t>(smoke_charges),
           80u,
-          3});
+          3u,
+          0u,
+          false});
     }
 
     // Squad party frame data: local operator + tactical squadmate.
@@ -3197,18 +4504,83 @@ struct WebShooterApp {
     }
 
     // Apply attachment-driven ADS FOV scale onto the active camera.
+    const shooter::net::PredictedClient& active_pred =
+        isWsLive() ? ws_client->predicted() : client;
+    const shooter::weapons::WeaponState active_ws = activeLocalWeaponState();
+    const double ads_alpha = std::clamp(active_ws.ads_alpha, 0.0, 1.0);
+    const bool scope_active = (has_scope_4x && ads_alpha >= 0.72 &&
+                               !hud_state.inventory_open && !hud_state.player_dead);
     if (pe_scene.camera) {
-      const shooter::net::PredictedClient& active_pred =
-          isWsLive() ? ws_client->predicted() : client;
-      const double ads_alpha =
-          std::clamp(active_pred.localWeaponState().ads_alpha, 0.0, 1.0);
       constexpr double kBaseFovDeg = 75.0;
-      const double fov_scale = std::clamp(attachment_mods.ads_fov_scale, 0.20, 1.0);
+      const double fov_scale = scope_active
+                                   ? 0.28
+                                   : std::clamp(attachment_mods.ads_fov_scale, 0.20, 1.0);
       const double fov_deg =
           kBaseFovDeg * (1.0 - ads_alpha + fov_scale * ads_alpha);
       if (std::abs(pe_scene.camera->fov - fov_deg) > 1e-4) {
         pe_scene.camera->fov = fov_deg;
         pe_scene.camera->updateProjectionMatrix();
+      }
+    }
+
+    // Step 7: articulated 3D first-person weapon viewmodel + camera recoil punch.
+    {
+      const shooter::CharacterProxyState& active_ch = active_pred.localPredictedState();
+      const double hspeed = std::hypot(active_ch.velocity.x, active_ch.velocity.z);
+      const double target_move = std::clamp(hspeed / 6.5, 0.0, 1.0);
+      smooth_move_speed_norm =
+          smooth_move_speed_norm * 0.82 + target_move * 0.18;
+      if (smooth_move_speed_norm > 0.04 && active_ch.grounded) {
+        walk_bob_phase += dt_s * (6.5 + 4.5 * smooth_move_speed_norm);
+      }
+      const std::pair<double, double> look_res = action_map.consumeLookDelta(false);
+      vm_lag_x = vm_lag_x * 0.85 + std::clamp(look_res.first * 3.5, -0.06, 0.06) * 0.15;
+      vm_lag_y = vm_lag_y * 0.85 + std::clamp(look_res.second * 3.5, -0.06, 0.06) * 0.15;
+
+      shooter::render::WeaponViewmodelState vm{};
+      vm.weapon_id = active_ws.weapon_id;
+      vm.ads_alpha = ads_alpha;
+      vm.bolt_cycle_progress = std::clamp(active_ws.bolt_cycle_progress, 0.0, 1.0);
+      if (active_ws.phase == shooter::weapons::WeaponPhase::ReloadingTactical ||
+          active_ws.phase == shooter::weapons::WeaponPhase::ReloadingEmpty) {
+        const shooter::weapons::WeaponSpec& sp = weaponSpecForId(active_ws.weapon_id);
+        const double dur = (active_ws.phase == shooter::weapons::WeaponPhase::ReloadingEmpty)
+                               ? sp.reload_empty_s
+                               : sp.reload_tactical_s;
+        vm.reload_progress = std::clamp(1.0 - active_ws.phase_timer_s / std::max(0.05, dur), 0.0, 1.0);
+      }
+      if (active_ws.phase == shooter::weapons::WeaponPhase::ClearingJam) {
+        const shooter::weapons::WeaponSpec& sp = weaponSpecForId(active_ws.weapon_id);
+        vm.jam_clear_progress =
+            std::clamp(1.0 - active_ws.phase_timer_s / std::max(0.05, sp.jam_clear_time_s), 0.0, 1.0);
+      }
+      vm.walk_bob_phase = walk_bob_phase;
+      vm.move_speed_norm = smooth_move_speed_norm;
+      vm.sway_yaw_rad = active_ws.sway_yaw_rad;
+      vm.sway_pitch_rad = active_ws.sway_pitch_rad;
+      vm.look_lag_x = vm_lag_x;
+      vm.look_lag_y = vm_lag_y;
+      vm.trigger_pulled = (active_ws.phase == shooter::weapons::WeaponPhase::Cycling);
+      vm.has_round_in_chamber = active_ws.round_in_chamber || active_ws.ammo_in_mag > 0u;
+      vm.has_scope_4x = has_scope_4x;
+      vm.has_red_dot = has_red_dot;
+      vm.has_suppressor = has_suppressor;
+      vm.has_vertical_grip = has_vertical_grip;
+      vm.has_ext_mag = has_ext_mag;
+      vm.in_safe_zone = hud_state.in_safe_zone;
+      vm.hide_for_scope_overlay = scope_active;
+
+      if (pe_scene.camera) {
+        weapon_viewmodel.update(*pe_scene.camera, vm, dt_s);
+        const double punch_p = weapon_viewmodel.cameraPunchPitchRad();
+        const double punch_r = weapon_viewmodel.cameraPunchRollRad();
+        if (std::abs(punch_p) > 1e-5 || std::abs(punch_r) > 1e-5) {
+          double rx = pe_scene.camera->rotation.x;
+          double ry = pe_scene.camera->rotation.y;
+          double rz = pe_scene.camera->rotation.z;
+          pe_scene.camera->rotation.set(rx + punch_p, ry, rz + punch_r);
+          pe_scene.camera->updateMatrixWorld(true);
+        }
       }
     }
 
@@ -3234,6 +4606,7 @@ struct WebShooterApp {
     squad.updateMemberFromState(squadmate_state, squad_viewer_pos);
 
     pe_scene.syncObjectivesAndLoot(game_modes, loot_registry, sim_time_s);
+    pe_scene.syncStep7WorldEffects(director, squad, tactical, sim_time_s);
     pe_scene.vfx.step(dt_s);
     pe_scene.vfx.syncToScene();
 
@@ -3294,6 +4667,7 @@ struct WebShooterApp {
       audio_engine->registerDefaultCombatClips();
       audio = std::move(audio_engine);
       setupSuppressedAudioClip();
+      registerProceduralSfxClips();
     } else {
       fs::plat::warn("[shooter_web] SpatialAudioEngine unavailable; running silent");
     }
@@ -3357,13 +4731,60 @@ struct WebShooterApp {
     configureNetworkLatency(0);
     initALife(range_spec);
 
-    // Initialize Step 4 / Step 5 / Step 6 gameplay and tactical state.
+    // Step 7: initialize articulated 3D weapon viewmodel rig.
+    weapon_viewmodel.init(pe_scene.scene);
+
+    // Default starter primary weapon = Poly Haven Bolt-Action 7.62x54R (slot 1).
+    primary_weapon_id = 4u;
+    if (auto* slot0 = findLocalServerSlotMut()) {
+      slot0->primary_weapon = shooter::weapons::makeInitialWeaponState(
+          shooter::weapons::presetBoltRifle762(), 60);
+      slot0->secondary_weapon = shooter::weapons::makeInitialWeaponState(
+          shooter::weapons::presetPistol9mm(), 60);
+      slot0->active_slot = 0;
+    }
+
+    // Initialize Step 4 / Step 5 / Step 6 / Step 7 gameplay, stash, and tactical state.
     player_spawn_pos = spawn_pos;
     player_inventory.grantDefaultKit();
     configureGameMode(start_extraction);
     configureActionMap();
     attachment_loadout_index = 0;
-    applyCurrentAttachmentLoadout();
+    player_inventory.primary_attachments.clear();
+    backpack_attachments = {
+        shooter::render::HudInventoryCell{
+            "SCOPE 4X", "scope_4x", 1u, 450u, 3u,
+            static_cast<std::uint16_t>(shooter::gameplay::AttachmentKind::Scope4x), false},
+        shooter::render::HudInventoryCell{
+            "SUPPRESSOR", "suppressor", 1u, 500u, 3u,
+            static_cast<std::uint16_t>(shooter::gameplay::AttachmentKind::Suppressor), false},
+        shooter::render::HudInventoryCell{
+            "VERT GRIP", "vertical_grip", 1u, 220u, 3u,
+            static_cast<std::uint16_t>(shooter::gameplay::AttachmentKind::VerticalGrip), false},
+        shooter::render::HudInventoryCell{
+            "RED DOT", "red_dot", 1u, 260u, 3u,
+            static_cast<std::uint16_t>(shooter::gameplay::AttachmentKind::RedDotOptic), false},
+        shooter::render::HudInventoryCell{
+            "EXT MAG", "ext_mag", 1u, 300u, 3u,
+            static_cast<std::uint16_t>(shooter::gameplay::AttachmentKind::ExtendedMag), false},
+    };
+    backpack_loot.clear();
+    for (const auto& item : player_inventory.backpack) {
+      backpack_loot.push_back(shooter::render::HudInventoryCell{
+          item.label,
+          lootIconKeyForKind(item.kind, item.subtype),
+          item.quantity,
+          item.value_credits,
+          4u,
+          item.subtype,
+          false});
+    }
+    loadStashPersistence();
+    applyAttachmentFlagsFromInventory();
+    setupStep7Director(spawn_pos);
+    was_local_alive = true;
+    prev_local_weapon_phase = shooter::weapons::WeaponPhase::Ready;
+    startAsyncAssetLoading();
 
     shooter::net::InterpolatorConfig interp_cfg{};
     interp_cfg.interp_delay_s = 0.090;

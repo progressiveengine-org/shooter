@@ -53,9 +53,11 @@ if(SH_WASM)
     src/gameplay/inventory_and_modes.cpp
     src/gameplay/squad_and_tactical.cpp
     src/gameplay/mod_pack.cpp
+    src/gameplay/safe_zone_and_world.cpp
     src/adapters/ecosystem_bridges.cpp
     src/render/combat_vfx.cpp
     src/render/combat_hud.cpp
+    src/render/weapon_viewmodel.cpp
     src/render/pe_shooter_scene.cpp
   )
 
@@ -109,7 +111,8 @@ if(SH_WASM)
 
   add_custom_command(TARGET shooter_web POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/web" "${SH_SITE_DIR}"
-    COMMENT "Copying browser shell (web/) beside shooter_web.js/.wasm"
+    COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/assets" "${SH_SITE_DIR}/assets"
+    COMMENT "Copying browser shell (web/) and CC0 assets (assets/) beside shooter_web.js/.wasm"
   )
   return()
 endif()
@@ -157,9 +160,11 @@ add_library(shooter_core STATIC
   src/gameplay/inventory_and_modes.cpp
   src/gameplay/squad_and_tactical.cpp
   src/gameplay/mod_pack.cpp
+  src/gameplay/safe_zone_and_world.cpp
   src/adapters/ecosystem_bridges.cpp
   src/render/combat_vfx.cpp
   src/render/combat_hud.cpp
+  src/render/weapon_viewmodel.cpp
   src/render/pe_shooter_scene.cpp
 )
 target_include_directories(shooter_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
@@ -216,6 +221,7 @@ if(SH_TESTS)
       bvh3d_test
       multistory_parkhaus_test
       weapon_combat_test
+      step7_weapons_safezone_ai_test
       net_lagcomp_test
       net_udp_server_test
       ws_bridge_crossplay_test
@@ -229,6 +235,7 @@ if(SH_TESTS)
       ecosystem_bridges_test
       combat_hud_test
       pe_sandbox_render_test
+      weapon_viewmodel_textures_test
       sandbox_gameplay_integration_test)
     add_executable(sh_${t} tests/${t}.cpp)
     target_link_libraries(sh_${t} PRIVATE shooter_core)
