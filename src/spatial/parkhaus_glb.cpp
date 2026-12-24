@@ -775,6 +775,31 @@ void initParkhausScene(ShooterPeScene& pe_scene,
   fs::ObjectPtr glb_obj = fs::gltf::buildObject(model);
   if (glb_obj) {
     glb_obj->name = "parkhaus_static_geometry";
+    // Tag each built mesh with its source glTF node/primitive name and a per-mesh
+    // cloned material so Poly Haven textures bind distinctly to decks, ramps,
+    // concrete pillars/parapets, asphalt EG, and rusty steel ramp rails.
+    std::size_t prim_idx = 0u;
+    glb_obj->traverse([&](fs::Object3D& obj) {
+      if (!obj.isMesh()) {
+        return;
+      }
+      auto* mesh = dynamic_cast<fs::Mesh*>(&obj);
+      if (!mesh) {
+        return;
+      }
+      if (prim_idx < model.prims.size()) {
+        const std::string& pname = !model.prims[prim_idx].nodeName.empty()
+                                       ? model.prims[prim_idx].nodeName
+                                       : model.prims[prim_idx].meshName;
+        if (mesh->name.empty() && !pname.empty()) {
+          mesh->name = pname;
+        }
+        if (mesh->material && !mesh->material->transparent) {
+          mesh->material = mesh->material->clone();
+        }
+      }
+      ++prim_idx;
+    });
     pe_scene.scene->add(glb_obj);
   }
 

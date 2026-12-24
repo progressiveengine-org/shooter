@@ -1123,6 +1123,9 @@ void ShooterPeScene::registerWorldTexture(const std::string& key,
                          : -1;
 
     if (k == "concrete_floor") {
+      if (nm.find("fs_drivable_deck_eg") != std::string::npos) {
+        return false;  // EG deck receives asphalt_road texture.
+      }
       if (surf == static_cast<int>(MaterialSurfaceId::Concrete)) {
         return nm.find("floor") != std::string::npos ||
                nm.find("deck") != std::string::npos ||
@@ -1130,7 +1133,8 @@ void ShooterPeScene::registerWorldTexture(const std::string& key,
       }
       return nm.find("floor") != std::string::npos ||
              nm.find("deck") != std::string::npos ||
-             nm.find("ramp") != std::string::npos;
+             nm.find("ramp") != std::string::npos ||
+             (nm.empty() && mname == "concrete");
     }
     if (k == "concrete_wall") {
       return nm.find("pillar") != std::string::npos ||
@@ -1139,6 +1143,9 @@ void ShooterPeScene::registerWorldTexture(const std::string& key,
              nm.find("wall") != std::string::npos ||
              nm.find("backstop") != std::string::npos ||
              (surf == static_cast<int>(MaterialSurfaceId::Concrete) &&
+              nm.find("floor") == std::string::npos &&
+              nm.find("deck") == std::string::npos &&
+              nm.find("ramp") == std::string::npos &&
               nm.find("glass") == std::string::npos &&
               nm.find("steel") == std::string::npos);
     }

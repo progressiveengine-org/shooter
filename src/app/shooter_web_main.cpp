@@ -3208,6 +3208,12 @@ struct WebShooterApp {
         g.roundRect(rx, ry, std::max(2.0, rw * cond), 3.5, 1.5);
         g.fill();
       }
+      g.font("700 8.5px ui-monospace, monospace");
+      g.textAlign("right");
+      g.fillStyle(cond < 0.35 ? "rgba(240, 108, 92, 0.96)" : "rgba(168, 198, 174, 0.88)");
+      const int cond_pct = static_cast<int>(std::lround(cond * 100.0));
+      g.fillText("COND " + std::to_string(cond_pct) + "%", px + pw - 10.0, py + 61.0);
+      g.textAlign("left");
       if (hud_state.weapon_jammed) {
         g.font("700 9px ui-monospace, monospace");
         g.textAlign("right");
@@ -3863,16 +3869,9 @@ struct WebShooterApp {
       g.fill();
     }
 
-    // Right side header for active tab.
+    // Right side grid for active tab (tabs sit cleanly above grid; footer displays controls).
     const bool stash_tab = (hud_state.inventory_tab == 1);
     const auto& active_cells = stash_tab ? hud_state.stash_cells : hud_state.backpack_cells;
-    const double grid_top = layout.grid_cells[0].y;
-    g.font("700 10px ui-monospace, monospace");
-    g.textAlign("left");
-    g.fillStyle(stash_tab ? "rgba(118, 236, 168, 0.96)" : "rgba(216, 169, 72, 0.96)");
-    g.fillText(stash_tab ? "STASH STORAGE (5x4)"
-                         : "BACKPACK (5x4) - LMB USE/EQUIP/BANK | RMB DROP",
-               layout.grid_cells[0].x, grid_top - 12.0);
 
     int hovered_idx = -1;
     std::string hovered_text;
@@ -3946,7 +3945,7 @@ struct WebShooterApp {
       if (!cell.icon_key.empty()) {
         const auto icon_it = hud_icons.find(cell.icon_key);
         if (icon_it != hud_icons.end() && icon_it->second) {
-          const double icon_sz = std::min(cell_w * 0.56, cell_h * 0.56);
+          const double icon_sz = std::min(cell_w - 6.0, cell_h * 0.62);
           const double ix = cx + (cell_w - icon_sz) * 0.5;
           const double iy = cy + 4.0;
           g.drawImage(icon_it->second, ix, iy, icon_sz, icon_sz);
