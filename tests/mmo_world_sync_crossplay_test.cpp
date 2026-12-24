@@ -496,8 +496,8 @@ void testWorldEventsProtocolRoundtrip() {
     assert(!decodeWorldEvents(bad, out));
   }
 
-  // Invalid event kind (0 and 5) must fail cleanly.
-  for (std::uint8_t bad_kind : {std::uint8_t{0u}, std::uint8_t{5u},
+  // Invalid event kind (0, 9, and 255) must fail cleanly.
+  for (std::uint8_t bad_kind : {std::uint8_t{0u}, std::uint8_t{9u},
                                 std::uint8_t{255u}}) {
     BitWriter abuse;
     abuse.writeU32(1u);

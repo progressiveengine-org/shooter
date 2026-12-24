@@ -224,7 +224,35 @@ void drawTopTacticalTelemetry(fs::Ctx2D& g, const CombatHudState& s, int w) {
     grace_badge = gb;
   }
 
+  // Step 11: dynamic weather, respirator filter state, and portal-cell telemetry.
+  std::string weather_badge;
+  if (!s.weather_label.empty() && s.weather_label != "CLEAR") {
+    weather_badge = "[" + s.weather_label + "]";
+  }
+  std::string mask_badge;
+  if (s.gas_mask_on) {
+    const int filter_pct = static_cast<int>(
+        std::lround(std::clamp(s.gas_mask_filter, 0.0, 1.0) * 100.0));
+    char mb[40];
+    std::snprintf(mb, sizeof(mb), "[MASK %d%%]", filter_pct);
+    mask_badge = mb;
+  }
+  std::string portal_badge;
+  if (s.portal_visible_rooms > 0u) {
+    portal_badge = "PORTALS " + std::to_string(s.portal_visible_rooms) + "R/" +
+                   std::to_string(s.portal_culled_rooms) + "C";
+  }
+
   std::string line = time_lbl;
+  if (!weather_badge.empty()) {
+    line += " | " + weather_badge;
+  }
+  if (!mask_badge.empty()) {
+    line += " | " + mask_badge;
+  }
+  if (!portal_badge.empty()) {
+    line += " | " + portal_badge;
+  }
   if (!nvg_badge.empty()) {
     line += " | " + nvg_badge;
   }
@@ -447,7 +475,7 @@ void drawScreenEffects(fs::Ctx2D& g, const CombatHudState& s, int w, int h) {
 }
 
 void drawCrosshair(fs::Ctx2D& g, const CombatHudState& s, int w, int h) {
-  if (s.scope_4x_overlay || s.player_dead) {
+  if (s.scope_4x_overlay || s.player_dead || s.gunsmith_inspect_open) {
     return;
   }
   const double cx = static_cast<double>(w) * 0.5;
@@ -1687,7 +1715,14 @@ void drawVitalsAndLog(fs::Ctx2D& g, const CombatHudState& s, int h) {
 
   // MMO System / Combat Log panel directly above vitals stack.
   const double lw = 292.0;
-  const double lh = 104.0;
+  const std::size_t max_chat_lines = 3u;
+  const std::size_t chat_count =
+      std::min(max_chat_lines, s.chat_lines.size());
+  const double chat_block_h =
+      (chat_count > 0u)
+          ? (8.0 + static_cast<double>(chat_count) * 15.0)
+          : 0.0;
+  const double lh = 104.0 + chat_block_h;
   const double ly = std::max(24.0, vy - lh - 10.0);
 
   drawTacticalFrame(g, px, ly, lw, lh, 5.0, false);
@@ -1736,7 +1771,28 @@ void drawVitalsAndLog(fs::Ctx2D& g, const CombatHudState& s, int h) {
       g.font(entry.is_headshot ? "700 10px ui-monospace, monospace"
                                : "500 10px ui-monospace, monospace");
       g.textAlign("left");
-      g.fillText(entry.text, px + 10.0, row_y + 7.0);
+      g.fillText(entry.text, px + 10.0, row_y + 7.0, lw - 20.0);
+    }
+  }
+
+  // Step 11: live chat lines rendered cleanly under the system log.
+  if (chat_count > 0u) {
+    const double divider_y = log_top + 4.0 * line_h + 2.0;
+    g.strokeStyle(kBorderOliveSoft);
+    g.lineWidth(0.9);
+    g.beginPath();
+    g.moveTo(px + 6.0, divider_y);
+    g.lineTo(px + lw - 6.0, divider_y);
+    g.stroke();
+
+    const std::size_t chat_start = s.chat_lines.size() - chat_count;
+    for (std::size_t i = 0; i < chat_count; ++i) {
+      const std::string& chat = s.chat_lines[chat_start + i];
+      const double row_y = divider_y + 7.0 + static_cast<double>(i) * 15.0;
+      g.font("600 9.5px ui-monospace, monospace");
+      g.textAlign("left");
+      g.fillStyle(rgbaCss(186, 222, 246, 0.94));
+      g.fillText(chat, px + 10.0, row_y + 5.0, lw - 20.0);
     }
   }
   g.textAlign("left");
@@ -2757,6 +2813,426 @@ void drawEnemyEspOverlay(fs::Ctx2D& g, const CombatHudState& s) {
   g.textAlign("left");
 }
 
+// ---------------------------------------------------------------------------
+// Step 11: Gas Mask respirator optics, hazard alert pill, 3D Gunsmith
+// workbench, scenario Map Editor bar, and live chat lines.
+// ---------------------------------------------------------------------------
+
+/** Fills one compact clickable workbench button with an optional active tint. */
+void drawWorkbenchButton(fs::Ctx2D& g,
+                        const HudRect& r,
+                        const std::string& label,
+                        bool active,
+                        int accent_r,
+                        int accent_g,
+                        int accent_b,
+                        const char* font_css = "700 9px ui-monospace, monospace") {
+  g.fillStyle(active ? rgbaCss(accent_r, accent_g, accent_b, 0.24)
+                     : "rgba(21, 28, 24, 0.90)");
+  g.beginPath();
+  g.roundRect(r.x, r.y, r.w, r.h, 3.5);
+  g.fill();
+  g.strokeStyle(active ? rgbaCss(accent_r, accent_g, accent_b, 0.98)
+                       : kBorderOliveSoft);
+  g.lineWidth(active ? 1.5 : 1.0);
+  g.beginPath();
+  g.roundRect(r.x, r.y, r.w, r.h, 3.5);
+  g.stroke();
+  g.font(font_css);
+  g.textAlign("center");
+  g.textBaseline("middle");
+  g.fillStyle(active ? rgbaCss(252, 242, 202, 0.99)
+                     : rgbaCss(kTextR, kTextG, kTextB, 0.94));
+  g.fillText(label, r.x + r.w * 0.5, r.y + r.h * 0.5 + 0.5, r.w - 8.0);
+}
+
+/** Subtle dark rubber respirator vignette, dual lens curvature, and filter bar. */
+void drawGasMaskOverlay(fs::Ctx2D& g, const CombatHudState& s, int w, int h) {
+  const double fw = static_cast<double>(w);
+  const double fh = static_cast<double>(h);
+  if (fw <= 0.0 || fh <= 0.0) {
+    return;
+  }
+
+  // Dark rubber respirator edge vignette keeps the playfield readable.
+  const double cx = fw * 0.5;
+  const double cy = fh * 0.5;
+  const double outer_r = std::hypot(cx, cy);
+  const fs::CanvasGradient rubber =
+      g.createRadialGradient(cx, cy, std::min(fw, fh) * 0.34, cx, cy, outer_r);
+  rubber.addColorStop(0.0, "rgba(10, 12, 11, 0.0)");
+  rubber.addColorStop(0.66, "rgba(8, 10, 9, 0.32)");
+  rubber.addColorStop(1.0, "rgba(3, 4, 4, 0.80)");
+  g.fillStyle(rubber);
+  g.fillRect(0.0, 0.0, fw, fh);
+
+  // Dual lens curvature frame: two elliptical optical ports with soft rims.
+  const double lens_dx = fw * 0.205;
+  const double lens_rx = fw * 0.235;
+  const double lens_ry = fh * 0.315;
+  for (int side = -1; side <= 1; side += 2) {
+    const double lx = cx + static_cast<double>(side) * lens_dx;
+
+    g.strokeStyle("rgba(4, 6, 6, 0.82)");
+    g.lineWidth(std::max(3.0, fh * 0.015));
+    g.beginPath();
+    g.ellipse(lx, cy, lens_rx, lens_ry, 0.0, 0.0, kPi * 2.0, false);
+    g.stroke();
+
+    g.strokeStyle("rgba(52, 70, 58, 0.52)");
+    g.lineWidth(1.3);
+    g.beginPath();
+    g.ellipse(lx, cy, lens_rx + 2.5, lens_ry + 2.5, 0.0, 0.0, kPi * 2.0, false);
+    g.stroke();
+  }
+
+  // Nose bridge shadow between both optical ports.
+  const fs::CanvasGradient bridge =
+      g.createLinearGradient(cx - fw * 0.05, cy, cx + fw * 0.05, cy);
+  bridge.addColorStop(0.0, "rgba(6, 8, 7, 0.0)");
+  bridge.addColorStop(0.5, "rgba(6, 8, 7, 0.42)");
+  bridge.addColorStop(1.0, "rgba(6, 8, 7, 0.0)");
+  g.fillStyle(bridge);
+  g.fillRect(cx - fw * 0.05, cy - lens_ry * 0.55, fw * 0.10, lens_ry * 1.10);
+
+  // Compact MASK FILTER <pct>% bar above the quick hotbar.
+  const int pct =
+      static_cast<int>(std::lround(std::clamp(s.gas_mask_filter, 0.0, 1.0) * 100.0));
+  int fr = 88;
+  int fg = 196;
+  int fb = 128;
+  if (pct <= 15) {
+    fr = kCrimsonR;
+    fg = kCrimsonG;
+    fb = kCrimsonB;
+  } else if (pct <= 40) {
+    fr = kAmberR;
+    fg = kAmberG;
+    fb = kAmberB;
+  }
+
+  const double bw = 216.0;
+  const double bh = 25.0;
+  const double bx = (fw - bw) * 0.5;
+  const double by = std::max(96.0, fh - bh - 78.0);
+
+  g.fillStyle("rgba(10, 14, 12, 0.90)");
+  g.beginPath();
+  g.roundRect(bx, by, bw, bh, 4.5);
+  g.fill();
+  g.strokeStyle(rgbaCss(fr, fg, fb, 0.88));
+  g.lineWidth(1.3);
+  g.beginPath();
+  g.roundRect(bx, by, bw, bh, 4.5);
+  g.stroke();
+
+  char filter_buf[48];
+  std::snprintf(filter_buf, sizeof(filter_buf), "MASK FILTER %d%%", pct);
+  g.font("700 9px ui-monospace, monospace");
+  g.textAlign("left");
+  g.textBaseline("middle");
+  g.fillStyle(rgbaCss(fr, fg, fb, 0.98));
+  g.fillText(filter_buf, bx + 9.0, by + 9.0);
+
+  drawBar(g, bx + 9.0, by + 15.5, bw - 18.0, 5.0,
+          std::clamp(s.gas_mask_filter, 0.0, 1.0), fr, fg, fb, 0.96);
+  g.textAlign("left");
+}
+
+/** Pulsing yellow/green hazard alert pill above the reticle. */
+void drawHazardWarningPill(fs::Ctx2D& g, const CombatHudState& s, int w, int h) {
+  if (!(s.hazard_intensity > 0.05)) {
+    return;
+  }
+
+  static double hazard_clock = 0.0;
+  hazard_clock += 0.22;
+  const double pulse = 0.5 + 0.5 * std::sin(hazard_clock);
+  const double intensity = std::clamp(s.hazard_intensity, 0.0, 1.0);
+
+  const double fw = static_cast<double>(w);
+  const double fh = static_cast<double>(h);
+  const std::string text = "! TOXIC GAS / RADIATION - PRESS F7 GAS MASK !";
+
+  g.font("700 9.5px ui-monospace, monospace");
+  const double text_w = g.measureText(text).width;
+  const double bw = std::min(fw - 24.0, std::max(240.0, text_w + 30.0));
+  const double bh = 22.0;
+  const double bx = (fw - bw) * 0.5;
+  const double by = std::max(84.0, fh * 0.5 - 92.0);
+
+  const int hr = static_cast<int>(std::lround(214.0 + 22.0 * pulse));
+  const int hg = static_cast<int>(std::lround(196.0 - 34.0 * pulse));
+  const int hb = 54;
+
+  g.fillStyle(rgbaCss(34, 30, 10, 0.86 + 0.10 * intensity));
+  g.beginPath();
+  g.roundRect(bx, by, bw, bh, 5.0);
+  g.fill();
+  g.strokeStyle(rgbaCss(hr, hg, hb, 0.62 + 0.36 * pulse));
+  g.lineWidth(1.2 + 1.0 * pulse);
+  g.beginPath();
+  g.roundRect(bx, by, bw, bh, 5.0);
+  g.stroke();
+
+  // Left warning chevron block tinted by hazard intensity.
+  g.fillStyle(rgbaCss(hr, hg, hb, 0.86));
+  g.beginPath();
+  g.roundRect(bx + 5.0, by + 4.0, 4.0, bh - 8.0, 2.0);
+  g.fill();
+
+  g.textAlign("center");
+  g.textBaseline("middle");
+  g.fillStyle(rgbaCss(250, 238, 176, 0.96 + 0.04 * pulse));
+  g.fillText(text, bx + bw * 0.5 + 3.0, by + bh * 0.5 + 0.5, bw - 16.0);
+  g.textAlign("left");
+}
+
+/** Right-side 3D Gunsmith workbench: 5 hardpoints, live stat bars, RESET/CLOSE. */
+void drawGunsmithInspectPanel(fs::Ctx2D& g, const CombatHudState& s, int w, int h) {
+  if (!s.gunsmith_inspect_open) {
+    return;
+  }
+
+  const GunsmithInspectLayout layout = computeGunsmithInspectLayout(w, h);
+  const HudRect& p = layout.panel;
+
+  drawTacticalFrame(g, p.x, p.y, p.w, p.h, 6.0, true);
+
+  // Header strip.
+  g.fillStyle(rgbaCss(kAmberR, kAmberG, kAmberB, 0.14));
+  g.beginPath();
+  g.roundRect(p.x + 2.0, p.y + 2.0, p.w - 4.0, 24.0, 4.5);
+  g.fill();
+  g.fillStyle(rgbaCss(kAmberR, kAmberG, kAmberB, 0.96));
+  g.beginPath();
+  g.roundRect(p.x + 8.0, p.y + 8.0, 3.5, 12.0, 1.2);
+  g.fill();
+
+  g.font("700 9.5px ui-monospace, monospace");
+  g.textAlign("left");
+  g.textBaseline("middle");
+  g.fillStyle(rgbaCss(kTextR, kTextG, kTextB, 0.98));
+  g.fillText("3D GUNSMITH [F2]", p.x + 16.0, p.y + 14.5,
+             std::max(40.0, p.w - 90.0));
+
+  const HudRect& close = layout.btn_close;
+  g.fillStyle("rgba(46, 22, 20, 0.90)");
+  g.beginPath();
+  g.roundRect(close.x, close.y, close.w, close.h, 3.0);
+  g.fill();
+  g.strokeStyle(rgbaCss(kCrimsonR, kCrimsonG, kCrimsonB, 0.90));
+  g.lineWidth(1.1);
+  g.beginPath();
+  g.roundRect(close.x, close.y, close.w, close.h, 3.0);
+  g.stroke();
+  g.font("700 8.5px ui-monospace, monospace");
+  g.textAlign("center");
+  g.textBaseline("middle");
+  g.fillStyle(rgbaCss(250, 214, 208, 0.98));
+  g.fillText("[CLOSE]", close.x + close.w * 0.5, close.y + close.h * 0.5 + 0.5);
+
+  // Five clickable hardpoint sockets, tinted when an attachment occupies them.
+  const std::string summary = s.attachment_summary;
+  const bool filled[5] = {
+      summary.find("SUPP") != std::string::npos,
+      summary.find("SCOPE") != std::string::npos ||
+          summary.find("REDDOT") != std::string::npos,
+      summary.find("GRIP") != std::string::npos,
+      summary.find("EXTMAG") != std::string::npos,
+      summary.find("LASER") != std::string::npos,
+  };
+  static const char* const kSlotLabels[5] = {
+      "MUZZLE", "OPTIC", "GRIP", "MAGAZINE", "LASER"};
+  const HudRect* const slots[5] = {&layout.btn_slot_muzzle,
+                                   &layout.btn_slot_optic,
+                                   &layout.btn_slot_grip,
+                                   &layout.btn_slot_mag,
+                                   &layout.btn_slot_laser};
+  for (std::size_t i = 0; i < 5u; ++i) {
+    drawWorkbenchButton(g, *slots[i], kSlotLabels[i], filled[i],
+                        kBlueR, kBlueG, kBlueB);
+  }
+
+  // Five clean horizontal stat bars.
+  const double pad_x = 10.0;
+  const double stats_top = p.y + 140.0;
+  g.font("700 8px ui-monospace, monospace");
+  g.textAlign("left");
+  g.textBaseline("middle");
+  g.fillStyle(rgbaCss(kAmberR, kAmberG, kAmberB, 0.92));
+  g.fillText("LIVE 3D STATS", p.x + pad_x, stats_top);
+  g.strokeStyle(kBorderOliveSoft);
+  g.lineWidth(0.9);
+  g.beginPath();
+  g.moveTo(p.x + pad_x + 84.0, stats_top);
+  g.lineTo(p.x + p.w - pad_x, stats_top);
+  g.stroke();
+
+  const double bar_x = p.x + pad_x + 62.0;
+  const double bar_w = std::max(24.0, p.w - pad_x * 2.0 - 62.0 - 30.0);
+  const double row_h = 15.0;
+  const double first_row_y = stats_top + 12.0;
+  for (std::size_t i = 0; i < 5u; ++i) {
+    const double row_y = first_row_y + static_cast<double>(i) * row_h;
+    const double value = std::clamp(
+        i == 0u ? s.gs_damage_norm
+                : (i == 1u ? s.gs_rpm_norm
+                           : (i == 2u ? s.gs_accuracy_norm
+                                      : (i == 3u ? s.gs_control_norm
+                                                 : s.gs_stealth_norm))),
+        0.0, 1.0);
+    int vr = 92;
+    int vg = 194;
+    int vb = 126;
+    if (value < 0.34) {
+      vr = kCrimsonR;
+      vg = kCrimsonG;
+      vb = kCrimsonB;
+    } else if (value < 0.62) {
+      vr = kAmberR;
+      vg = kAmberG;
+      vb = kAmberB;
+    }
+
+    g.font("600 8px ui-monospace, monospace");
+    g.textAlign("left");
+    g.fillStyle(rgbaCss(kMutedR, kMutedG, kMutedB, 0.94));
+    g.fillText(i == 0u ? "DAMAGE"
+                       : (i == 1u ? "FIRE RATE"
+                                  : (i == 2u ? "ACCURACY"
+                                             : (i == 3u ? "CONTROL" : "STEALTH"))),
+               p.x + pad_x, row_y);
+    drawBar(g, bar_x, row_y - 3.5, bar_w, 7.0, value, vr, vg, vb, 0.96);
+    g.textAlign("right");
+    g.font("700 8px ui-monospace, monospace");
+    g.fillStyle(rgbaCss(vr, vg, vb, 0.96));
+    g.fillText(std::to_string(static_cast<int>(std::lround(value * 100.0))),
+               p.x + p.w - pad_x, row_y);
+  }
+
+  // Footer: RESET VIEW action + 360-degree drag hint lines underneath.
+  drawWorkbenchButton(g, layout.btn_reset_view, "RESET VIEW", false,
+                      kAmberR, kAmberG, kAmberB);
+  const double hint_y =
+      layout.btn_reset_view.y + layout.btn_reset_view.h + 12.0;
+  g.font("600 7.5px ui-monospace, monospace");
+  g.textAlign("center");
+  g.textBaseline("middle");
+  g.fillStyle(rgbaCss(kMutedR, kMutedG, kMutedB, 0.90));
+  g.fillText("[DRAG] ROTATE 360 DEG", p.x + p.w * 0.5, hint_y, p.w - 20.0);
+  g.fillText("[CLICK] CYCLE HARDPOINT", p.x + p.w * 0.5, hint_y + 12.0,
+             p.w - 20.0);
+  g.textAlign("left");
+}
+
+/** Right-side compact scenario Map Editor bar with brush, place, undo, export. */
+void drawMapEditorPanel(fs::Ctx2D& g, const CombatHudState& s, int w, int h) {
+  if (!s.map_editor_open) {
+    return;
+  }
+
+  const MapEditorLayout layout = computeMapEditorLayout(w, h);
+  const HudRect& p = layout.panel;
+
+  drawTacticalFrame(g, p.x, p.y, p.w, p.h, 6.0, true);
+
+  // Header strip.
+  g.fillStyle(rgbaCss(kAmberR, kAmberG, kAmberB, 0.14));
+  g.beginPath();
+  g.roundRect(p.x + 2.0, p.y + 2.0, p.w - 4.0, 24.0, 4.5);
+  g.fill();
+  g.fillStyle(rgbaCss(kAmberR, kAmberG, kAmberB, 0.96));
+  g.beginPath();
+  g.roundRect(p.x + 8.0, p.y + 8.0, 3.5, 12.0, 1.2);
+  g.fill();
+
+  g.font("700 9.5px ui-monospace, monospace");
+  g.textAlign("left");
+  g.textBaseline("middle");
+  g.fillStyle(rgbaCss(kTextR, kTextG, kTextB, 0.98));
+  g.fillText("MAP EDITOR [F3]", p.x + 16.0, p.y + 14.5,
+             std::max(40.0, p.w - 60.0));
+
+  const HudRect& close = layout.btn_close;
+  g.fillStyle("rgba(46, 22, 20, 0.90)");
+  g.beginPath();
+  g.roundRect(close.x, close.y, close.w, close.h, 3.0);
+  g.fill();
+  g.strokeStyle(rgbaCss(kCrimsonR, kCrimsonG, kCrimsonB, 0.90));
+  g.lineWidth(1.1);
+  g.beginPath();
+  g.roundRect(close.x, close.y, close.w, close.h, 3.0);
+  g.stroke();
+  g.font("700 9px ui-monospace, monospace");
+  g.textAlign("center");
+  g.textBaseline("middle");
+  g.fillStyle(rgbaCss(250, 214, 208, 0.98));
+  g.fillText("X", close.x + close.w * 0.5, close.y + close.h * 0.5 + 0.5);
+
+  // Active brush row: < PREV | brush label | NEXT >.
+  drawWorkbenchButton(g, layout.btn_prev_brush, "< PREV", false,
+                      kAmberR, kAmberG, kAmberB);
+  drawWorkbenchButton(g, layout.btn_next_brush, "NEXT >", false,
+                      kAmberR, kAmberG, kAmberB);
+
+  const std::string brush =
+      s.map_editor_brush.empty() ? "EXPLOSIVE BARREL" : s.map_editor_brush;
+  const double brush_x = layout.btn_prev_brush.x + layout.btn_prev_brush.w + 4.0;
+  const double brush_w = layout.btn_next_brush.x - brush_x - 4.0;
+  if (brush_w > 8.0) {
+    g.fillStyle("rgba(21, 28, 24, 0.88)");
+    g.beginPath();
+    g.roundRect(brush_x, layout.btn_prev_brush.y, brush_w,
+                layout.btn_prev_brush.h, 3.5);
+    g.fill();
+    g.strokeStyle(rgbaCss(kAmberR, kAmberG, kAmberB, 0.62));
+    g.lineWidth(1.0);
+    g.beginPath();
+    g.roundRect(brush_x, layout.btn_prev_brush.y, brush_w,
+                layout.btn_prev_brush.h, 3.5);
+    g.stroke();
+    g.font("700 8.5px ui-monospace, monospace");
+    g.textAlign("center");
+    g.textBaseline("middle");
+    g.fillStyle(rgbaCss(246, 226, 168, 0.98));
+    g.fillText(brush, brush_x + brush_w * 0.5,
+               layout.btn_prev_brush.y + layout.btn_prev_brush.h * 0.5 + 0.5,
+               brush_w - 6.0);
+  }
+
+  drawWorkbenchButton(g, layout.btn_place, "PLACE AT AIM", true,
+                      kAmberR, kAmberG, kAmberB, "700 10px ui-monospace, monospace");
+  drawWorkbenchButton(g, layout.btn_undo, "UNDO", false,
+                      kBlueR, kBlueG, kBlueB);
+  drawWorkbenchButton(g, layout.btn_clear, "CLEAR", false,
+                      kCrimsonR, kCrimsonG, kCrimsonB);
+  drawWorkbenchButton(g, layout.btn_export_json, "EXPORT JSON", false,
+                      92, 194, 126);
+
+  // Placed object count + crosshair snap hint.
+  char count_buf[64];
+  std::snprintf(count_buf, sizeof(count_buf), "PLACED OBJECTS: %zu",
+                s.map_editor_count);
+  g.font("700 9px ui-monospace, monospace");
+  g.textAlign("left");
+  g.textBaseline("middle");
+  g.fillStyle(rgbaCss(kAmberR, kAmberG, kAmberB, 0.96));
+  g.fillText(count_buf, p.x + 10.0,
+             layout.btn_export_json.y + layout.btn_export_json.h + 14.0,
+             p.w - 20.0);
+
+  g.font("600 8px ui-monospace, monospace");
+  g.fillStyle(rgbaCss(kMutedR, kMutedG, kMutedB, 0.92));
+  g.fillText("SNAPS TO CROSSHAIR BVH HIT POINT", p.x + 10.0,
+             layout.btn_export_json.y + layout.btn_export_json.h + 28.0,
+             p.w - 20.0);
+  g.fillText("[F3] CLOSE EDITOR", p.x + 10.0,
+             layout.btn_export_json.y + layout.btn_export_json.h + 42.0,
+             p.w - 20.0);
+  g.textAlign("left");
+}
+
 void drawDevSandboxPanel(fs::Ctx2D& g, const CombatHudState& s, int w, int h) {
   if (!s.dev_panel_open) {
     return;
@@ -3035,6 +3511,11 @@ void CombatHudRenderer::paint(const CombatHudState& state) {
     drawNvgOverlay(g, width_, height_);
   }
 
+  // Step 11: dark rubber respirator vignette + dual lens curvature frame.
+  if (state.gas_mask_on) {
+    drawGasMaskOverlay(g, state, width_, height_);
+  }
+
   // Screen-space FX layers behind UI panels.
   drawScreenEffects(g, state, width_, height_);
 
@@ -3047,6 +3528,7 @@ void CombatHudRenderer::paint(const CombatHudState& state) {
   drawHitMarker(g, state, width_, height_);
   drawDamageIndicators(g, state, width_, height_);
   drawConsumableProgressBar(g, state, width_, height_);
+  drawHazardWarningPill(g, state, width_, height_);
   drawInteractPrompt(g, state, width_, height_);
 
   // Tactical Survival MMO HUD panels.
@@ -3065,6 +3547,10 @@ void CombatHudRenderer::paint(const CombatHudState& state) {
     drawWeaponJammedBanner(g, state, width_, height_);
   }
   drawDevSandboxPanel(g, state, width_, height_);
+
+  // Step 11: right-side 3D Gunsmith workbench and scenario Map Editor bar.
+  drawGunsmithInspectPanel(g, state, width_, height_);
+  drawMapEditorPanel(g, state, width_, height_);
 
   // Downed / bleedout overlay.
   if (state.player_downed && !state.player_dead) {
@@ -3261,6 +3747,85 @@ InventoryModalLayout computeInventoryModalLayout(int view_w, int view_h) noexcep
     layout.grid_cells[idx] = HudRect{cx, cy, cell_w, cell_h};
   }
 
+  return layout;
+}
+
+GunsmithInspectLayout computeGunsmithInspectLayout(int view_w, int view_h) noexcept {
+  GunsmithInspectLayout layout{};
+  const double fw = static_cast<double>(std::max(0, view_w));
+  const double fh = static_cast<double>(std::max(0, view_h));
+
+  // Right-side workbench docked below the top-right radar so it never covers it.
+  const double pw = 290.0;
+  const double ph = 300.0;
+  const double px = std::max(8.0, fw - pw - 16.0);
+  const double py = std::max(8.0, std::min(fh - ph - 12.0, 184.0));
+  layout.panel = HudRect{px, py, pw, ph};
+
+  const double pad_x = 10.0;
+  const double inner_w = std::max(1.0, pw - pad_x * 2.0);
+
+  // Header [CLOSE] chip sits top-right of the title strip.
+  const double close_w = 52.0;
+  const double close_h = 17.0;
+  layout.btn_close = HudRect{px + pw - close_w - 8.0, py + 5.0, close_w, close_h};
+
+  // Five hardpoint sockets: two 2-column rows plus a full-width LASER row.
+  const double btn_h = 24.0;
+  const double col_gap = 6.0;
+  const double btn_w = std::max(1.0, (inner_w - col_gap) * 0.5);
+  const double row1_y = py + 42.0;
+  const double row2_y = row1_y + btn_h + 4.0;
+  const double row3_y = row2_y + btn_h + 4.0;
+  layout.btn_slot_muzzle = HudRect{px + pad_x, row1_y, btn_w, btn_h};
+  layout.btn_slot_optic = HudRect{px + pad_x + btn_w + col_gap, row1_y, btn_w, btn_h};
+  layout.btn_slot_grip = HudRect{px + pad_x, row2_y, btn_w, btn_h};
+  layout.btn_slot_mag = HudRect{px + pad_x + btn_w + col_gap, row2_y, btn_w, btn_h};
+  layout.btn_slot_laser = HudRect{px + pad_x, row3_y, inner_w, btn_h};
+
+  // RESET VIEW action underneath the five live stat bars.
+  layout.btn_reset_view = HudRect{px + pad_x, py + 232.0, inner_w, 24.0};
+  return layout;
+}
+
+MapEditorLayout computeMapEditorLayout(int view_w, int view_h) noexcept {
+  MapEditorLayout layout{};
+  const double fw = static_cast<double>(std::max(0, view_w));
+  const double fh = static_cast<double>(std::max(0, view_h));
+
+  // Compact right-side editor bar docked directly under the workbench slot.
+  const double pw = 280.0;
+  const double ph = 220.0;
+  const double px = std::max(8.0, fw - pw - 16.0);
+  constexpr double kWorkbenchBottomY = 184.0 + 300.0 + 8.0;
+  const double py = std::max(8.0, std::min(fh - ph - 12.0, kWorkbenchBottomY));
+  layout.panel = HudRect{px, py, pw, ph};
+
+  const double pad_x = 10.0;
+  const double inner_w = std::max(1.0, pw - pad_x * 2.0);
+
+  // Header [X] chip.
+  layout.btn_close = HudRect{px + pw - 24.0 - 8.0, py + 6.0, 24.0, 16.0};
+
+  // Brush selector row: < PREV | active brush name | NEXT >.
+  const double brush_y = py + 32.0;
+  const double brush_h = 22.0;
+  const double arrow_w = 52.0;
+  layout.btn_prev_brush = HudRect{px + pad_x, brush_y, arrow_w, brush_h};
+  layout.btn_next_brush =
+      HudRect{px + pad_x + inner_w - arrow_w, brush_y, arrow_w, brush_h};
+
+  // PLACE AT AIM primary action.
+  layout.btn_place = HudRect{px + pad_x, py + 60.0, inner_w, 26.0};
+
+  // UNDO / CLEAR half-width row.
+  const double act_gap = 6.0;
+  const double act_w = std::max(1.0, (inner_w - act_gap) * 0.5);
+  layout.btn_undo = HudRect{px + pad_x, py + 92.0, act_w, 22.0};
+  layout.btn_clear = HudRect{px + pad_x + act_w + act_gap, py + 92.0, act_w, 22.0};
+
+  // EXPORT JSON full-width footer action.
+  layout.btn_export_json = HudRect{px + pad_x, py + 120.0, inner_w, 24.0};
   return layout;
 }
 

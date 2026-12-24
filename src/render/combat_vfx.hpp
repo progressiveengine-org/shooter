@@ -38,6 +38,7 @@ struct TimedTracer {
   Vec3 end{};
   double age_s = 0.0;
   double lifetime_s = 0.14;
+  std::uint32_t color_hex = 0xffe699u;
 };
 
 struct DynamicFlashLight {
@@ -64,8 +65,9 @@ class CombatVfxSystem {
 
   void spawnMuzzleFlash(const Vec3& muzzle_pos, const Vec3& dir);
   void spawnImpact(const Vec3& point, const Vec3& normal, MaterialSurfaceId material);
+  void spawnRicochet(const Vec3& point, const Vec3& reflect_dir, MaterialSurfaceId material);
   void spawnExplosion(const Vec3& position, double radius_m);
-  void addTracer(const Vec3& start, const Vec3& end);
+  void addTracer(const Vec3& start, const Vec3& end, std::uint32_t color_hex = 0xffe699u);
 
   void step(double dt_s) noexcept;
 

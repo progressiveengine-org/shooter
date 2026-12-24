@@ -345,7 +345,7 @@ bool readClusterHeader(BitReader& in, ClusterPacketHeader& out) noexcept {
     return false;
   }
   if (raw_type < static_cast<std::uint8_t>(ClusterPacketType::CellRegister) ||
-      raw_type > static_cast<std::uint8_t>(ClusterPacketType::CellWorldEventsSync)) {
+      raw_type > static_cast<std::uint8_t>(ClusterPacketType::CellChatRelay)) {
     return false;
   }
   out.magic = magic;
@@ -1619,6 +1619,30 @@ void BaseAppRouter::broadcastWorldEventsToClientsAndCells(
       static_cast<std::uint64_t>(pkt.events.size());
 }
 
+void BaseAppRouter::broadcastChatMessage(const ChatMessagePacket& msg) {
+  BitWriter body;
+  encodeChatMessage(msg, body);
+  for (const auto& entry : clients_) {
+    const ClientProxy& proxy = entry.second;
+    if (msg.channel == ChatChannel::Squad &&
+        proxy.team_id != msg.sender_team_id) {
+      continue;
+    }
+    sendClientPacket(proxy.endpoint, proxy.client_id, PacketType::ChatMessage,
+                     body);
+  }
+  for (auto& wc : ws_clients_) {
+    if (wc.fd < 0 || !wc.handshake_done) {
+      continue;
+    }
+    if (msg.channel == ChatChannel::Squad &&
+        wc.team_id != msg.sender_team_id) {
+      continue;
+    }
+    sendWsClientPacket(wc, PacketType::ChatMessage, body);
+  }
+}
+
 void BaseAppRouter::pollAndTick(double now_s) {
   pollClusterSocket(now_s);
   pollClientSocket(now_s);
@@ -1802,6 +1826,23 @@ void BaseAppRouter::pollClientSocket(double now_s) {
           ev.team_id = proxy.team_id;
         }
         broadcastWorldEventsToClientsAndCells(pkt, kInvalidCellId);
+        break;
+      }
+
+      case PacketType::ChatMessage: {
+        ChatMessagePacket msg{};
+        if (!decodeChatMessage(in, msg)) {
+          continue;
+        }
+        const auto it = clients_.find(hdr.client_id);
+        if (it == clients_.end() || it->second.endpoint != src) {
+          continue;
+        }
+        ClientProxy& proxy = it->second;
+        proxy.last_heard_s = now_s;
+        msg.sender_entity_id = proxy.entity_id;
+        msg.sender_team_id = proxy.team_id;
+        broadcastChatMessage(msg);
         break;
       }
 
@@ -2167,6 +2208,22 @@ void BaseAppRouter::handleWsBinaryPayload(
         ev.team_id = c.team_id;
       }
       broadcastWorldEventsToClientsAndCells(pkt, kInvalidCellId);
+      break;
+    }
+
+    case PacketType::ChatMessage: {
+      ChatMessagePacket msg{};
+      if (!decodeChatMessage(in, msg)) {
+        return;
+      }
+      if (c.client_id == 0u || hdr.client_id != c.client_id ||
+          c.entity_id == kInvalidEntityId) {
+        return;
+      }
+      c.last_heard_s = now_s;
+      msg.sender_entity_id = c.entity_id;
+      msg.sender_team_id = c.team_id;
+      broadcastChatMessage(msg);
       break;
     }
 

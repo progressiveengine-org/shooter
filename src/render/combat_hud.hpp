@@ -171,6 +171,31 @@ struct DevPanelLayout {
 /** Computes exact pixel-aligned hit rects for the clickable Developer Sandbox panel (`F1`). */
 [[nodiscard]] DevPanelLayout computeDevPanelLayout(int view_w, int view_h) noexcept;
 
+struct GunsmithInspectLayout {
+  HudRect panel{};
+  HudRect btn_close{};
+  HudRect btn_slot_muzzle{};
+  HudRect btn_slot_optic{};
+  HudRect btn_slot_grip{};
+  HudRect btn_slot_mag{};
+  HudRect btn_slot_laser{};
+  HudRect btn_reset_view{};
+};
+
+struct MapEditorLayout {
+  HudRect panel{};
+  HudRect btn_close{};
+  HudRect btn_prev_brush{};
+  HudRect btn_next_brush{};
+  HudRect btn_place{};
+  HudRect btn_undo{};
+  HudRect btn_clear{};
+  HudRect btn_export_json{};
+};
+
+[[nodiscard]] GunsmithInspectLayout computeGunsmithInspectLayout(int view_w, int view_h) noexcept;
+[[nodiscard]] MapEditorLayout computeMapEditorLayout(int view_w, int view_h) noexcept;
+
 struct InventoryModalLayout {
   HudRect modal{};
   HudRect tab_backpack{};
@@ -291,6 +316,25 @@ struct CombatHudState {
   int dev_mount_slot = 1;  // 1=BackLeft, 2=BackRight, 3=BackpackSide, 4=ChestRig
   std::string active_anim_label;
   std::vector<HudEspMarker> esp_markers;
+
+  // Step 11: Weather, Gas Mask & Hazards, Portal Culling, 3D Gunsmith Inspect, Map Editor & Chat.
+  std::string weather_label = "CLEAR";
+  bool gas_mask_on = false;
+  double gas_mask_filter = 1.0;       // [0..1]
+  double hazard_intensity = 0.0;      // [0..1]
+  std::string hazard_label;
+  std::size_t portal_visible_rooms = 0;
+  std::size_t portal_culled_rooms = 0;
+  bool gunsmith_inspect_open = false;
+  double gs_damage_norm = 0.5;
+  double gs_rpm_norm = 0.5;
+  double gs_accuracy_norm = 0.5;
+  double gs_control_norm = 0.5;
+  double gs_stealth_norm = 0.2;
+  bool map_editor_open = false;
+  std::string map_editor_brush = "EXPLOSIVE BARREL";
+  std::size_t map_editor_count = 0;
+  std::vector<std::string> chat_lines;
 
   HitMarkerKind hit_marker = HitMarkerKind::None;
   double hit_marker_timer_s = 0.0;

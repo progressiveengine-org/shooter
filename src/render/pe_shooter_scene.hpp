@@ -21,12 +21,14 @@
 #include "engine/engine.h"
 #include "engine/gltf.h"
 #include "engine/skinning.h"
+#include "gameplay/interactive_world.hpp"
 #include "gameplay/inventory_and_modes.hpp"
 #include "gameplay/quests_and_factions.hpp"
 #include "gameplay/safe_zone_and_world.hpp"
 #include "gameplay/squad_and_tactical.hpp"
 #include "net/net_protocol.hpp"
 #include "platform/audio.h"
+#include "render/third_person_rig.hpp"
 
 namespace fs {
 using GroupPtr = std::shared_ptr<Group>;
@@ -123,6 +125,10 @@ struct ShooterPeScene {
   std::vector<GroupPtr> barrel_groups;
   std::vector<GroupPtr> loot_prop_groups;
   std::vector<GroupPtr> npc_groups;
+  std::vector<GroupPtr> door_groups;
+  std::vector<GroupPtr> breaker_groups;
+  std::vector<GroupPtr> hazard_groups;
+  std::unordered_map<EntityId, render::ThirdPersonCharacterRig> remote_player_rigs;
 
   /// Shared geometries for dynamic target, grenade, objective, smoke, ping, and loot meshes.
   fs::GeometryPtr target_geometry;
@@ -209,6 +215,14 @@ struct ShooterPeScene {
 
   /** Synchronizes 3D Safe-Zone NPC characters (Trader, Courier, Commander) with role beacons. */
   void syncSafeZoneNpcs(const gameplay::SafeZoneNpcRegistry& npcs, double elapsed_s);
+
+  /** Synchronizes 3D interactive doors, floor power breakers, and pulsing hazard zones. */
+  void syncInteractiveWorld(const gameplay::InteractiveWorldSystem& iw, double elapsed_s);
+
+  /** Renders remote networked players via full articulated 3rd-person rigs with holstered weapons. */
+  void syncRemotePlayers3P(const std::vector<net::ReplicatedEntityState>& remotes,
+                           EntityId local_id,
+                           double dt_s);
 
   /**
    * Processes combat events into the 3D VFX system (muzzle flashes, decals,

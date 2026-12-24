@@ -110,6 +110,10 @@ class WsShooterClient {
   void sendPing(double now_s);
   void sendWorldAction(const WorldSyncEvent& ev);
   [[nodiscard]] std::vector<ServerWorldEventsPacket> takeWorldEvents();
+  void sendChatMessage(ChatChannel channel,
+                       const std::string& callsign,
+                       const std::string& text);
+  [[nodiscard]] std::vector<ChatMessagePacket> takeChatMessages();
 
   [[nodiscard]] const PredictedClient& predicted() const noexcept { return predicted_; }
   [[nodiscard]] std::uint64_t bytesSent() const noexcept { return bytes_sent_; }
@@ -129,6 +133,7 @@ class WsShooterClient {
   std::deque<std::vector<std::uint8_t>> rx_queue_;
   std::deque<WorldSnapshotPacket> received_snapshots_;
   std::vector<ServerWorldEventsPacket> pending_world_events_;
+  std::vector<ChatMessagePacket> pending_chat_messages_;
   PredictedClient predicted_{};
   std::uint64_t bytes_sent_ = 0;
   std::uint64_t bytes_received_ = 0;

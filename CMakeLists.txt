@@ -58,6 +58,8 @@ if(SH_WASM)
     src/gameplay/respawn_and_stealth.cpp
     src/gameplay/quests_and_factions.cpp
     src/gameplay/dev_sandbox_and_anim.cpp
+    src/gameplay/interactive_world.cpp
+    src/gameplay/map_editor_and_gunsmith.cpp
     src/adapters/ecosystem_bridges.cpp
     src/render/combat_vfx.cpp
     src/render/combat_hud.cpp
@@ -171,6 +173,8 @@ add_library(shooter_core STATIC
   src/gameplay/respawn_and_stealth.cpp
   src/gameplay/quests_and_factions.cpp
   src/gameplay/dev_sandbox_and_anim.cpp
+  src/gameplay/interactive_world.cpp
+  src/gameplay/map_editor_and_gunsmith.cpp
   src/adapters/ecosystem_bridges.cpp
   src/render/combat_vfx.cpp
   src/render/combat_hud.cpp
@@ -242,6 +246,7 @@ if(SH_TESTS)
       mmo_multiprocess_cluster_test
       mmo_ws_2d_stash_replay_test
       mmo_world_sync_crossplay_test
+      mmo_chat_squad_trade_test
       interp_squad_tactical_test
       tactical_ai_alife_test
       inventory_modes_test
@@ -249,6 +254,9 @@ if(SH_TESTS)
       quests_factions_npc_test
       dev_sandbox_vault_mounts_test
       third_person_rig_test
+      interactive_world_test
+      map_editor_gunsmith_test
+      step11_tactile_vfx_mp3p_test
       respawn_navmesh_stealth_test
       cluster_dashboard_test
       mod_pack_test

@@ -49,6 +49,13 @@ struct WeaponViewmodelState {
   double laser_beam_length_m = 60.0;
   bool in_safe_zone = false;
   bool hide_for_scope_overlay = false;  // true when full-screen 4x scope lens takes over
+
+  // Step 11: 3D Gunsmith workbench inspect rotation & floor bounce height for brass.
+  bool gunsmith_inspect = false;
+  double inspect_yaw_rad = 0.45;
+  double inspect_pitch_rad = 0.12;
+  double inspect_zoom = 1.0;
+  double floor_y_m = 0.0;
 };
 
 #if SH_HAS_PROGRESSIVE_ENGINE

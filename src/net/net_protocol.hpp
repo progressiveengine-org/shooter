@@ -2,6 +2,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #include "combat/ballistics_and_grenades.hpp"
@@ -26,6 +27,7 @@ enum class PacketType : std::uint8_t {
   Disconnect = 8,
   ServerWorldEvents = 9,
   ClientWorldAction = 10,
+  ChatMessage = 11,
 };
 
 struct PacketHeader {
@@ -77,6 +79,10 @@ enum class WorldSyncEventKind : std::uint8_t {
   BarrelDetonated = 2,
   RallyBeaconDeployed = 3,
   RespawnRequested = 4,
+  DoorToggled = 5,
+  BreakerToggled = 6,
+  SquadInvite = 7,
+  PlayerTradeOffer = 8,
 };
 
 struct WorldSyncEvent {
@@ -90,6 +96,20 @@ struct WorldSyncEvent {
 struct ServerWorldEventsPacket {
   Tick server_tick = 0;
   std::vector<WorldSyncEvent> events;
+};
+
+enum class ChatChannel : std::uint8_t {
+  All = 0,
+  Squad = 1,
+  Trade = 2,
+};
+
+struct ChatMessagePacket {
+  ChatChannel channel = ChatChannel::All;
+  EntityId sender_entity_id = kInvalidEntityId;
+  std::uint8_t sender_team_id = 0;
+  std::string sender_callsign;
+  std::string text;
 };
 
 void writePacketHeader(const PacketHeader& hdr, BitWriter& out);
@@ -126,5 +146,8 @@ void encodePingPong(const PingPongPacket& p, BitWriter& out);
 
 void encodeWorldEvents(const ServerWorldEventsPacket& p, BitWriter& out);
 [[nodiscard]] bool decodeWorldEvents(BitReader& in, ServerWorldEventsPacket& out);
+
+void encodeChatMessage(const ChatMessagePacket& p, BitWriter& out);
+[[nodiscard]] bool decodeChatMessage(BitReader& in, ChatMessagePacket& out);
 
 }  // namespace shooter::net

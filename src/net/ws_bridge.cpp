@@ -1003,6 +1003,7 @@ bool WsShooterClient::connect(const std::string& ws_url, std::uint8_t team_id) {
   rx_queue_.clear();
   received_snapshots_.clear();
   pending_world_events_.clear();
+  pending_chat_messages_.clear();
   predicted_ = PredictedClient{};
   bytes_sent_ = 0u;
   bytes_received_ = 0u;
@@ -1035,6 +1036,7 @@ void WsShooterClient::disconnect() {
   rx_queue_.clear();
   received_snapshots_.clear();
   pending_world_events_.clear();
+  pending_chat_messages_.clear();
 }
 
 void WsShooterClient::sendPacket(PacketType type, const BitWriter& body) {
@@ -1176,6 +1178,14 @@ void WsShooterClient::poll(double now_s,
         break;
       }
 
+      case PacketType::ChatMessage: {
+        ChatMessagePacket msg{};
+        if (decodeChatMessage(in, msg)) {
+          pending_chat_messages_.push_back(std::move(msg));
+        }
+        break;
+      }
+
       case PacketType::Pong: {
         PingPongPacket pong{};
         if (!decodePingPong(in, pong)) {
@@ -1256,6 +1266,33 @@ std::vector<ServerWorldEventsPacket> WsShooterClient::takeWorldEvents() {
     out.push_back(std::move(pkt));
   }
   pending_world_events_.clear();
+  return out;
+}
+
+void WsShooterClient::sendChatMessage(ChatChannel channel,
+                                      const std::string& callsign,
+                                      const std::string& text) {
+  if (!isSocketOpen()) {
+    return;
+  }
+  ChatMessagePacket pkt{};
+  pkt.channel = channel;
+  pkt.sender_entity_id = local_entity_id_;
+  pkt.sender_team_id = team_id_;
+  pkt.sender_callsign = callsign;
+  pkt.text = text;
+  BitWriter body;
+  encodeChatMessage(pkt, body);
+  sendPacket(PacketType::ChatMessage, body);
+}
+
+std::vector<ChatMessagePacket> WsShooterClient::takeChatMessages() {
+  std::vector<ChatMessagePacket> out;
+  out.reserve(pending_chat_messages_.size());
+  for (auto& msg : pending_chat_messages_) {
+    out.push_back(std::move(msg));
+  }
+  pending_chat_messages_.clear();
   return out;
 }
 

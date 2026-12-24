@@ -71,6 +71,11 @@ struct ArenaBuilder {
       pe_scene->safe_zone_meshes.clear();
       pe_scene->barrel_groups.clear();
       pe_scene->loot_prop_groups.clear();
+      pe_scene->npc_groups.clear();
+      pe_scene->door_groups.clear();
+      pe_scene->breaker_groups.clear();
+      pe_scene->hazard_groups.clear();
+      pe_scene->remote_player_rigs.clear();
       pe_scene->recent_tracers_.clear();
       pe_scene->last_synced_tick_ = 0xFFFFFFFFu;
       pe_scene->target_geometry = nullptr;
@@ -1812,6 +1817,525 @@ void ShooterPeScene::syncSafeZoneNpcs(
   dynamic_group->updateMatrixWorld(true);
 }
 
+void ShooterPeScene::syncInteractiveWorld(
+    const gameplay::InteractiveWorldSystem& iw, double elapsed_s) {
+  if (!scene || !dynamic_group) {
+    return;
+  }
+
+  // 1) Interactive Doors: steel frame + hinged leaf panel + status LED.
+  {
+    const auto& doors = iw.doors();
+    for (std::size_t i = 0; i < doors.size(); ++i) {
+      const gameplay::InteractiveDoor& door = doors[i];
+
+      while (door_groups.size() <= i) {
+        auto grp = fs::make<fs::Group>();
+        grp->name = "interactive_door_" + std::to_string(door_groups.size());
+
+        auto mat_frame = fs::phong({
+            .color = fs::Color(0x3b434f),
+            .specular = fs::Color(0x9aa4b2),
+            .shininess = 52.0,
+            .name = "door_steel_frame",
+        });
+        auto mat_leaf = fs::phong({
+            .color = fs::Color(0x556070),
+            .specular = fs::Color(0xa6b2c2),
+            .shininess = 44.0,
+            .name = "door_armored_leaf",
+        });
+        auto mat_kick = fs::phong({
+            .color = fs::Color(0x2d343e),
+            .specular = fs::Color(0x8892a0),
+            .shininess = 60.0,
+            .name = "door_kick_plate",
+        });
+        auto mat_handle = fs::phong({
+            .color = fs::Color(0xc8a14b),
+            .specular = fs::Color(0xfff0c0),
+            .shininess = 85.0,
+            .name = "door_handle_brass",
+        });
+
+        // Child 0: steel door frame (posts + top lintel).
+        auto frame_grp = fs::make<fs::Group>();
+        frame_grp->name = "door_frame";
+        {
+          auto post_geo = fs::boxGeometry(0.11, 2.32, 0.19);
+          auto left_post = fs::make<fs::Mesh>(post_geo, mat_frame);
+          left_post->name = "door_frame_post_left";
+          left_post->position.set(0.0, 1.16, 0.0);
+          left_post->castShadow = true;
+          left_post->receiveShadow = true;
+          frame_grp->add(left_post);
+
+          auto right_post = fs::make<fs::Mesh>(post_geo, mat_frame);
+          right_post->name = "door_frame_post_right";
+          right_post->position.set(1.24, 1.16, 0.0);
+          right_post->castShadow = true;
+          right_post->receiveShadow = true;
+          frame_grp->add(right_post);
+
+          auto lintel = fs::make<fs::Mesh>(
+              fs::boxGeometry(1.36, 0.11, 0.19), mat_frame);
+          lintel->name = "door_frame_lintel";
+          lintel->position.set(0.62, 2.32, 0.0);
+          lintel->castShadow = true;
+          lintel->receiveShadow = true;
+          frame_grp->add(lintel);
+        }
+        grp->add(frame_grp);
+
+        // Child 1: hinged leaf panel pivoting by open_angle_rad around hinge origin.
+        auto leaf_pivot = fs::make<fs::Group>();
+        leaf_pivot->name = "door_leaf_pivot";
+        {
+          auto leaf_slab = fs::make<fs::Mesh>(
+              fs::boxGeometry(1.10, 2.16, 0.11), mat_leaf);
+          leaf_slab->name = "door_leaf_slab";
+          leaf_slab->position.set(0.62, 1.13, 0.0);
+          leaf_slab->castShadow = true;
+          leaf_slab->receiveShadow = true;
+          leaf_pivot->add(leaf_slab);
+
+          auto kick_plate = fs::make<fs::Mesh>(
+              fs::boxGeometry(1.00, 0.48, 0.125), mat_kick);
+          kick_plate->name = "door_leaf_kick_plate";
+          kick_plate->position.set(0.62, 0.30, 0.0);
+          kick_plate->castShadow = true;
+          kick_plate->receiveShadow = true;
+          leaf_pivot->add(kick_plate);
+
+          auto handle_geo = fs::boxGeometry(0.06, 0.18, 0.08);
+          auto handle_front = fs::make<fs::Mesh>(handle_geo, mat_handle);
+          handle_front->name = "door_handle_front";
+          handle_front->position.set(1.10, 1.08, -0.10);
+          leaf_pivot->add(handle_front);
+
+          auto handle_back = fs::make<fs::Mesh>(handle_geo, mat_handle);
+          handle_back->name = "door_handle_back";
+          handle_back->position.set(1.10, 1.08, 0.10);
+          leaf_pivot->add(handle_back);
+        }
+        grp->add(leaf_pivot);
+
+        // Child 2: glowing status LED (red when locked, emerald when unlocked/open).
+        auto led_mat = fs::basic({
+            .color = fs::Color(0x22e06c),
+            .fog = false,
+            .name = "door_status_led",
+        });
+        auto led = fs::make<fs::Mesh>(
+            fs::boxGeometry(0.14, 0.22, 0.04), led_mat);
+        led->name = "door_status_led";
+        led->position.set(1.24, 1.56, -0.115);
+        led->castShadow = false;
+        led->receiveShadow = false;
+        grp->add(led);
+
+        dynamic_group->add(grp);
+        door_groups.push_back(std::move(grp));
+      }
+
+      auto& grp = door_groups[i];
+      grp->visible = true;
+      grp->position.set(door.hinge_pos.x, door.hinge_pos.y, door.hinge_pos.z);
+      grp->rotation.set(0.0, door.base_yaw_rad, 0.0);
+      grp->scale.set(
+          std::max(0.25, door.half_extents.x / 0.62),
+          std::max(0.25, door.half_extents.y / 1.15),
+          std::max(0.25, door.half_extents.z / 0.08));
+      grp->userData["door_id"] = static_cast<double>(door.door_id);
+      grp->userData["is_open"] = door.is_open ? 1.0 : 0.0;
+      grp->userData["locked"] = door.locked ? 1.0 : 0.0;
+      grp->userData["base_yaw_rad"] = door.base_yaw_rad;
+      grp->userData["open_angle_rad"] = door.open_angle_rad;
+
+      if (grp->children.size() >= 3u && grp->children[0] && grp->children[1] &&
+          grp->children[2]) {
+        // Hinged leaf pivots by open_angle_rad relative to base_yaw_rad on root.
+        grp->children[1]->rotation.set(0.0, door.open_angle_rad, 0.0);
+        grp->children[1]->userData["open_angle_rad"] = door.open_angle_rad;
+        grp->children[1]->userData["world_yaw_rad"] = door.base_yaw_rad + door.open_angle_rad;
+
+        const std::uint32_t led_hex = door.locked ? 0xff3b30u : 0x22e06cu;
+        if (auto led_mesh = std::dynamic_pointer_cast<fs::Mesh>(grp->children[2])) {
+          if (led_mesh->material) {
+            led_mesh->material->color.setHex(led_hex);
+          }
+        }
+      }
+    }
+    for (std::size_t i = doors.size(); i < door_groups.size(); ++i) {
+      if (door_groups[i]) {
+        door_groups[i]->visible = false;
+      }
+    }
+  }
+
+  // 2) Floor Power Breakers: electrical cabinet + toggle lever + status LED.
+  {
+    const auto& breakers = iw.breakers();
+    for (std::size_t i = 0; i < breakers.size(); ++i) {
+      const gameplay::PowerBreakerBox& br = breakers[i];
+
+      while (breaker_groups.size() <= i) {
+        auto grp = fs::make<fs::Group>();
+        grp->name = "power_breaker_" + std::to_string(breaker_groups.size());
+
+        auto mat_cabinet = fs::phong({
+            .color = fs::Color(0x353d48),
+            .specular = fs::Color(0x8c96a4),
+            .shininess = 40.0,
+            .name = "breaker_cabinet_steel",
+        });
+        auto mat_warning = fs::lambert({
+            .color = fs::Color(0xf5c518),
+            .name = "breaker_warning_band",
+        });
+        auto mat_lever = fs::phong({
+            .color = fs::Color(0xff7a1a),
+            .specular = fs::Color(0xffd6a8),
+            .shininess = 65.0,
+            .name = "breaker_lever_handle",
+        });
+        auto mat_grip = fs::lambert({
+            .color = fs::Color(0x1b1f26),
+            .name = "breaker_lever_grip",
+        });
+
+        // Child 0: industrial cabinet body + hazard band.
+        auto cabinet = fs::make<fs::Group>();
+        cabinet->name = "breaker_cabinet";
+        {
+          auto body = fs::make<fs::Mesh>(
+              fs::boxGeometry(0.58, 0.86, 0.32), mat_cabinet);
+          body->name = "breaker_cabinet_body";
+          body->position.set(0.0, 0.86, 0.0);
+          body->castShadow = true;
+          body->receiveShadow = true;
+          cabinet->add(body);
+
+          auto cap = fs::make<fs::Mesh>(
+              fs::boxGeometry(0.66, 0.07, 0.38), mat_cabinet);
+          cap->name = "breaker_cabinet_cap";
+          cap->position.set(0.0, 1.32, 0.0);
+          cap->castShadow = true;
+          cap->receiveShadow = true;
+          cabinet->add(cap);
+
+          auto stripe = fs::make<fs::Mesh>(
+              fs::boxGeometry(0.48, 0.14, 0.025), mat_warning);
+          stripe->name = "breaker_warning_stripe";
+          stripe->position.set(0.0, 0.56, -0.17);
+          cabinet->add(stripe);
+        }
+        grp->add(cabinet);
+
+        // Child 1: lever pivot handle (rotated up when powered, down when off).
+        auto lever_pivot = fs::make<fs::Group>();
+        lever_pivot->name = "breaker_lever_pivot";
+        lever_pivot->position.set(0.0, 0.95, -0.18);
+        {
+          auto arm = fs::make<fs::Mesh>(
+              fs::boxGeometry(0.065, 0.075, 0.14), mat_lever);
+          arm->name = "breaker_lever_arm";
+          arm->position.set(0.0, 0.0, -0.055);
+          arm->castShadow = true;
+          lever_pivot->add(arm);
+
+          auto knob = fs::make<fs::Mesh>(
+              fs::boxGeometry(0.13, 0.085, 0.06), mat_grip);
+          knob->name = "breaker_lever_knob";
+          knob->position.set(0.0, 0.0, -0.115);
+          knob->castShadow = true;
+          lever_pivot->add(knob);
+        }
+        grp->add(lever_pivot);
+
+        // Child 2: glowing power status indicator (green ON, red OFF).
+        auto ind_mat = fs::basic({
+            .color = fs::Color(0x22e06c),
+            .fog = false,
+            .name = "breaker_status_indicator",
+        });
+        auto indicator = fs::make<fs::Mesh>(
+            fs::boxGeometry(0.20, 0.10, 0.03), ind_mat);
+        indicator->name = "breaker_status_indicator";
+        indicator->position.set(0.0, 1.16, -0.18);
+        indicator->castShadow = false;
+        indicator->receiveShadow = false;
+        grp->add(indicator);
+
+        dynamic_group->add(grp);
+        breaker_groups.push_back(std::move(grp));
+      }
+
+      auto& grp = breaker_groups[i];
+      grp->visible = true;
+      grp->position.set(br.position.x, br.position.y, br.position.z);
+      grp->rotation.set(0.0, 0.0, 0.0);
+      grp->scale.set(1.0, 1.0, 1.0);
+      grp->userData["breaker_id"] = static_cast<double>(br.breaker_id);
+      grp->userData["floor_index"] = static_cast<double>(br.floor_index);
+      grp->userData["power_on"] = br.power_on ? 1.0 : 0.0;
+
+      if (grp->children.size() >= 3u && grp->children[1] && grp->children[2]) {
+        const double lever_angle = br.power_on ? 0.75 : -0.75;
+        grp->children[1]->rotation.set(lever_angle, 0.0, 0.0);
+        grp->children[1]->userData["power_on"] = br.power_on ? 1.0 : 0.0;
+
+        const std::uint32_t ind_hex = br.power_on ? 0x22e06cu : 0xff3b30u;
+        if (auto ind_mesh = std::dynamic_pointer_cast<fs::Mesh>(grp->children[2])) {
+          if (ind_mesh->material) {
+            ind_mesh->material->color.setHex(ind_hex);
+          }
+        }
+      }
+    }
+    for (std::size_t i = breakers.size(); i < breaker_groups.size(); ++i) {
+      if (breaker_groups[i]) {
+        breaker_groups[i]->visible = false;
+      }
+    }
+  }
+
+  // 3) Hazard Zones: pulsing translucent perimeter cylinder + swirling inner core disc.
+  {
+    const auto& hazards = iw.hazards();
+    for (std::size_t i = 0; i < hazards.size(); ++i) {
+      const gameplay::HazardZone& hz = hazards[i];
+
+      while (hazard_groups.size() <= i) {
+        auto grp = fs::make<fs::Group>();
+        grp->name = "hazard_zone_" + std::to_string(hazard_groups.size());
+
+        auto perimeter_mat = fs::basic({
+            .color = fs::Color(0x39ff14),
+            .transparent = true,
+            .opacity = 0.22,
+            .side = fs::Side::Double,
+            .depthWrite = false,
+            .fog = false,
+            .blending = fs::Blending::Additive,
+            .name = "hazard_perimeter_cylinder",
+        });
+        auto perimeter = fs::make<fs::Mesh>(
+            fs::cylinderGeometry(1.0, 1.0, 2.6, 28, 1, true),
+            perimeter_mat);
+        perimeter->name = "hazard_perimeter_cylinder";
+        perimeter->position.set(0.0, 1.3, 0.0);
+        perimeter->castShadow = false;
+        perimeter->receiveShadow = false;
+        grp->add(perimeter);
+
+        auto core_mat = fs::basic({
+            .color = fs::Color(0x39ff14),
+            .transparent = true,
+            .opacity = 0.38,
+            .side = fs::Side::Double,
+            .depthWrite = false,
+            .fog = false,
+            .blending = fs::Blending::Additive,
+            .name = "hazard_inner_core_disc",
+        });
+        auto core_disc = fs::make<fs::Mesh>(
+            fs::cylinderGeometry(0.62, 0.62, 0.14, 24, 1, false),
+            core_mat);
+        core_disc->name = "hazard_inner_core_disc";
+        core_disc->position.set(0.0, 0.10, 0.0);
+        core_disc->castShadow = false;
+        core_disc->receiveShadow = false;
+        grp->add(core_disc);
+
+        auto swirl_mat = fs::basic({
+            .color = fs::Color(0x39ff14),
+            .transparent = true,
+            .opacity = 0.26,
+            .side = fs::Side::Double,
+            .depthWrite = false,
+            .fog = false,
+            .blending = fs::Blending::Additive,
+            .name = "hazard_inner_swirl",
+        });
+        auto swirl = fs::make<fs::Mesh>(
+            fs::cylinderGeometry(0.36, 0.56, 1.85, 20, 1, true),
+            swirl_mat);
+        swirl->name = "hazard_inner_swirl";
+        swirl->position.set(0.0, 1.02, 0.0);
+        swirl->castShadow = false;
+        swirl->receiveShadow = false;
+        grp->add(swirl);
+
+        dynamic_group->add(grp);
+        hazard_groups.push_back(std::move(grp));
+      }
+
+      std::uint32_t hazard_hex = 0x39ff14u;  // toxic green
+      double swirl_speed = 2.0;
+      switch (hz.kind) {
+        case gameplay::HazardKind::ToxicGas:
+          hazard_hex = 0x39ff14u;
+          swirl_speed = 1.7;
+          break;
+        case gameplay::HazardKind::Radiation:
+          hazard_hex = 0xfacc15u;
+          swirl_speed = 2.4;
+          break;
+        case gameplay::HazardKind::ElectricAnomaly:
+          hazard_hex = 0x22d3eeu;
+          swirl_speed = 4.6;
+          break;
+        default:
+          break;
+      }
+
+      auto& grp = hazard_groups[i];
+      const double rad = std::max(0.4, hz.radius_m);
+      grp->visible = true;
+      grp->position.set(hz.center.x, hz.center.y, hz.center.z);
+      grp->rotation.set(0.0, 0.0, 0.0);
+      grp->scale.set(rad, 1.0, rad);
+      grp->userData["hazard_id"] = static_cast<double>(hz.hazard_id);
+      grp->userData["hazard_kind"] =
+          static_cast<double>(static_cast<std::uint8_t>(hz.kind));
+      grp->userData["radius_m"] = hz.radius_m;
+
+      const double phase = elapsed_s * 3.6 + static_cast<double>(hz.hazard_id) * 0.9;
+      const double pulse = 0.5 + 0.5 * std::sin(phase);
+
+      if (grp->children.size() >= 3u && grp->children[0] && grp->children[1] &&
+          grp->children[2]) {
+        // Perimeter cylinder pulses opacity and height subtly.
+        grp->children[0]->scale.set(1.0 + 0.03 * pulse, 1.0 + 0.04 * pulse, 1.0 + 0.03 * pulse);
+        if (auto perim = std::dynamic_pointer_cast<fs::Mesh>(grp->children[0])) {
+          if (perim->material) {
+            perim->material->color.setHex(hazard_hex);
+            perim->material->opacity = 0.18 + 0.14 * pulse;
+          }
+        }
+
+        // Inner core disc swirls continuously.
+        grp->children[1]->rotation.set(0.0, elapsed_s * swirl_speed + static_cast<double>(i), 0.0);
+        const double disc_s = 0.92 + 0.16 * pulse;
+        grp->children[1]->scale.set(disc_s, 1.0, disc_s);
+        if (auto disc = std::dynamic_pointer_cast<fs::Mesh>(grp->children[1])) {
+          if (disc->material) {
+            disc->material->color.setHex(hazard_hex);
+            disc->material->opacity = 0.30 + 0.20 * pulse;
+          }
+        }
+
+        // Inner swirl column rotates opposite direction with crackle pulse.
+        grp->children[2]->rotation.set(0.0, -elapsed_s * swirl_speed * 1.35 - static_cast<double>(i), 0.0);
+        const double swirl_s = 0.86 + 0.24 * pulse;
+        grp->children[2]->scale.set(swirl_s, 1.0, swirl_s);
+        if (auto sw = std::dynamic_pointer_cast<fs::Mesh>(grp->children[2])) {
+          if (sw->material) {
+            sw->material->color.setHex(hazard_hex);
+            sw->material->opacity = 0.20 + 0.16 * pulse;
+          }
+        }
+      }
+    }
+    for (std::size_t i = hazards.size(); i < hazard_groups.size(); ++i) {
+      if (hazard_groups[i]) {
+        hazard_groups[i]->visible = false;
+      }
+    }
+  }
+
+  dynamic_group->updateMatrixWorld(true);
+}
+
+void ShooterPeScene::syncRemotePlayers3P(
+    const std::vector<net::ReplicatedEntityState>& remotes,
+    EntityId local_id,
+    double dt_s) {
+  if (!scene || !dynamic_group) {
+    return;
+  }
+
+  const double dt = std::clamp(dt_s, 0.0, 0.1);
+
+  // Track accumulated walk-cycle phase per remote entity without mutating header layout.
+  static std::unordered_map<EntityId, double> s_remote_walk_phase;
+  static std::unordered_map<const ShooterPeScene*, EntityId> s_last_local_id;
+  if (s_last_local_id.find(this) == s_last_local_id.end() ||
+      s_last_local_id[this] != local_id) {
+    s_remote_walk_phase.clear();
+    s_last_local_id[this] = local_id;
+  }
+
+  auto buildDefaultRemoteLoadout = []() {
+    std::vector<gameplay::CarriedWeaponEntry> carried;
+    carried.reserve(2u);
+    carried.push_back(gameplay::CarriedWeaponEntry{
+        1, gameplay::WeaponMountSlot::BackLeft, "CARBINE 5.56"});
+    carried.push_back(gameplay::CarriedWeaponEntry{
+        6, gameplay::WeaponMountSlot::ChestRig, "SMG 9MM"});
+    return carried;
+  };
+
+  std::vector<EntityId> active_ids;
+  active_ids.reserve(remotes.size());
+
+  for (const net::ReplicatedEntityState& ch : remotes) {
+    if (ch.entity_id == local_id || ch.entity_id == kInvalidEntityId) {
+      continue;
+    }
+    active_ids.push_back(ch.entity_id);
+
+    auto it = remote_player_rigs.find(ch.entity_id);
+    if (it == remote_player_rigs.end()) {
+      render::ThirdPersonCharacterRig rig{};
+      rig.init(scene);
+      auto inserted = remote_player_rigs.emplace(ch.entity_id, std::move(rig));
+      it = inserted.first;
+      s_remote_walk_phase[ch.entity_id] = 0.0;
+    }
+
+    const bool alive = (ch.alive && ch.health > 0.0f);
+    const double horiz_speed = std::hypot(ch.velocity.x, ch.velocity.z);
+    double& phase = s_remote_walk_phase[ch.entity_id];
+    if (alive && horiz_speed > 0.05) {
+      phase += horiz_speed * dt * 2.4;
+    }
+
+    render::ThirdPersonPoseInput pose{};
+    pose.position = ch.position;
+    pose.yaw_rad = static_cast<double>(ch.yaw_rad);
+    pose.pitch_rad = static_cast<double>(ch.pitch_rad);
+    pose.horiz_speed_mps = alive ? horiz_speed : 0.0;
+    pose.walk_phase_rad = phase;
+    pose.stance = ch.stance;
+    pose.grounded = true;
+    pose.aiming_ads = false;
+    pose.visible = alive;
+    pose.carried_weapons = buildDefaultRemoteLoadout();
+
+    it->second.update(pose, dt);
+  }
+
+  // Hide and remove rigs for disconnected / stale remote entity IDs cleanly.
+  for (auto it = remote_player_rigs.begin(); it != remote_player_rigs.end();) {
+    if (std::find(active_ids.begin(), active_ids.end(), it->first) == active_ids.end()) {
+      render::ThirdPersonPoseInput hidden_pose{};
+      hidden_pose.visible = false;
+      hidden_pose.horiz_speed_mps = 0.0;
+      hidden_pose.carried_weapons = buildDefaultRemoteLoadout();
+      it->second.update(hidden_pose, dt);
+      s_remote_walk_phase.erase(it->first);
+      it = remote_player_rigs.erase(it);
+    } else {
+      ++it;
+    }
+  }
+
+  scene->updateMatrixWorld(true);
+}
+
 namespace {
 
 double computeIndoorReverbFactor(const spatial::Bvh3D& bvh, const Vec3& listener_pos) noexcept {
@@ -1964,9 +2488,12 @@ void ShooterPeScene::processCombatEvents(
     }
   }
 
-  // 3) Impact decals, debris/sparks, and surface impact audio.
+  // 3) Impact decals, debris/sparks, optional ricochet spark burst, and surface impact audio.
   for (const auto& imp : impacts) {
     vfx.spawnImpact(imp.point, imp.normal, imp.material);
+    if (imp.ricocheted) {
+      vfx.spawnRicochet(imp.point, imp.normal, imp.material);
+    }
     if (audio_ready) {
       const double occ = computeWallOcclusion(bvh, listener_pos, imp.point);
       fs::audio::SpatialSourceParams hit{};

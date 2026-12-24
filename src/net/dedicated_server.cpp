@@ -247,6 +247,41 @@ void DedicatedShooterServer::pollNetwork(double now_s) {
         break;
       }
 
+      case PacketType::ChatMessage: {
+        ChatMessagePacket msg{};
+        if (!decodeChatMessage(in, msg)) {
+          continue;
+        }
+        const auto it = clients_.find(hdr.client_id);
+        if (it == clients_.end() || it->second.endpoint != src) {
+          continue;
+        }
+        ClientConn& conn = it->second;
+        conn.last_heard_s = now_s;
+        std::uint8_t sender_team = 0u;
+        if (const auto* slot = world_.findPlayer(conn.entity_id)) {
+          sender_team = slot->character.team_id;
+        }
+        msg.sender_entity_id = conn.entity_id;
+        msg.sender_team_id = sender_team;
+        BitWriter chat_body;
+        encodeChatMessage(msg, chat_body);
+        for (const auto& entry : clients_) {
+          if (msg.channel == ChatChannel::Squad) {
+            std::uint8_t peer_team = 0u;
+            if (const auto* slot = world_.findPlayer(entry.second.entity_id)) {
+              peer_team = slot->character.team_id;
+            }
+            if (peer_team != msg.sender_team_id) {
+              continue;
+            }
+          }
+          sendPacket(entry.second.endpoint, PacketType::ChatMessage,
+                     entry.second.client_id, chat_body);
+        }
+        break;
+      }
+
       case PacketType::Disconnect: {
         const auto it = clients_.find(hdr.client_id);
         if (it != clients_.end() && it->second.endpoint == src) {
@@ -368,6 +403,7 @@ bool UdpShooterClient::connect(const UdpEndpoint& server_ep,
   last_received_snap_tick_ = 0u;
   received_snapshots_.clear();
   pending_world_events_.clear();
+  pending_chat_messages_.clear();
   bytes_sent_ = 0u;
   bytes_received_ = 0u;
 
@@ -390,6 +426,7 @@ void UdpShooterClient::disconnect() {
   last_received_snap_tick_ = 0u;
   received_snapshots_.clear();
   pending_world_events_.clear();
+  pending_chat_messages_.clear();
 }
 
 void UdpShooterClient::sendHello(double now_s) {
@@ -518,6 +555,14 @@ void UdpShooterClient::poll(double now_s,
         break;
       }
 
+      case PacketType::ChatMessage: {
+        ChatMessagePacket msg{};
+        if (decodeChatMessage(in, msg)) {
+          pending_chat_messages_.push_back(std::move(msg));
+        }
+        break;
+      }
+
       case PacketType::Pong: {
         PingPongPacket pong{};
         if (!decodePingPong(in, pong)) {
@@ -613,6 +658,38 @@ std::vector<ServerWorldEventsPacket> UdpShooterClient::takeWorldEvents() {
     out.push_back(std::move(pkt));
   }
   pending_world_events_.clear();
+  return out;
+}
+
+void UdpShooterClient::sendChatMessage(ChatChannel channel,
+                                       const std::string& callsign,
+                                       const std::string& text) {
+  if (!socket_.isOpen()) {
+    return;
+  }
+  ChatMessagePacket pkt{};
+  pkt.channel = channel;
+  pkt.sender_entity_id = local_entity_id_;
+  pkt.sender_team_id = team_id_;
+  pkt.sender_callsign = callsign;
+  pkt.text = text;
+  BitWriter body;
+  encodeChatMessage(pkt, body);
+
+  BitWriter out;
+  writePacket(PacketType::ChatMessage, client_id_, body, out);
+  if (socket_.sendTo(server_ep_, out.bytes().data(), out.bytes().size())) {
+    bytes_sent_ += static_cast<std::uint64_t>(out.bytes().size());
+  }
+}
+
+std::vector<ChatMessagePacket> UdpShooterClient::takeChatMessages() {
+  std::vector<ChatMessagePacket> out;
+  out.reserve(pending_chat_messages_.size());
+  for (auto& msg : pending_chat_messages_) {
+    out.push_back(std::move(msg));
+  }
+  pending_chat_messages_.clear();
   return out;
 }
 

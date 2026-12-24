@@ -720,26 +720,36 @@ void WeaponViewmodelRig::update(const fs::Camera& camera,
   px += 0.028 * reload_env;
   pz += recoil_kick_z_;
 
-  weapon_pivot_->position.set(px, py, pz);
-
   // Pitch, yaw, roll (positive X pitch raises the -Z barrel; negative lowers muzzle).
-  const double pitch_rad =
+  double pitch_rad =
       recoil_pitch_ -
       0.35 * smooth_safe_lower_ -
       0.22 * reload_env +
       0.20 * jam_env +
       bob_y * 2.2 +
       smooth_lag_y_ * 0.16;
-  const double yaw_rad =
+  double yaw_rad =
       -0.055 * (1.0 - smooth_ads_) +
       std::clamp(st.sway_yaw_rad, -0.15, 0.15) * 0.45 +
       smooth_lag_x_ * 0.20;
-  const double roll_rad =
+  double roll_rad =
       0.52 * reload_env -
       0.58 * jam_env +
       0.04 * smooth_safe_lower_ +
       cam_punch_roll_ * 0.65 +
       bob_x * 3.0;
+
+  if (st.gunsmith_inspect) {
+    const double zoom = std::clamp(st.inspect_zoom, 0.7, 1.6);
+    px = 0.0;
+    py = -0.04;
+    pz = -0.46 / zoom;
+    pitch_rad = st.inspect_pitch_rad;
+    yaw_rad = st.inspect_yaw_rad;
+    roll_rad = 0.0;
+  }
+
+  weapon_pivot_->position.set(px, py, pz);
   weapon_pivot_->rotation.set(pitch_rad, yaw_rad, roll_rad);
 
   // Modular attachments.
@@ -898,7 +908,7 @@ void WeaponViewmodelRig::update(const fs::Camera& camera,
   root_group_->updateMatrixWorld(true);
 
   // Step world-space spinning brass casings under gravity with floor bounce.
-  const double floor_y = std::max(0.02, root_group_->position.y - 1.62 + 0.02);
+  const double floor_y = st.floor_y_m + 0.015;
   for (BrassCasing& c : brass_pool_) {
     if (!c.active) {
       continue;
@@ -914,7 +924,7 @@ void WeaponViewmodelRig::update(const fs::Camera& camera,
 
     c.vel.y -= 9.8 * dt;
     c.pos.addScaledVector(c.vel, dt);
-    if (c.pos.y <= floor_y && c.vel.y < 0.0) {
+    if (c.pos.y < floor_y && c.vel.y < 0.0) {
       c.pos.y = floor_y;
       if (std::abs(c.vel.y) > 0.65) {
         c.vel.y = -c.vel.y * 0.42;

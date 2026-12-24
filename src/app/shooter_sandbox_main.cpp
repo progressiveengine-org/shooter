@@ -25,9 +25,12 @@
 #include "engine/engine.h"
 #include "engine/atmosphere.h"
 #include "engine/renderer.h"
+#include "engine/weather.h"
 #include "gameplay/dev_sandbox_and_anim.hpp"
 #include "gameplay/economy_and_gunsmith.hpp"
+#include "gameplay/interactive_world.hpp"
 #include "gameplay/inventory_and_modes.hpp"
+#include "gameplay/map_editor_and_gunsmith.hpp"
 #include "gameplay/mod_pack.hpp"
 #include "gameplay/quests_and_factions.hpp"
 #include "gameplay/respawn_and_stealth.hpp"
@@ -47,6 +50,7 @@
 #include "render/third_person_rig.hpp"
 #include "render/weapon_viewmodel.hpp"
 #include "spatial/parkhaus_glb.hpp"
+#include "spatial/portal_culler.h"
 
 namespace {
 
@@ -403,6 +407,27 @@ struct SandboxApp {
   bool alife_enabled = true;
   std::size_t last_alife_event_count = 0;
 
+  // Step 11: Dynamic weather, interior portal culling, 3D interactive world,
+  // wearable gas mask, 3D Gunsmith inspect workbench, and scenario map editor.
+  fs::env::DynamicWeather weather;
+  fs::env::WeatherAudioEvent weather_audio{};
+  fs::spatial::PortalCuller portal_culler;
+  shooter::gameplay::InteractiveWorldSystem interactive_world;
+  shooter::gameplay::GasMaskState gas_mask;
+  shooter::gameplay::GunsmithInspectState gunsmith_inspect;
+  shooter::gameplay::ScenarioMapEditor map_editor;
+  std::size_t portal_visible_rooms = 0;
+  std::size_t portal_culled_rooms = 0;
+  bool gunsmith_dragging = false;
+  double gunsmith_last_drag_x = 0.0;
+  double gunsmith_last_drag_y = 0.0;
+  double hazard_geiger_cooldown_s = 0.0;
+  std::vector<std::string> chat_log;
+  /// One warm ceiling PointLight per floor, dimmed when that floor breaker is OFF.
+  std::vector<fs::LightPtr> floor_lights;
+  std::vector<double> floor_light_base_intensity;
+  double floor_power_timer_s = 0.0;
+
   // Step-4/5 gameplay & ecosystem modules.
   fs::input::ActionMap action_map;
   shooter::gameplay::PlayerInventory inventory;
@@ -718,6 +743,467 @@ struct SandboxApp {
       }
     }
     hud_state.pushKillFeed("[DEV] SANDBOX READY - [F1] PANEL  [F5] 1P/3P");
+  }
+
+  /** Creates one warm ceiling PointLight per floor and dims them from breaker state. */
+  void setupFloorPowerLights(const shooter::Vec3& spawn_pos) {
+    floor_lights.clear();
+    floor_light_base_intensity.clear();
+    if (!pe_scene.scene) {
+      return;
+    }
+    struct FloorLamp {
+      double y_offset_m;
+      double base_intensity;
+      fs::Color color;
+    };
+    const std::array<FloorLamp, 2> lamps = {{
+        {2.60, 26.0, fs::Color(0xFFE0B4)},
+        {5.90, 22.0, fs::Color(0xFFD9A8)},
+    }};
+    for (const FloorLamp& lamp : lamps) {
+      fs::LightPtr light = fs::pointLight(lamp.color, lamp.base_intensity, 26.0, 2.0);
+      if (!light) {
+        continue;
+      }
+      light->position.set(spawn_pos.x, spawn_pos.y + lamp.y_offset_m, spawn_pos.z - 6.0);
+      light->castShadow = false;
+      pe_scene.scene->add(light);
+      floor_lights.push_back(light);
+      floor_light_base_intensity.push_back(lamp.base_intensity);
+    }
+  }
+
+  /** Applies floor breaker power state onto the ceiling PointLight intensities. */
+  void applyFloorBreakerLighting() {
+    const auto& breakers = interactive_world.breakers();
+    for (std::size_t i = 0; i < floor_lights.size(); ++i) {
+      const fs::LightPtr& light = floor_lights[i];
+      if (!light) {
+        continue;
+      }
+      const double base = (i < floor_light_base_intensity.size())
+                              ? floor_light_base_intensity[i]
+                              : 24.0;
+      // Match each lamp to its authored breaker by floor index when available.
+      bool powered = true;
+      for (const auto& breaker : breakers) {
+        if (breaker.floor_index == static_cast<int>(i)) {
+          powered = breaker.power_on;
+          break;
+        }
+      }
+      light->intensity = powered ? base : base * 0.06;
+      light->visible = true;
+    }
+  }
+
+  /**
+   * Step 11: builds dynamic weather, a 3-room multi-floor portal graph linked to
+   * the interactive world door portal ids (10/20), respawns the authored props,
+   * and resets the gas mask, gunsmith workbench, and scenario editor state.
+   */
+  void setupStep11Systems(const shooter::Vec3& spawn_pos) {
+    // --- Dynamic weather (rain streaks, fog modulation, lightning + thunder). ---
+    weather.setPreset(fs::env::WeatherPreset::Clear);
+    weather_audio = fs::env::WeatherAudioEvent{};
+    if (pe_scene.scene) {
+      weather.attachToScene(pe_scene.scene);
+    }
+    hud_state.weather_label = weather.presetName();
+
+    // --- Portal culler: three linked room cells across two floors. ---
+    portal_culler.clear();
+    const double bx = spawn_pos.x;
+    const double by = spawn_pos.y;
+    const double bz = spawn_pos.z;
+    portal_culler.addRoom(
+        1u,
+        fs::Box3(fs::Vector3(bx - 16.0, by - 1.0, bz - 14.0),
+                 fs::Vector3(bx + 16.0, by + 3.2, bz + 14.0)),
+        "LOBBY");
+    portal_culler.addRoom(
+        2u,
+        fs::Box3(fs::Vector3(bx - 16.0, by - 1.0, bz - 34.0),
+                 fs::Vector3(bx + 16.0, by + 3.2, bz - 14.0)),
+        "ARMORY");
+    portal_culler.addRoom(
+        3u,
+        fs::Box3(fs::Vector3(bx - 16.0, by + 3.2, bz - 14.0),
+                 fs::Vector3(bx + 16.0, by + 7.4, bz + 14.0)),
+        "UPPER DECK");
+
+    // Portal 10 = SECURITY DOOR (LOBBY <-> ARMORY), portal 20 = ARMORY DOOR.
+    fs::spatial::PortalGate security_gate{};
+    security_gate.portal_id = 10;
+    security_gate.room_a = 1u;
+    security_gate.room_b = 2u;
+    security_gate.center = fs::Vector3(bx - 3.8, by + 1.1, bz - 14.0);
+    security_gate.right = fs::Vector3(1.0, 0.0, 0.0);
+    security_gate.up = fs::Vector3(0.0, 1.0, 0.0);
+    security_gate.half_width = 1.1;
+    security_gate.half_height = 1.2;
+    security_gate.open = true;
+    portal_culler.addPortal(security_gate);
+
+    fs::spatial::PortalGate armory_gate{};
+    armory_gate.portal_id = 20;
+    armory_gate.room_a = 1u;
+    armory_gate.room_b = 2u;
+    armory_gate.center = fs::Vector3(bx + 3.8, by + 1.1, bz - 14.0);
+    armory_gate.right = fs::Vector3(1.0, 0.0, 0.0);
+    armory_gate.up = fs::Vector3(0.0, 1.0, 0.0);
+    armory_gate.half_width = 1.1;
+    armory_gate.half_height = 1.2;
+    armory_gate.open = false;
+    portal_culler.addPortal(armory_gate);
+
+    // Upper-deck stair gap portal (always open, not door linked).
+    fs::spatial::PortalGate stair_gate{};
+    stair_gate.portal_id = 30;
+    stair_gate.room_a = 1u;
+    stair_gate.room_b = 3u;
+    stair_gate.center = fs::Vector3(bx, by + 3.2, bz - 4.0);
+    stair_gate.right = fs::Vector3(1.0, 0.0, 0.0);
+    stair_gate.up = fs::Vector3(0.0, 1.0, 0.0);
+    stair_gate.half_width = 2.0;
+    stair_gate.half_height = 1.4;
+    stair_gate.open = true;
+    portal_culler.addPortal(stair_gate);
+
+    portal_visible_rooms = 0;
+    portal_culled_rooms = 0;
+
+    // --- 3D doors, floor breakers, and hazard pockets. ---
+    interactive_world.clear();
+    interactive_world.grantKeycard(101u);
+    interactive_world.spawnDefaultProps(spawn_pos);
+    pe_scene.syncInteractiveWorld(interactive_world, 0.0);
+    setupFloorPowerLights(spawn_pos);
+    applyFloorBreakerLighting();
+
+    // --- Wearable respirator, 3D gunsmith workbench, scenario map editor. ---
+    gas_mask = shooter::gameplay::GasMaskState{};
+    gas_mask.owned = true;
+    gas_mask.equipped = false;
+    gas_mask.filter_ratio = 1.0;
+    hud_state.gas_mask_on = false;
+    hud_state.gas_mask_filter = 1.0;
+    hud_state.hazard_intensity = 0.0;
+    hud_state.hazard_label.clear();
+
+    gunsmith_inspect = shooter::gameplay::GunsmithInspectState{};
+    gunsmith_inspect.resetView();
+    hud_state.gunsmith_inspect_open = false;
+    gunsmith_dragging = false;
+    gunsmith_last_drag_x = 0.0;
+    gunsmith_last_drag_y = 0.0;
+
+    map_editor.clear();
+    map_editor.setEnabled(false);
+    map_editor.setBrush(shooter::gameplay::ScenarioPropKind::ExplosiveBarrel);
+    hud_state.map_editor_open = false;
+    hud_state.map_editor_brush = shooter::gameplay::scenarioPropKindName(
+        shooter::gameplay::ScenarioPropKind::ExplosiveBarrel);
+    hud_state.map_editor_count = 0;
+    hud_state.chat_lines.clear();
+    chat_log.clear();
+    hazard_geiger_cooldown_s = 0.0;
+
+    hud_state.pushKillFeed("[STEP 11] WEATHER [F6] MASK [F7] GUNSMITH [F2] EDITOR [F3]");
+  }
+
+  /** Appends one live chat line to the HUD log, keeping the newest 6. */
+  void pushChatLine(std::string line) {
+    if (line.empty()) {
+      return;
+    }
+    chat_log.push_back(line);
+    while (chat_log.size() > 6u) {
+      chat_log.erase(chat_log.begin());
+    }
+    hud_state.chat_lines = chat_log;
+  }
+
+  /** Cycles the dynamic weather preset and logs the new front moving in. */
+  void cycleWeatherPreset() {
+    weather.cyclePreset();
+    hud_state.weather_label = weather.presetName();
+    hud_state.pushKillFeed(std::string("[WEATHER] ") + weather.presetName());
+    play2dUiChime("hm_body", 0.55);
+  }
+
+  /** F7: toggles the wearable respirator and its dual-lens HUD overlay. */
+  void toggleGasMask() {
+    if (!gas_mask.owned) {
+      hud_state.pushKillFeed("[MASK] NO GAS MASK IN INVENTORY");
+      return;
+    }
+    gas_mask.equipped = !gas_mask.equipped;
+    hud_state.gas_mask_on = gas_mask.equipped;
+    hud_state.gas_mask_filter = gas_mask.filter_ratio;
+    hud_state.pushKillFeed(gas_mask.equipped
+                               ? "[MASK] RESPIRATOR ON - FILTER SEALED"
+                               : "[MASK] RESPIRATOR OFF");
+    play2dUiChime("hm_body", 0.60);
+  }
+
+  /** F2: toggles the 3D Gunsmith workbench and its 360-degree drag inspection. */
+  void toggleGunsmithInspect() {
+    gunsmith_inspect.active = !gunsmith_inspect.active;
+    hud_state.gunsmith_inspect_open = gunsmith_inspect.active;
+    if (gunsmith_inspect.active) {
+      // The workbench takes over the pointer so hardpoint buttons stay clickable.
+      setSdlRelativeMouseMode(false);
+      if (fs::dom::pointerLockElement() == canvas) {
+        fs::dom::exitPointerLock();
+      }
+      map_editor.setEnabled(false);
+      hud_state.map_editor_open = false;
+      hud_state.pushKillFeed("[GUNSMITH] 3D WORKBENCH OPEN - DRAG TO ROTATE 360");
+    } else {
+      gunsmith_dragging = false;
+      hud_state.pushKillFeed("[GUNSMITH] 3D WORKBENCH CLOSED");
+    }
+    play2dUiChime("hm_body", 0.62);
+  }
+
+  /** F3: toggles the in-game scenario map editor bar. */
+  void toggleMapEditor() {
+    const bool next_enabled = !map_editor.isEnabled();
+    map_editor.setEnabled(next_enabled);
+    hud_state.map_editor_open = next_enabled;
+    if (next_enabled) {
+      setSdlRelativeMouseMode(false);
+      if (fs::dom::pointerLockElement() == canvas) {
+        fs::dom::exitPointerLock();
+      }
+      gunsmith_inspect.active = false;
+      hud_state.gunsmith_inspect_open = false;
+      hud_state.pushKillFeed("[EDITOR] SCENARIO MAP EDITOR OPEN");
+    } else {
+      hud_state.pushKillFeed("[EDITOR] SCENARIO MAP EDITOR CLOSED");
+    }
+    hud_state.map_editor_brush =
+        shooter::gameplay::scenarioPropKindName(map_editor.activeBrush());
+    hud_state.map_editor_count = map_editor.objectCount();
+    play2dUiChime("hm_body", 0.62);
+  }
+
+  /** Crosshair BVH hit point (or a point 6 m down the aim ray when nothing is hit). */
+  shooter::Vec3 crosshairPlacementPoint() const {
+    shooter::Vec3 eye_pos = getLocalPlayerPos();
+    eye_pos.y += 1.62;
+    shooter::RayQuery rq{};
+    rq.origin = eye_pos;
+    rq.dir = shooter::lookDirection(static_cast<double>(yaw_rad),
+                                    static_cast<double>(pitch_rad));
+    rq.t_min = 0.0;
+    rq.t_max = 90.0;
+    rq.layer_mask = shooter::CollisionLayer::kAll;
+    const shooter::RayHit hit = bvh.raycast(rq);
+    const double dist = (hit.hit && hit.t > 0.25) ? std::clamp(hit.t, 0.25, 90.0)
+                                                  : 6.0;
+    return shooter::Vec3{eye_pos.x + rq.dir.x * dist,
+                         eye_pos.y + rq.dir.y * dist,
+                         eye_pos.z + rq.dir.z * dist};
+  }
+
+  /** Places a live scenario object at the crosshair hit point and syncs 3D props. */
+  void placeScenarioObjectAtAim() {
+    const shooter::Vec3 pos = crosshairPlacementPoint();
+    const shooter::gameplay::ScenarioPropKind kind = map_editor.activeBrush();
+    const double place_yaw = static_cast<double>(yaw_rad);
+
+    // Spawn matching live gameplay entities so placed brushes are immediately playable.
+    switch (kind) {
+      case shooter::gameplay::ScenarioPropKind::ExplosiveBarrel:
+        (void)director.addExplosiveBarrel(pos, 35.0f);
+        break;
+      case shooter::gameplay::ScenarioPropKind::VaultFence: {
+        shooter::gameplay::VaultableFence fence{};
+        fence.fence_id = static_cast<std::uint32_t>(vault_fences.size()) + 1u;
+        fence.center = shooter::Vec3{pos.x, pos.y + 0.52, pos.z};
+        fence.half_extents = shooter::Vec3{2.2, 0.52, 0.14};
+        vault_fences.push_back(fence);
+        std::vector<shooter::spatial::Triangle> tris = bvh.triangles();
+        shooter::gameplay::appendVaultableFenceTriangles(
+            tris, fence, 9200u + static_cast<shooter::EntityId>(fence.fence_id));
+        bvh.build(std::move(tris));
+        if (third_person_rig_ready) {
+          third_person_rig.syncVaultFences(vault_fences);
+        }
+        break;
+      }
+      case shooter::gameplay::ScenarioPropKind::SupplyCrate: {
+        std::vector<shooter::gameplay::LootItem> contents;
+        shooter::gameplay::LootItem ammo{};
+        ammo.item_id = 1u;
+        ammo.kind = shooter::gameplay::LootItemKind::AmmoBox;
+        ammo.quantity = 2u;
+        ammo.value_credits = 40u;
+        ammo.label = "Scenario Ammo Box";
+        contents.push_back(ammo);
+        (void)crate_registry.addCrate("SCENARIO SUPPLY CRATE", pos, contents, 2.6);
+        break;
+      }
+      case shooter::gameplay::ScenarioPropKind::GroundWeapon:
+        (void)ground_weapons.spawnGroundWeapon(4u, pos, place_yaw);
+        if (third_person_rig_ready) {
+          third_person_rig.syncGroundWeapons(ground_weapons, sim_time_s);
+        }
+        break;
+      case shooter::gameplay::ScenarioPropKind::HazardPocket: {
+        shooter::gameplay::HazardZone zone{};
+        zone.kind = shooter::gameplay::HazardKind::ToxicGas;
+        zone.label = "SCENARIO TOXIC POCKET";
+        zone.center = pos;
+        zone.radius_m = 4.0;
+        zone.dps = 10.0;
+        (void)interactive_world.addHazard(zone);
+        break;
+      }
+      case shooter::gameplay::ScenarioPropKind::InteractiveDoor: {
+        shooter::gameplay::InteractiveDoor door{};
+        door.label = "SCENARIO SECURITY DOOR";
+        door.hinge_pos = pos;
+        door.base_yaw_rad = place_yaw;
+        (void)interactive_world.addDoor(door);
+        break;
+      }
+      case shooter::gameplay::ScenarioPropKind::BotSpawn:
+      case shooter::gameplay::ScenarioPropKind::SafeZoneAnchor:
+      default:
+        break;
+    }
+
+    const shooter::gameplay::PlacedScenarioObject placed =
+        map_editor.placeAt(kind, pos, place_yaw, 0u);
+    hud_state.map_editor_count = map_editor.objectCount();
+    hud_state.map_editor_brush = shooter::gameplay::scenarioPropKindName(kind);
+
+    char buf[128];
+    std::snprintf(buf, sizeof(buf), "[EDITOR] PLACED #%u %s AT (%.1f, %.1f, %.1f)",
+                  static_cast<unsigned>(placed.object_id),
+                  shooter::gameplay::scenarioPropKindName(kind),
+                  placed.position.x,
+                  placed.position.y,
+                  placed.position.z);
+    hud_state.pushKillFeed(buf);
+    pe_scene.syncInteractiveWorld(interactive_world, sim_time_s);
+    play2dUiChime("hm_body", 0.62);
+  }
+
+  /** Exports the authored scenario to clean JSON and logs the object count. */
+  void exportScenarioJson() {
+    const std::string json = map_editor.toJson("custom_scenario");
+    std::printf("[sh_sandbox] scenario JSON (%zu objects):\n%s",
+                map_editor.objectCount(), json.c_str());
+    char buf[96];
+    std::snprintf(buf, sizeof(buf), "[EDITOR] EXPORTED JSON (%zu OBJECTS)",
+                  map_editor.objectCount());
+    hud_state.pushKillFeed(buf);
+    play2dUiChime("hm_body", 0.70);
+  }
+
+  /** Hit-tests every clickable 3D Gunsmith workbench control at cursor `(cx, cy)`. */
+  bool handleGunsmithMouseClick(int button, double cx, double cy) {
+    if (!gunsmith_inspect.active) {
+      return false;
+    }
+    const shooter::render::GunsmithInspectLayout layout =
+        shooter::render::computeGunsmithInspectLayout(hud.width(), hud.height());
+    if (!layout.panel.contains(cx, cy)) {
+      return false;
+    }
+    (void)button;
+
+    if (layout.btn_close.contains(cx, cy)) {
+      toggleGunsmithInspect();
+      return true;
+    }
+    if (layout.btn_reset_view.contains(cx, cy)) {
+      gunsmith_inspect.resetView();
+      hud_state.pushKillFeed("[GUNSMITH] VIEW RESET");
+      play2dUiChime("hm_body", 0.55);
+      return true;
+    }
+
+    const shooter::render::HudRect* const slot_rects[5] = {
+        &layout.btn_slot_muzzle,
+        &layout.btn_slot_optic,
+        &layout.btn_slot_grip,
+        &layout.btn_slot_mag,
+        &layout.btn_slot_laser};
+    for (int slot = 0; slot < 5; ++slot) {
+      if (!slot_rects[slot]->contains(cx, cy)) {
+        continue;
+      }
+      gunsmith_inspect.selected_slot = slot;
+      const std::string msg = shooter::gameplay::cycleGunsmithHardpoint(
+          slot, inventory.primary_attachments);
+      rebuildPrimarySpecFromInventory();
+      hud_state.pushKillFeed("[GUNSMITH] " + msg);
+      play2dUiChime("hm_body", 0.62);
+      return true;
+    }
+    return true;
+  }
+
+  /** Hit-tests every clickable scenario Map Editor control at cursor `(cx, cy)`. */
+  bool handleMapEditorMouseClick(int button, double cx, double cy) {
+    if (!map_editor.isEnabled()) {
+      return false;
+    }
+    const shooter::render::MapEditorLayout layout =
+        shooter::render::computeMapEditorLayout(hud.width(), hud.height());
+    if (!layout.panel.contains(cx, cy)) {
+      return false;
+    }
+    (void)button;
+
+    if (layout.btn_close.contains(cx, cy)) {
+      toggleMapEditor();
+      return true;
+    }
+    if (layout.btn_prev_brush.contains(cx, cy) ||
+        layout.btn_next_brush.contains(cx, cy)) {
+      map_editor.cycleBrush();
+      hud_state.map_editor_brush =
+          shooter::gameplay::scenarioPropKindName(map_editor.activeBrush());
+      hud_state.pushKillFeed(std::string("[EDITOR] BRUSH: ") +
+                             hud_state.map_editor_brush);
+      play2dUiChime("hm_body", 0.50);
+      return true;
+    }
+    if (layout.btn_place.contains(cx, cy)) {
+      placeScenarioObjectAtAim();
+      return true;
+    }
+    if (layout.btn_undo.contains(cx, cy)) {
+      shooter::gameplay::PlacedScenarioObject removed{};
+      if (map_editor.undoLast(&removed)) {
+        hud_state.pushKillFeed(std::string("[EDITOR] UNDO ") +
+                               shooter::gameplay::scenarioPropKindName(removed.kind));
+      } else {
+        hud_state.pushKillFeed("[EDITOR] NOTHING TO UNDO");
+      }
+      hud_state.map_editor_count = map_editor.objectCount();
+      play2dUiChime("hm_body", 0.55);
+      return true;
+    }
+    if (layout.btn_clear.contains(cx, cy)) {
+      map_editor.clear();
+      hud_state.map_editor_count = 0u;
+      hud_state.pushKillFeed("[EDITOR] SCENARIO CLEARED");
+      play2dUiChime("hm_body", 0.55);
+      return true;
+    }
+    if (layout.btn_export_json.contains(cx, cy)) {
+      exportScenarioJson();
+      return true;
+    }
+    return true;
   }
 
   void setDevPanelOpen(bool open) {
@@ -2447,6 +2933,27 @@ struct SandboxApp {
           ev.preventDefault();
           return;
         }
+        // Step 11 hotkeys: weather, gas mask, 3D gunsmith workbench, map editor.
+        if (code == "F6") {
+          cycleWeatherPreset();
+          ev.preventDefault();
+          return;
+        }
+        if (code == "F7") {
+          toggleGasMask();
+          ev.preventDefault();
+          return;
+        }
+        if (code == "F2") {
+          toggleGunsmithInspect();
+          ev.preventDefault();
+          return;
+        }
+        if (code == "F3") {
+          toggleMapEditor();
+          ev.preventDefault();
+          return;
+        }
         if (code == "Escape" && dev_state.panel_open) {
           setDevPanelOpen(false);
           ev.preventDefault();
@@ -2595,6 +3102,20 @@ struct SandboxApp {
         ev.preventDefault();
         return;
       }
+      // Step 11: clickable 3D Gunsmith workbench and scenario Map Editor take
+      // pointer priority over the gameplay camera and Dev Sandbox panel.
+      if (gunsmith_inspect.active) {
+        if (handleGunsmithMouseClick(ev.button, mouse_x, mouse_y)) {
+          ev.preventDefault();
+          return;
+        }
+      }
+      if (map_editor.isEnabled()) {
+        if (handleMapEditorMouseClick(ev.button, mouse_x, mouse_y)) {
+          ev.preventDefault();
+          return;
+        }
+      }
       // Step 10: clickable Developer Sandbox panel takes pointer priority.
       if (dev_state.panel_open) {
         if (handleDevPanelMouseClick(ev.button, mouse_x, mouse_y)) {
@@ -2620,6 +3141,11 @@ struct SandboxApp {
       if (ev.button == 2) {
         dev_orbit_dragging = false;
       }
+      if (gunsmith_dragging) {
+        gunsmith_dragging = false;
+        action_map.feedMouseButton(ev.button, false);
+        return;
+      }
       if (hud_state.inventory_open) {
         return;
       }
@@ -2641,6 +3167,28 @@ struct SandboxApp {
         hud_state.hovered_grid_slot = hovered;
         ev.preventDefault();
         return;
+      }
+      // Step 11: dragging inside the 3D Gunsmith workbench rotates the inspected
+      // weapon through full yaw and clamped pitch without moving the camera.
+      if (gunsmith_inspect.active) {
+        const shooter::render::GunsmithInspectLayout gs_layout =
+            shooter::render::computeGunsmithInspectLayout(hud.width(), hud.height());
+        if (gunsmith_dragging || gs_layout.panel.contains(mouse_x, mouse_y)) {
+          const double dx = ev.movementX != 0.0
+                                ? ev.movementX
+                                : (mouse_x - gunsmith_last_drag_x);
+          const double dy = ev.movementY != 0.0
+                                ? ev.movementY
+                                : (mouse_y - gunsmith_last_drag_y);
+          gunsmith_last_drag_x = mouse_x;
+          gunsmith_last_drag_y = mouse_y;
+          if (dx != 0.0 || dy != 0.0) {
+            gunsmith_inspect.dragRotate(dx * 0.010, dy * 0.008);
+          }
+          gunsmith_dragging = true;
+          ev.preventDefault();
+          return;
+        }
       }
       // Right-mouse drag smoothly rotates the free-orbit 3D inspection camera.
       if (dev_orbit_dragging && dev_state.third_person && dev_state.free_orbit_cam) {
@@ -3067,9 +3615,21 @@ struct SandboxApp {
     // Q/E drive the free-orbit inspection camera, so they must not loot/open NPCs.
     const bool orbit_keys_reserved = dev_state.third_person && dev_state.free_orbit_cam;
     if (action_map.wasPressed("interact") && !orbit_keys_reserved) {
-      // First check proximity to a Safe-Zone NPC to open their modal tab directly.
-      if (const shooter::gameplay::SafeZoneNpc* npc =
-              npc_registry.findNearest(player_pos, 3.4)) {
+      // Step 11: powered doors and floor breakers take interaction priority so
+      // cutting floor power or breaching a locked armory is always reachable.
+      std::uint32_t opened_door_id = 0u;
+      std::uint32_t toggled_breaker_id = 0u;
+      const bool breach = action_map.isDown("sprint");
+      const std::string world_log = interactive_world.interactNearest(
+          player_pos, 2.8, breach, &opened_door_id, &toggled_breaker_id);
+      if (!world_log.empty()) {
+        hud_state.pushKillFeed(world_log);
+        pe_scene.syncInteractiveWorld(interactive_world, sim_time_s);
+        applyFloorBreakerLighting();
+        play2dUiChime("hm_body", 0.68);
+      } else if (const shooter::gameplay::SafeZoneNpc* npc =
+                     npc_registry.findNearest(player_pos, 3.4)) {
+        // First check proximity to a Safe-Zone NPC to open their modal tab directly.
         openInventoryModal();
         hud_state.inventory_tab = std::clamp(npc->modal_tab_index, 0, 4);
         hud_state.pushKillFeed("[SAFE ZONE] " + npc->name + " (" + npc->title + ")");
@@ -3233,7 +3793,11 @@ struct SandboxApp {
         }
 
         shooter::gameplay::StealthEnvironmentParams stealth{};
-        stealth.ambient_darkness = day_night.darkness();
+        stealth.ambient_darkness = std::clamp(
+            day_night.darkness() +
+                interactive_world.floorPowerDarknessBonus(local_ch->position) +
+                weather.visibilityPenalty(),
+            0.0, 1.0);
         stealth.target_flashlight_on = flashlight_on;
         stealth.target_crouching =
             action_map.isDown("crouch") || local_ch->stance == shooter::Stance::Crouching;
@@ -3241,10 +3805,14 @@ struct SandboxApp {
         stealth.target_firing_recently = (recent_shot_timer_s > 0.0);
         director.setStealthEnvironment(stealth);
 
-        // Update nearby interact prompt (Safe-Zone NPC priority, then crate, then loot drop).
+        // Update nearby interact prompt (Step 11 doors/breakers, NPC, crate, loot).
+        const std::string world_prompt =
+            interactive_world.nearestInteractPrompt(local_ch->position, 2.8);
         const shooter::gameplay::SafeZoneNpc* near_npc =
             npc_registry.findNearest(local_ch->position, 3.4);
-        if (near_npc != nullptr) {
+        if (!world_prompt.empty()) {
+          hud_state.interact_prompt = world_prompt;
+        } else if (near_npc != nullptr) {
           hud_state.interact_prompt =
               "[E] TALK TO " + near_npc->name + " (" + near_npc->title + ")";
         } else {
@@ -3552,6 +4120,165 @@ struct SandboxApp {
     }
     ++sim_tick;
     sim_time_s += shooter::kFixedDt;
+  }
+
+  /**
+   * Step 11 per-frame driver: advances dynamic weather (rain, fog, lightning and
+   * speed-of-sound thunder), syncs the 3D door/breaker/hazard props, evaluates
+   * portal-cell visibility for the HUD telemetry, samples hazard exposure with
+   * respirator filtering, and rebuilds the gunsmith stat bars + chat lines.
+   */
+  void stepStep11Systems(double dt_s) {
+    const double scaled_dt = std::max(0.0, dt_s);
+
+    // --- Dynamic weather: rain streaks, fog scale, lightning flashes, thunder. ---
+    if (pe_scene.camera) {
+      weather.update(scaled_dt, *pe_scene.camera, &day_night, &weather_audio);
+      if (weather_audio.thunder_now && audio && audio->initialized()) {
+        // Distant thunder rumbles on a delayed speed-of-sound trigger.
+        fs::audio::SpatialSourceParams params{};
+        params.position = audio->listener().position;
+        const double dist_gain = std::clamp(
+            1.0 - weather_audio.lightning_distance_m / 900.0, 0.18, 0.62);
+        params.gain = std::clamp(dist_gain * (0.55 + 0.45 * weather_audio.intensity),
+                                 0.15, 0.70);
+        params.refDistance = 6.0;
+        params.maxDistance = 400.0;
+        params.rolloff = 0.0;
+        params.enableDoppler = false;
+        (void)audio->playClip3D("explosion", params);
+        hud_state.pushKillFeed("[WEATHER] DISTANT THUNDER");
+      }
+    }
+    hud_state.weather_label = weather.presetName();
+
+    // --- Animate door hinges and drive the linked portal gates 10 / 20. ---
+    interactive_world.step(scaled_dt, &portal_culler);
+    pe_scene.syncInteractiveWorld(interactive_world, sim_time_s);
+
+    // Keep each floor ceiling lamp matched to its breaker power state.
+    floor_power_timer_s += scaled_dt;
+    if (floor_power_timer_s >= 0.25) {
+      floor_power_timer_s = 0.0;
+      applyFloorBreakerLighting();
+    }
+
+    // --- Portal-cell visibility for the top telemetry badge. ---
+    if (pe_scene.camera) {
+      const shooter::Vec3 ppos = getLocalPlayerPos();
+      const fs::Vector3 eye(static_cast<float>(ppos.x),
+                            static_cast<float>(ppos.y + 1.62),
+                            static_cast<float>(ppos.z));
+      const shooter::Vec3 fwd = shooter::lookDirection(
+          static_cast<double>(yaw_rad), static_cast<double>(pitch_rad));
+      const fs::Vector3 fwd_vec(static_cast<float>(fwd.x),
+                                static_cast<float>(fwd.y),
+                                static_cast<float>(fwd.z));
+      const double fov_rad = pe_scene.camera->fov * (kPi / 180.0);
+      const double aspect = std::max(0.25, pe_scene.camera->aspect);
+      const fs::spatial::PortalQueryResult query =
+          portal_culler.evaluateVisibility(eye, fwd_vec, fov_rad, aspect, 6);
+      portal_visible_rooms = query.visible_rooms.size();
+      portal_culled_rooms = query.rooms_culled;
+    }
+    hud_state.portal_visible_rooms = portal_visible_rooms;
+    hud_state.portal_culled_rooms = portal_culled_rooms;
+
+    // --- Hazard exposure: damage unless God Mode or standing in a Safe Zone. ---
+    if (hazard_geiger_cooldown_s > 0.0) {
+      hazard_geiger_cooldown_s = std::max(0.0, hazard_geiger_cooldown_s - scaled_dt);
+    }
+    const shooter::Vec3 hazard_pos = getLocalPlayerPos();
+    const shooter::gameplay::HazardSampleResult haz =
+        interactive_world.sampleHazards(hazard_pos, scaled_dt, gas_mask);
+    hud_state.hazard_intensity = std::clamp(haz.intensity, 0.0, 1.0);
+    hud_state.hazard_label = haz.label;
+
+    const bool hazard_immune = dev_state.god_mode || hud_state.in_safe_zone;
+    const bool authoritative_locally = !(udp_client && udp_client->isSocketOpen());
+    if (haz.in_hazard && haz.damage_this_tick > 0.0 && !hazard_immune &&
+        authoritative_locally) {
+      // Hazard dose lands on the local authoritative slot; in networked UDP mode
+      // the dedicated server owns health authority and reconciliation.
+      for (auto& slot : server.playersMut()) {
+        if (slot.character.entity_id != local_player_id) {
+          continue;
+        }
+        const double new_health = std::max(
+            0.0, static_cast<double>(slot.character.health) - haz.damage_this_tick);
+        slot.character.health = static_cast<float>(new_health);
+        if (!(new_health > 0.0)) {
+          slot.character.alive = false;
+        }
+        break;
+      }
+    }
+
+    // Subtle Geiger tick: crisp click while the detector is being irradiated.
+    if (haz.geiger_click_now && hazard_geiger_cooldown_s <= 0.0 &&
+        audio && audio->initialized()) {
+      fs::audio::SpatialSourceParams click{};
+      click.position = audio->listener().position;
+      click.gain = std::clamp(0.10 + 0.22 * std::clamp(haz.intensity, 0.0, 1.0),
+                              0.08, 0.34);
+      click.refDistance = 3.0;
+      click.maxDistance = 60.0;
+      click.rolloff = 0.0;
+      click.enableDoppler = false;
+      (void)audio->playClip3D("shell_casing", click);
+      hazard_geiger_cooldown_s = 0.08;
+    }
+
+    // Respirator filter state shown both in the top telemetry and the mask bar.
+    hud_state.gas_mask_on = gas_mask.equipped;
+    hud_state.gas_mask_filter = std::clamp(gas_mask.filter_ratio, 0.0, 1.0);
+
+    // --- Live 3D Gunsmith stat bars evaluated from the live attachment loadout. ---
+    if (gunsmith_inspect.active) {
+      const shooter::weapons::WeaponSpec base_spec =
+          shooter::weapons::findWeaponPreset(selected_weapon_id);
+      const shooter::gameplay::GunsmithStatBars bars =
+          shooter::gameplay::evaluateGunsmithStats(base_spec,
+                                                  inventory.primary_attachments);
+      hud_state.gs_damage_norm = bars.damage_norm;
+      hud_state.gs_rpm_norm = bars.rpm_norm;
+      hud_state.gs_accuracy_norm = bars.accuracy_norm;
+      hud_state.gs_control_norm = bars.control_norm;
+      hud_state.gs_stealth_norm = bars.stealth_norm;
+    }
+    hud_state.gunsmith_inspect_open = gunsmith_inspect.active;
+    hud_state.map_editor_open = map_editor.isEnabled();
+    hud_state.map_editor_brush =
+        shooter::gameplay::scenarioPropKindName(map_editor.activeBrush());
+    hud_state.map_editor_count = map_editor.objectCount();
+
+    // --- Networked UDP chat pump into the bottom-left tactical log. ---
+    if (udp_client && udp_client->isSocketOpen()) {
+      const std::vector<shooter::net::ChatMessagePacket> chat_msgs =
+          udp_client->takeChatMessages();
+      for (const auto& msg : chat_msgs) {
+        std::string line;
+        switch (msg.channel) {
+          case shooter::net::ChatChannel::Squad:
+            line = "[SQUAD] ";
+            break;
+          case shooter::net::ChatChannel::Trade:
+            line = "[TRADE] ";
+            break;
+          case shooter::net::ChatChannel::All:
+          default:
+            line = "[ALL] ";
+            break;
+        }
+        const std::string callsign =
+            msg.sender_callsign.empty() ? std::string("UNKNOWN")
+                                        : msg.sender_callsign;
+        line += callsign + ": " + msg.text;
+        pushChatLine(line);
+        hud_state.pushKillFeed(line);
+      }
+    }
+    hud_state.chat_lines = chat_log;
   }
 
   void updateHudState(double dt_s) {
@@ -3983,6 +4710,10 @@ struct SandboxApp {
       }
       pending_combat_events.clear();
       pe_scene.syncFromRemoteEntities(pred, &bvh, show_hitboxes, 0.0, dt_s);
+      // Step 11: render every remote player through full articulated 3P rigs.
+      pe_scene.syncRemotePlayers3P(pred.remoteEntities(),
+                                   udp_client->localEntityId(),
+                                   dt_s);
     } else {
       std::vector<shooter::net::InterpEntityView> interp_views;
       interpolator.sample(sim_time_s, local_player_id, interp_views);
@@ -4109,6 +4840,9 @@ struct SandboxApp {
           static_cast<float>(cam_fwd.z));
       flashlight.update(eye, fwd, day_night.darkness());
     }
+
+    // --- Step 11: dynamic weather, 3D interactive world, hazards, portals. ---
+    stepStep11Systems(dt_s);
 
     pe_scene.syncObjectivesAndLoot(game_modes, loot_registry, sim_time_s);
     pe_scene.syncStep7WorldEffects(director, squad, tactical, sim_time_s);
@@ -4238,6 +4972,13 @@ struct SandboxApp {
       // third-person inspection camera takes over the view.
       wm_state.hide_for_scope_overlay =
           hud_state.scope_4x_overlay || dev_state.third_person;
+      // Step 11: the 3D Gunsmith workbench orbits the live weapon model in place.
+      wm_state.gunsmith_inspect = gunsmith_inspect.active;
+      if (gunsmith_inspect.active) {
+        wm_state.inspect_yaw_rad = gunsmith_inspect.orbit_yaw_rad;
+        wm_state.inspect_pitch_rad = gunsmith_inspect.orbit_pitch_rad;
+        wm_state.inspect_zoom = gunsmith_inspect.zoom;
+      }
       if (active_ws_ptr != nullptr) {
         wm_state.weapon_id = active_ws_ptr->weapon_id;
         wm_state.reload_progress =
@@ -4511,6 +5252,7 @@ int main(int argc, char** argv) {
     app->setupStep10Systems(spec.player_spawn_pos);
     app->setupStep8Systems(spec.player_spawn_pos, app->loot_drop_positions);
     app->setupStep9Systems(spec.player_spawn_pos);
+    app->setupStep11Systems(spec.player_spawn_pos);
   } else {
     app->server.setWorldBvh(&app->bvh);
     app->server.setImpactBallistics(&app->ballistics_adapter);
@@ -4549,6 +5291,7 @@ int main(int argc, char** argv) {
     app->setupStep10Systems(spec.player_spawn_pos);
     app->setupStep8Systems(spec.player_spawn_pos, app->loot_drop_positions);
     app->setupStep9Systems(spec.player_spawn_pos);
+    app->setupStep11Systems(spec.player_spawn_pos);
   }
 
   app->attachInputHandlers();

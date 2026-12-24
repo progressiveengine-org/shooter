@@ -26,8 +26,11 @@
 #include "engine/debug_draw.h"
 #include "engine/engine.h"
 #include "engine/renderer.h"
+#include "engine/weather.h"
 #include "gameplay/dev_sandbox_and_anim.hpp"
 #include "gameplay/economy_and_gunsmith.hpp"
+#include "gameplay/interactive_world.hpp"
+#include "gameplay/map_editor_and_gunsmith.hpp"
 #include "gameplay/inventory_and_modes.hpp"
 #include "gameplay/mod_pack.hpp"
 #include "gameplay/quests_and_factions.hpp"
@@ -48,6 +51,7 @@
 #include "render/third_person_rig.hpp"
 #include "render/weapon_viewmodel.hpp"
 #include "spatial/parkhaus_glb.hpp"
+#include "spatial/portal_culler.h"
 
 namespace {
 
@@ -59,6 +63,20 @@ constexpr double kFlashCooldownS = 2.0;
 // Distinct high object ids so Step-10 vault fences can be stripped from the BVH safely.
 constexpr shooter::EntityId kDevFenceObjectIdA = 0x5F10DE01ULL;
 constexpr shooter::EntityId kDevFenceObjectIdB = 0x5F10DE02ULL;
+
+// Step-11 editor-created vault fences occupy their own object id band.
+constexpr shooter::EntityId kEditorFenceFirstObjectId = 0x5F11E001ULL;
+constexpr shooter::EntityId kEditorFenceLastObjectId = 0x5F11EFFFULL;
+constexpr const char* kEditorStorageKey = "shooter_custom_scenario_json";
+
+bool isEditorFenceObjectId(shooter::EntityId id) noexcept {
+  return id >= kEditorFenceFirstObjectId && id <= kEditorFenceLastObjectId;
+}
+
+bool isVaultFenceObjectId(shooter::EntityId id) noexcept {
+  return id == kDevFenceObjectIdA || id == kDevFenceObjectIdB ||
+         isEditorFenceObjectId(id);
+}
 
 std::string fitTextLabel(const std::string& text, std::size_t max_chars) {
   if (text.size() <= max_chars) {
@@ -568,6 +586,33 @@ struct WebShooterApp {
   double orbit_drag_last_x = 0.0;
   double third_person_sync_timer_s = 0.0;
 
+  // Step 11 state: Dynamic Weather, Portal Occlusion Culling, Interactive Doors/Breakers/Hazards,
+  // Wearable Gas Mask, 3D Gunsmith Inspect Workbench, Scenario Map Editor, and Live Chat.
+  fs::env::DynamicWeather weather;
+  fs::env::WeatherAudioEvent weather_audio{};
+  fs::spatial::PortalCuller portal_culler;
+  fs::spatial::PortalQueryResult portal_visibility{};
+  shooter::gameplay::InteractiveWorldSystem interactive_world;
+  shooter::gameplay::GasMaskState gas_mask;
+  shooter::gameplay::HazardSampleResult last_hazard_sample{};
+  bool was_in_hazard = false;
+  bool mask_filter_warned = false;
+  double hazard_pulse_phase_s = 0.0;
+  float ws_hazard_health_debt = 0.0f;
+  shooter::gameplay::GunsmithInspectState gunsmith_inspect;
+  shooter::gameplay::ScenarioMapEditor map_editor;
+  std::unordered_map<const fs::Light*, double> point_light_base_intensity;
+  bool gunsmith_drag_active = false;
+  double gunsmith_drag_last_x = 0.0;
+  double gunsmith_drag_last_y = 0.0;
+  bool map_editor_drag_active = false;
+  double map_editor_drag_last_x = 0.0;
+  double map_editor_drag_last_y = 0.0;
+  std::unordered_map<std::uint32_t, shooter::EntityId> editor_bot_ids;
+  int chat_channel = 0;
+  std::string last_sent_chat_text;
+  double last_sent_chat_time_s = -10.0;
+
   // Step 6 tactical survival state: snapshot interpolation, squad pings, utility, mod pack.
   shooter::net::SnapshotInterpolator interpolator;
   shooter::gameplay::SquadCoordinator squad;
@@ -954,6 +999,7 @@ struct WebShooterApp {
         }
       }
       day_night.attachToScene(pe_scene.scene, 32.0, 160.0);
+      weather.attachToScene(pe_scene.scene);
       flashlight.attachToScene(pe_scene.scene);
       flashlight.setEnabled(false);
     }
@@ -1106,6 +1152,10 @@ struct WebShooterApp {
         }
       }
       hud_state.pushKillFeed("[LOOT] SEARCHED " + crate_lbl);
+      if (!interactive_world.hasKeycard(101)) {
+        interactive_world.grantKeycard(101);
+        hud_state.pushKillFeed("[KEYCARD] ARMORY KEYCARD 101 ACQUIRED");
+      }
       advanceQuest(shooter::gameplay::QuestObjectiveKind::SearchCrates, 1u);
       if (ws_client && ws_client->isConnected()) {
         shooter::net::WorldSyncEvent ev{};
@@ -1331,6 +1381,8 @@ struct WebShooterApp {
         {"sfx_bolt_cycle", 340.0, 210.0, 0.11, 0.48, true},
         {"sfx_jam", 190.0, 110.0, 0.14, 0.55, true},
         {"sfx_barrel_boom", 120.0, 38.0, 0.55, 0.95, true},
+        {"sfx_thunder_boom", 95.0, 26.0, 1.25, 1.00, true},
+        {"sfx_geiger_click", 1480.0, 620.0, 0.024, 0.75, false},
         {"sfx_ui_click", 860.0, 740.0, 0.04, 0.35, false},
     };
     const fs::AudioContext& ctx = audio->context();
@@ -1493,6 +1545,8 @@ struct WebShooterApp {
     pe_scene.syncSafeZoneNpcs(npc_registry, sim_time_s);
     // Step 10: rebuild the developer sandbox arena on the hot-swapped GLB geometry.
     setupStep10DevArena(spawn_pos);
+    // Step 11: attach weather rain streaks, portal cells, and interactive props.
+    setupStep11World(spawn_pos);
 
     squadmate_state = shooter::CharacterProxyState{};
     squadmate_state.entity_id = squadmate_entity_id;
@@ -1954,6 +2008,14 @@ struct WebShooterApp {
   void setInventoryOpen(bool open) {
     hud_state.inventory_open = open;
     if (open) {
+      if (gunsmith_inspect.active) {
+        gunsmith_inspect.active = false;
+        syncStep11Buttons();
+      }
+      if (map_editor.isEnabled()) {
+        map_editor.setEnabled(false);
+        syncStep11Buttons();
+      }
       action_map.clearHeldState();
       if (fs::dom::pointerLockElement() == canvas) {
         fs::dom::exitPointerLock();
@@ -1973,6 +2035,13 @@ struct WebShooterApp {
       if (hud_state.inventory_open) {
         hud_state.inventory_open = false;
       }
+      if (gunsmith_inspect.active) {
+        gunsmith_inspect.active = false;
+      }
+      if (map_editor.isEnabled()) {
+        map_editor.setEnabled(false);
+      }
+      syncStep11Buttons();
       action_map.clearHeldState();
       if (fs::dom::pointerLockElement() == canvas) {
         fs::dom::exitPointerLock();
@@ -1989,6 +2058,677 @@ struct WebShooterApp {
     }
   }
 
+  // ---------------------------------------------------------------------------
+  // Step 11: Dynamic Weather, Portal Culling, Interactive World, Gas Mask,
+  // 3D Gunsmith Inspect Workbench, Scenario Map Editor, and Live Chat.
+  // ---------------------------------------------------------------------------
+
+  void pushChatLine(const std::string& line) {
+    if (line.empty()) {
+      return;
+    }
+    hud_state.chat_lines.push_back(line);
+    constexpr std::size_t kMaxChatLines = 6u;
+    while (hud_state.chat_lines.size() > kMaxChatLines) {
+      hud_state.chat_lines.erase(hud_state.chat_lines.begin());
+    }
+  }
+
+  const char* chatChannelLabel(int ch) const noexcept {
+    switch (ch) {
+      case 1:
+        return "SQUAD";
+      case 2:
+        return "TRADE";
+      case 0:
+      default:
+        return "ALL";
+    }
+  }
+
+  shooter::net::ChatChannel chatChannelEnum(int ch) const noexcept {
+    switch (ch) {
+      case 1:
+        return shooter::net::ChatChannel::Squad;
+      case 2:
+        return shooter::net::ChatChannel::Trade;
+      case 0:
+      default:
+        return shooter::net::ChatChannel::All;
+    }
+  }
+
+  const char* chatChannelLabelFromEnum(shooter::net::ChatChannel ch) const noexcept {
+    switch (ch) {
+      case shooter::net::ChatChannel::Squad:
+        return "SQUAD";
+      case shooter::net::ChatChannel::Trade:
+        return "TRADE";
+      case shooter::net::ChatChannel::All:
+      default:
+        return "ALL";
+    }
+  }
+
+  void syncStep11Buttons() {
+    if (auto btn = fs::dom::getElementById("gunsmith-btn")) {
+      btn.toggleClass("active", gunsmith_inspect.active);
+    }
+    if (auto btn = fs::dom::getElementById("map-editor-btn")) {
+      btn.toggleClass("active", map_editor.isEnabled());
+    }
+    if (auto btn = fs::dom::getElementById("weather-btn")) {
+      const bool bad = (weather.preset() != fs::env::WeatherPreset::Clear);
+      btn.toggleClass("active", bad);
+    }
+    if (auto btn = fs::dom::getElementById("gas-mask-btn")) {
+      btn.toggleClass("active", gas_mask.equipped);
+    }
+  }
+
+  void setupStep11World(const shooter::Vec3& spawn_pos) {
+    interactive_world.spawnDefaultProps(spawn_pos);
+    interactive_world.grantKeycard(101);
+
+    // Build multi-room / multi-floor portal culling cells linked to door portals 10 and 20.
+    portal_culler.clear();
+    const double sx = spawn_pos.x;
+    const double sy = spawn_pos.y;
+    const double sz = spawn_pos.z;
+
+    portal_culler.addRoom(
+        1u,
+        fs::Box3(fs::Vector3(sx - 6.0, sy - 1.5, sz - 6.2),
+                 fs::Vector3(sx + 6.0, sy + 2.8, sz + 24.0)),
+        "MAIN_HALL");
+    portal_culler.addRoom(
+        2u,
+        fs::Box3(fs::Vector3(sx - 18.0, sy - 1.5, sz - 22.0),
+                 fs::Vector3(sx - 2.2, sy + 2.8, sz - 6.2)),
+        "SECURITY_WING");
+    portal_culler.addRoom(
+        3u,
+        fs::Box3(fs::Vector3(sx + 2.2, sy - 1.5, sz - 22.0),
+                 fs::Vector3(sx + 18.0, sy + 2.8, sz - 6.2)),
+        "ARMORY_WING");
+    portal_culler.addRoom(
+        4u,
+        fs::Box3(fs::Vector3(sx - 14.0, sy + 2.8, sz - 22.0),
+                 fs::Vector3(sx + 14.0, sy + 9.0, sz + 4.0)),
+        "UPPER_DECK");
+
+    // Portal 10: Security Door (Main Hall <-> Security Wing).
+    {
+      fs::spatial::PortalGate p{};
+      p.portal_id = 10u;
+      p.room_a = 1u;
+      p.room_b = 2u;
+      p.center.set(sx - 3.18, sy + 1.15, sz - 6.2);
+      p.right.set(1.0, 0.0, 0.0);
+      p.up.set(0.0, 1.0, 0.0);
+      p.half_width = 0.95;
+      p.half_height = 1.18;
+      p.open = false;
+      portal_culler.addPortal(p);
+    }
+    // Portal 20: Armory Door (Main Hall <-> Armory Wing).
+    {
+      fs::spatial::PortalGate p{};
+      p.portal_id = 20u;
+      p.room_a = 1u;
+      p.room_b = 3u;
+      p.center.set(sx + 4.42, sy + 1.15, sz - 6.2);
+      p.right.set(1.0, 0.0, 0.0);
+      p.up.set(0.0, 1.0, 0.0);
+      p.half_width = 0.95;
+      p.half_height = 1.18;
+      p.open = false;
+      portal_culler.addPortal(p);
+    }
+    // Portal 30: Main Hall <-> Upper Deck ramp opening.
+    {
+      fs::spatial::PortalGate p{};
+      p.portal_id = 30u;
+      p.room_a = 1u;
+      p.room_b = 4u;
+      p.center.set(sx, sy + 1.5, sz - 3.2);
+      p.right.set(1.0, 0.0, 0.0);
+      p.up.set(0.0, 1.0, 0.0);
+      p.half_width = 2.2;
+      p.half_height = 1.15;
+      p.open = true;
+      portal_culler.addPortal(p);
+    }
+    // Portal 31: Security Wing <-> Upper Deck passage.
+    {
+      fs::spatial::PortalGate p{};
+      p.portal_id = 31u;
+      p.room_a = 2u;
+      p.room_b = 4u;
+      p.center.set(sx - 5.5, sy + 1.5, sz - 10.0);
+      p.right.set(0.0, 0.0, 1.0);
+      p.up.set(0.0, 1.0, 0.0);
+      p.half_width = 2.2;
+      p.half_height = 1.15;
+      p.open = true;
+      portal_culler.addPortal(p);
+    }
+    // Portal 32: Armory Wing <-> Upper Deck passage.
+    {
+      fs::spatial::PortalGate p{};
+      p.portal_id = 32u;
+      p.room_a = 3u;
+      p.room_b = 4u;
+      p.center.set(sx + 5.5, sy + 1.5, sz - 10.0);
+      p.right.set(0.0, 0.0, 1.0);
+      p.up.set(0.0, 1.0, 0.0);
+      p.half_width = 2.2;
+      p.half_height = 1.15;
+      p.open = true;
+      portal_culler.addPortal(p);
+    }
+    portal_visibility = fs::spatial::PortalQueryResult{};
+
+    // Attach rain streaks and cache/base-spawn interior PointLights per floor band.
+    if (pe_scene.scene) {
+      weather.attachToScene(pe_scene.scene);
+      point_light_base_intensity.clear();
+      std::size_t existing_point_count = 0u;
+      for (const auto& child : pe_scene.scene->children) {
+        if (!child || child->type != fs::ObjectType::Light) {
+          continue;
+        }
+        auto* light = dynamic_cast<fs::Light*>(child.get());
+        if (!light || light->lightType != fs::LightType::Point) {
+          continue;
+        }
+        if (light->name == "vfx_dynamic_flash_light") {
+          continue;
+        }
+        point_light_base_intensity.emplace(light, light->intensity);
+        ++existing_point_count;
+      }
+      if (existing_point_count == 0u) {
+        struct LampSpec {
+          const char* name;
+          double dx;
+          double dy;
+          double dz;
+          double intensity;
+        };
+        static const LampSpec kLamps[] = {
+            {"interior_band_lamp_g0", -4.2, 2.55, -2.0, 4.0},
+            {"interior_band_lamp_g1", 4.2, 2.55, -2.0, 4.0},
+            {"interior_band_lamp_g2", 0.0, 2.55, -10.0, 4.2},
+            {"interior_band_lamp_u0", -4.0, 5.65, -2.0, 3.8},
+            {"interior_band_lamp_u1", 4.0, 5.65, -2.0, 3.8},
+        };
+        for (const auto& ls : kLamps) {
+          auto lamp = fs::pointLight(
+              fs::Color(0xffdfb2u), ls.intensity, 20.0, 1.8);
+          lamp->name = ls.name;
+          lamp->position.set(sx + ls.dx, sy + ls.dy, sz + ls.dz);
+          pe_scene.scene->add(lamp);
+          point_light_base_intensity.emplace(lamp.get(), ls.intensity);
+        }
+      }
+    }
+
+    gas_mask = shooter::gameplay::GasMaskState{};
+    was_in_hazard = false;
+    mask_filter_warned = false;
+    last_hazard_sample = shooter::gameplay::HazardSampleResult{};
+    hazard_pulse_phase_s = 0.0;
+    ws_hazard_health_debt = 0.0f;
+    gunsmith_inspect = shooter::gameplay::GunsmithInspectState{};
+    gunsmith_drag_active = false;
+    map_editor.setEnabled(false);
+    map_editor.clear();
+    map_editor_drag_active = false;
+    editor_bot_ids.clear();
+    syncStep11Buttons();
+  }
+
+  void toggleWeather() {
+    weather.cyclePreset();
+    if (weather.preset() == fs::env::WeatherPreset::Storm) {
+      weather_audio = fs::env::WeatherAudioEvent{};
+    }
+    hud_state.pushKillFeed(std::string("[WEATHER] PRESET: ") + weather.presetName());
+    playSfxTone("ui_click");
+    syncStep11Buttons();
+  }
+
+  void toggleGasMask() {
+    gas_mask.equipped = !gas_mask.equipped;
+    hud_state.pushKillFeed(gas_mask.equipped ? "[MASK] WEARING GAS MASK" : "[MASK] GAS MASK REMOVED");
+    playSfxTone("ui_click");
+    syncStep11Buttons();
+  }
+
+  void setGunsmithOpen(bool open) {
+    gunsmith_inspect.active = open;
+    if (open) {
+      if (hud_state.inventory_open) {
+        setInventoryOpen(false);
+      }
+      if (dev_state.panel_open) {
+        setDevPanelOpen(false);
+      }
+      if (map_editor.isEnabled()) {
+        map_editor.setEnabled(false);
+      }
+      action_map.clearHeldState();
+      if (fs::dom::pointerLockElement() == canvas) {
+        fs::dom::exitPointerLock();
+      }
+      hud_state.pushKillFeed("[GUNSMITH] 3D INSPECT WORKBENCH OPENED (F2 CLOSE)");
+      playSfxTone("ui_click");
+    } else {
+      gunsmith_drag_active = false;
+      hud_state.pushKillFeed("[GUNSMITH] 3D INSPECT WORKBENCH CLOSED");
+      playSfxTone("ui_click");
+    }
+    syncStep11Buttons();
+  }
+
+  void setMapEditorOpen(bool open) {
+    map_editor.setEnabled(open);
+    if (open) {
+      if (hud_state.inventory_open) {
+        setInventoryOpen(false);
+      }
+      if (dev_state.panel_open) {
+        setDevPanelOpen(false);
+      }
+      if (gunsmith_inspect.active) {
+        gunsmith_inspect.active = false;
+      }
+      action_map.clearHeldState();
+      if (fs::dom::pointerLockElement() == canvas) {
+        fs::dom::exitPointerLock();
+      }
+      hud_state.pushKillFeed("[EDITOR] SCENARIO MAP EDITOR OPENED (F3 CLOSE)");
+      playSfxTone("ui_click");
+    } else {
+      map_editor_drag_active = false;
+      hud_state.pushKillFeed("[EDITOR] SCENARIO MAP EDITOR CLOSED");
+      playSfxTone("ui_click");
+    }
+    syncStep11Buttons();
+  }
+
+  void cycleMapEditorBrush(int delta) {
+    if (delta == 0) {
+      map_editor.cycleBrush();
+    } else {
+      const int cur = static_cast<int>(map_editor.activeBrush());
+      const int next = ((cur + delta) % 8 + 8) % 8;
+      map_editor.setBrush(static_cast<shooter::gameplay::ScenarioPropKind>(next));
+    }
+    hud_state.pushKillFeed(std::string("[EDITOR] BRUSH: ") +
+                           shooter::gameplay::scenarioPropKindName(map_editor.activeBrush()));
+    playSfxTone("ui_click");
+  }
+
+  void sendOrEchoChatMessage(const std::string& raw_text) {
+    std::size_t b = 0u;
+    std::size_t e = raw_text.size();
+    while (b < e && (raw_text[b] == ' ' || raw_text[b] == '\t' || raw_text[b] == '\r' || raw_text[b] == '\n')) {
+      ++b;
+    }
+    while (e > b && (raw_text[e - 1u] == ' ' || raw_text[e - 1u] == '\t' || raw_text[e - 1u] == '\r' || raw_text[e - 1u] == '\n')) {
+      --e;
+    }
+    if (b >= e) {
+      return;
+    }
+    const std::string text = raw_text.substr(b, e - b);
+    const char* ch_lbl = chatChannelLabel(chat_channel);
+    if (ws_client && ws_client->isConnected()) {
+      ws_client->sendChatMessage(chatChannelEnum(chat_channel), player_callsign, text);
+      last_sent_chat_text = text;
+      last_sent_chat_time_s = sim_time_s;
+    }
+    pushChatLine(std::string("[") + ch_lbl + "] " + player_callsign + ": " + text);
+    playSfxTone("ui_click");
+  }
+
+  void handleGunsmithPointerDown(const fs::dom::Event& ev) {
+    const double px = ev.clientX;
+    const double py = ev.clientY;
+    const shooter::render::GunsmithInspectLayout layout =
+        shooter::render::computeGunsmithInspectLayout(hud_css_w, hud_css_h);
+    if (layout.btn_close.contains(px, py)) {
+      setGunsmithOpen(false);
+      return;
+    }
+    const shooter::render::HudRect* const slots[5] = {
+        &layout.btn_slot_muzzle,
+        &layout.btn_slot_optic,
+        &layout.btn_slot_grip,
+        &layout.btn_slot_mag,
+        &layout.btn_slot_laser,
+    };
+    for (int i = 0; i < 5; ++i) {
+      if (slots[i]->contains(px, py)) {
+        gunsmith_inspect.selected_slot = i;
+        const std::string msg = shooter::gameplay::cycleGunsmithHardpoint(
+            i, player_inventory.primary_attachments);
+        applyAttachmentFlagsFromInventory();
+        hud_state.pushKillFeed("[GUNSMITH] " + msg);
+        playSfxTone("ui_click");
+        return;
+      }
+    }
+    if (layout.btn_reset_view.contains(px, py)) {
+      gunsmith_inspect.resetView();
+      hud_state.pushKillFeed("[GUNSMITH] INSPECT VIEW RESET");
+      playSfxTone("ui_click");
+      return;
+    }
+    if (!layout.panel.contains(px, py)) {
+      gunsmith_drag_active = true;
+      gunsmith_drag_last_x = px;
+      gunsmith_drag_last_y = py;
+      action_map.clearHeldState();
+    }
+  }
+
+  void handleMapEditorPointerDown(const fs::dom::Event& ev) {
+    const double px = ev.clientX;
+    const double py = ev.clientY;
+    const shooter::render::MapEditorLayout layout =
+        shooter::render::computeMapEditorLayout(hud_css_w, hud_css_h);
+    if (layout.btn_close.contains(px, py)) {
+      setMapEditorOpen(false);
+      return;
+    }
+    if (layout.btn_prev_brush.contains(px, py)) {
+      cycleMapEditorBrush(-1);
+      return;
+    }
+    if (layout.btn_next_brush.contains(px, py)) {
+      cycleMapEditorBrush(1);
+      return;
+    }
+    if (layout.btn_place.contains(px, py)) {
+      placeEditorPropAtAim();
+      return;
+    }
+    if (layout.btn_undo.contains(px, py)) {
+      undoEditorProp();
+      return;
+    }
+    if (layout.btn_clear.contains(px, py)) {
+      clearEditorProps();
+      return;
+    }
+    if (layout.btn_export_json.contains(px, py)) {
+      exportEditorJson();
+      return;
+    }
+    if (!layout.panel.contains(px, py)) {
+      map_editor_drag_active = true;
+      map_editor_drag_last_x = px;
+      map_editor_drag_last_y = py;
+    }
+  }
+
+  void syncVaultFencesToBvh() {
+    std::vector<shooter::spatial::Triangle> tris;
+    tris.reserve(bvh.triangles().size() + 32u);
+    for (const auto& tri : bvh.triangles()) {
+      if (!isVaultFenceObjectId(tri.object_id)) {
+        tris.push_back(tri);
+      }
+    }
+    std::size_t editor_idx = 0u;
+    for (const auto& fence : vault_fences) {
+      shooter::EntityId obj_id = kDevFenceObjectIdA;
+      if (fence.fence_id == 9101u) {
+        obj_id = kDevFenceObjectIdA;
+      } else if (fence.fence_id == 9102u) {
+        obj_id = kDevFenceObjectIdB;
+      } else {
+        obj_id = kEditorFenceFirstObjectId + (editor_idx++);
+      }
+      shooter::gameplay::appendVaultableFenceTriangles(tris, fence, obj_id);
+    }
+    bvh.build(std::move(tris));
+  }
+
+  void placeEditorPropAtAim() {
+    const shooter::Vec3 ppos = currentLocalPlayerPos();
+    const shooter::Vec3 eye{ppos.x, ppos.y + 1.62, ppos.z};
+    const shooter::Vec3 fwd = shooter::lookDirection(
+        static_cast<double>(yaw_rad), static_cast<double>(pitch_rad));
+    const shooter::Vec3 flat = shooter::normalized(
+        shooter::Vec3{fwd.x, 0.0, fwd.z}, {0.0, 0.0, -1.0});
+    shooter::Vec3 target = ppos + flat * 4.0;
+    if (!bvh.empty()) {
+      shooter::RayQuery q{};
+      q.origin = eye;
+      q.dir = fwd;
+      q.t_min = 0.25;
+      q.t_max = 45.0;
+      q.layer_mask = shooter::CollisionLayer::kWorldStatic;
+      const shooter::RayHit hit = bvh.raycast(q);
+      if (hit.hit && hit.t > 0.25 && hit.t <= 45.0) {
+        target = hit.point;
+      }
+    }
+
+    const shooter::gameplay::ScenarioPropKind kind = map_editor.activeBrush();
+    std::uint16_t subtype = 0u;
+    std::string label = shooter::gameplay::scenarioPropKindName(kind);
+    if (kind == shooter::gameplay::ScenarioPropKind::GroundWeapon) {
+      static const std::uint16_t kEditorWeapons[] = {5u, 1u, 6u, 7u, 2u, 3u};
+      subtype = kEditorWeapons[map_editor.objectCount() % 6u];
+      label = weaponDisplayName(subtype);
+    } else if (kind == shooter::gameplay::ScenarioPropKind::HazardPocket) {
+      const bool rad = ((map_editor.objectCount() % 2u) == 1u);
+      subtype = static_cast<std::uint16_t>(
+          rad ? shooter::gameplay::HazardKind::Radiation
+              : shooter::gameplay::HazardKind::ToxicGas);
+      label = rad ? "RADIATION HOTSPOT" : "TOXIC GAS POCKET";
+    }
+
+    const shooter::gameplay::PlacedScenarioObject placed = map_editor.placeAt(
+        kind, target, static_cast<double>(yaw_rad), subtype, label);
+
+    switch (kind) {
+      case shooter::gameplay::ScenarioPropKind::ExplosiveBarrel:
+        director.addExplosiveBarrel(placed.position, 35.0f);
+        break;
+      case shooter::gameplay::ScenarioPropKind::VaultFence: {
+        shooter::gameplay::VaultableFence f{};
+        f.fence_id = 9200u + placed.object_id;
+        f.center = {placed.position.x, placed.position.y + 0.52, placed.position.z};
+        f.half_extents = {2.2, 0.52, 0.14};
+        vault_fences.push_back(f);
+        syncVaultFencesToBvh();
+        third_person_rig.syncVaultFences(vault_fences);
+        break;
+      }
+      case shooter::gameplay::ScenarioPropKind::SupplyCrate: {
+        shooter::gameplay::LootItem a{};
+        a.item_id = 500u + placed.object_id;
+        a.kind = shooter::gameplay::LootItemKind::AmmoBox;
+        a.subtype = 1;
+        a.quantity = 45;
+        a.value_credits = 50;
+        a.label = "5.56 AMMO BOX";
+        shooter::gameplay::LootItem b{};
+        b.item_id = 600u + placed.object_id;
+        b.kind = shooter::gameplay::LootItemKind::Medkit;
+        b.subtype = 0;
+        b.quantity = 1;
+        b.value_credits = 200;
+        b.label = "FIELD MEDKIT";
+        (void)crate_registry.addCrate("EDITOR SUPPLY CRATE", placed.position, {a, b});
+        break;
+      }
+      case shooter::gameplay::ScenarioPropKind::GroundWeapon: {
+        const std::uint16_t wid = (subtype >= 1u && subtype <= 7u) ? subtype : 5u;
+        (void)ground_weapons.spawnGroundWeapon(wid, placed.position, placed.yaw_rad);
+        third_person_rig.syncGroundWeapons(ground_weapons, sim_time_s);
+        break;
+      }
+      case shooter::gameplay::ScenarioPropKind::HazardPocket: {
+        shooter::gameplay::HazardZone hz{};
+        hz.kind = (subtype == static_cast<std::uint16_t>(
+                               shooter::gameplay::HazardKind::Radiation))
+                      ? shooter::gameplay::HazardKind::Radiation
+                      : shooter::gameplay::HazardKind::ToxicGas;
+        hz.label = label;
+        hz.center = placed.position;
+        hz.radius_m = 3.5;
+        hz.dps = (hz.kind == shooter::gameplay::HazardKind::Radiation) ? 10.0 : 12.0;
+        (void)interactive_world.addHazard(hz);
+        break;
+      }
+      case shooter::gameplay::ScenarioPropKind::BotSpawn: {
+        static std::uint16_t editor_bot_seq = 0u;
+        if (editor_bot_seq < 65000u) {
+          ++editor_bot_seq;
+        }
+        const shooter::EntityId bot_id = server.spawnPatrolBotWithId(
+            0x7000ULL + editor_bot_seq,
+            placed.position + shooter::Vec3{-2.0, 0.0, 0.0},
+            placed.position + shooter::Vec3{2.0, 0.0, 0.0},
+            3.2,
+            1);
+        editor_bot_ids[placed.object_id] = bot_id;
+        director.registerTacticalBot(bot_id, placed.position);
+        prev_bot_phases.push_back(shooter::weapons::WeaponPhase::Ready);
+        break;
+      }
+      case shooter::gameplay::ScenarioPropKind::SafeZoneAnchor: {
+        shooter::gameplay::SafeZoneVolume sz{};
+        sz.id = 100u + placed.object_id;
+        sz.center = placed.position;
+        sz.radius_m = 5.0;
+        sz.min_y = placed.position.y - 2.0;
+        sz.max_y = placed.position.y + 6.0;
+        sz.stash_access = true;
+        director.addSafeZone(sz);
+        break;
+      }
+      case shooter::gameplay::ScenarioPropKind::InteractiveDoor: {
+        shooter::gameplay::InteractiveDoor door{};
+        door.label = "EDITOR DOOR";
+        door.hinge_pos = placed.position;
+        door.base_yaw_rad = placed.yaw_rad;
+        door.locked = false;
+        (void)interactive_world.addDoor(door);
+        break;
+      }
+    }
+
+    hud_state.pushKillFeed("[EDITOR] PLACED " + label);
+    playSfxTone("ui_click");
+  }
+
+  void undoEditorProp() {
+    shooter::gameplay::PlacedScenarioObject removed{};
+    if (!map_editor.undoLast(&removed)) {
+      hud_state.pushKillFeed("[EDITOR] NOTHING TO UNDO");
+      return;
+    }
+    if (removed.kind == shooter::gameplay::ScenarioPropKind::VaultFence) {
+      const std::uint32_t fid = 9200u + removed.object_id;
+      for (auto it = vault_fences.begin(); it != vault_fences.end(); ++it) {
+        if (it->fence_id == fid) {
+          vault_fences.erase(it);
+          syncVaultFencesToBvh();
+          third_person_rig.syncVaultFences(vault_fences);
+          break;
+        }
+      }
+    } else if (removed.kind == shooter::gameplay::ScenarioPropKind::GroundWeapon) {
+      const auto& items = ground_weapons.items();
+      for (auto it = items.rbegin(); it != items.rend(); ++it) {
+        if (!it->picked_up &&
+            shooter::distance(it->position, removed.position) < 0.35) {
+          (void)ground_weapons.markPickedUp(it->ground_id);
+          third_person_rig.syncGroundWeapons(ground_weapons, sim_time_s);
+          break;
+        }
+      }
+    } else if (removed.kind == shooter::gameplay::ScenarioPropKind::BotSpawn) {
+      const auto bit = editor_bot_ids.find(removed.object_id);
+      if (bit != editor_bot_ids.end()) {
+        (void)server.removePlayer(bit->second);
+        editor_bot_ids.erase(bit);
+      }
+    }
+    hud_state.pushKillFeed(
+        std::string("[EDITOR] UNDO ") +
+        shooter::gameplay::scenarioPropKindName(removed.kind));
+    playSfxTone("ui_click");
+  }
+
+  void clearEditorProps() {
+    const std::size_t removed_count = map_editor.objectCount();
+    map_editor.clear();
+    for (const auto& kv : editor_bot_ids) {
+      (void)server.removePlayer(kv.second);
+    }
+    editor_bot_ids.clear();
+    const std::size_t before_fences = vault_fences.size();
+    vault_fences.erase(
+        std::remove_if(vault_fences.begin(),
+                       vault_fences.end(),
+                       [](const shooter::gameplay::VaultableFence& f) {
+                         return f.fence_id >= 9200u;
+                       }),
+        vault_fences.end());
+    if (vault_fences.size() != before_fences) {
+      syncVaultFencesToBvh();
+      third_person_rig.syncVaultFences(vault_fences);
+    }
+    hud_state.pushKillFeed("[EDITOR] CLEARED " + std::to_string(removed_count) + " OBJECTS");
+    playSfxTone("ui_click");
+  }
+
+  void exportEditorJson() {
+    const std::string json = map_editor.toJson(map_label);
+    const bool saved = fs::plat::localStorage().setItem(kEditorStorageKey, json);
+    hud_state.pushKillFeed("[EDITOR] SAVED " + std::to_string(map_editor.objectCount()) +
+                           " OBJECTS TO JSON");
+    fs::plat::log("[shooter_web] scenario json exported bytes=" +
+                  std::to_string(json.size()) + " saved=" + (saved ? "1" : "0"));
+    playSfxTone("ui_click");
+  }
+
+  void applyFloorPowerLighting() {
+    if (!pe_scene.scene) {
+      return;
+    }
+    for (const auto& child : pe_scene.scene->children) {
+      if (!child || child->type != fs::ObjectType::Light) {
+        continue;
+      }
+      auto* light = dynamic_cast<fs::Light*>(child.get());
+      if (!light || light->lightType != fs::LightType::Point) {
+        continue;
+      }
+      if (light->name == "vfx_dynamic_flash_light") {
+        continue;
+      }
+      auto it = point_light_base_intensity.find(light);
+      double base = light->intensity;
+      if (it != point_light_base_intensity.end()) {
+        base = it->second;
+      } else {
+        point_light_base_intensity.emplace(light, base);
+      }
+      const bool power_on = interactive_world.isFloorPowered(light->position.y);
+      light->intensity = base * (power_on ? 1.0 : 0.08);
+    }
+  }
+
   void setupStep10DevArena(const shooter::Vec3& spawn_pos) {
     mount_loadout.initDefault();
     action_anim.reset();
@@ -1996,11 +2736,11 @@ struct WebShooterApp {
     fp_cam_dip_m = 0.0;
     fp_cam_roll_rad = 0.0;
 
-    // Remove any prior Step-10 vault fences from BVH before appending fresh ones.
+    // Step 11: clear legacy vault fence triangles (both dev and editor) cleanly before appending fresh ones.
     std::vector<shooter::spatial::Triangle> tris;
     tris.reserve(bvh.triangles().size() + 32u);
     for (const auto& tri : bvh.triangles()) {
-      if (tri.object_id != kDevFenceObjectIdA && tri.object_id != kDevFenceObjectIdB) {
+      if (!isVaultFenceObjectId(tri.object_id)) {
         tris.push_back(tri);
       }
     }
@@ -2435,6 +3175,7 @@ struct WebShooterApp {
       }
     } else if (ws_client) {
       ws_consumable_initialized = false;
+      ws_hazard_health_debt = 0.0f;
     }
     respawn_timer_s = 0.0;
     hud_state.player_dead = false;
@@ -2582,10 +3323,30 @@ struct WebShooterApp {
           ev.preventDefault();
           return;
         }
+        if (ev.code == "F2") {
+          setGunsmithOpen(!gunsmith_inspect.active);
+          ev.preventDefault();
+          return;
+        }
+        if (ev.code == "F3") {
+          setMapEditorOpen(!map_editor.isEnabled());
+          ev.preventDefault();
+          return;
+        }
         if (ev.code == "F5") {
           dev_state.third_person = !dev_state.third_person;
           hud_state.pushKillFeed(dev_state.third_person ? "[DEV] CAMERA: 3RD PERSON"
                                                         : "[DEV] CAMERA: 1ST PERSON");
+          ev.preventDefault();
+          return;
+        }
+        if (ev.code == "F6") {
+          toggleWeather();
+          ev.preventDefault();
+          return;
+        }
+        if (ev.code == "F7") {
+          toggleGasMask();
           ev.preventDefault();
           return;
         }
@@ -2722,6 +3483,10 @@ struct WebShooterApp {
             setInventoryOpen(false);
           } else if (dev_state.panel_open) {
             setDevPanelOpen(false);
+          } else if (gunsmith_inspect.active) {
+            setGunsmithOpen(false);
+          } else if (map_editor.isEnabled()) {
+            setMapEditorOpen(false);
           } else if (fs::dom::pointerLockElement() == canvas) {
             fs::dom::exitPointerLock();
           }
@@ -2755,6 +3520,16 @@ struct WebShooterApp {
         ev.preventDefault();
         return;
       }
+      if (gunsmith_inspect.active) {
+        handleGunsmithPointerDown(ev);
+        ev.preventDefault();
+        return;
+      }
+      if (map_editor.isEnabled()) {
+        handleMapEditorPointerDown(ev);
+        ev.preventDefault();
+        return;
+      }
       // Step 10: in 3P free-orbit, a mouse drag (or captured movement) spins the camera.
       if (dev_state.third_person && dev_state.free_orbit_cam && ev.button == 0) {
         orbit_drag_active = true;
@@ -2775,6 +3550,8 @@ struct WebShooterApp {
 
     auto on_pointer_up = [this](fs::dom::Event& ev) {
       orbit_drag_active = false;
+      gunsmith_drag_active = false;
+      map_editor_drag_active = false;
       action_map.feedMouseButton(ev.button, false);
     };
 
@@ -2793,6 +3570,40 @@ struct WebShooterApp {
         return;
       }
       // Step 10: 360-degree free-orbit inspection camera mouse drag.
+      if (gunsmith_inspect.active) {
+        if (gunsmith_drag_active) {
+          double dx = ev.movementX;
+          double dy = ev.movementY;
+          if (std::abs(dx) < 1e-6 && std::abs(dy) < 1e-6) {
+            dx = ev.clientX - gunsmith_drag_last_x;
+            dy = ev.clientY - gunsmith_drag_last_y;
+          }
+          gunsmith_drag_last_x = ev.clientX;
+          gunsmith_drag_last_y = ev.clientY;
+          if (std::abs(dx) > 1e-6 || std::abs(dy) > 1e-6) {
+            gunsmith_inspect.dragRotate(dx * 0.0085, dy * 0.0065);
+          }
+          ev.preventDefault();
+        }
+        return;
+      }
+      if (map_editor.isEnabled()) {
+        if (map_editor_drag_active) {
+          double dx = ev.movementX;
+          double dy = ev.movementY;
+          if (std::abs(dx) < 1e-6 && std::abs(dy) < 1e-6) {
+            dx = ev.clientX - map_editor_drag_last_x;
+            dy = ev.clientY - map_editor_drag_last_y;
+          }
+          map_editor_drag_last_x = ev.clientX;
+          map_editor_drag_last_y = ev.clientY;
+          if (std::abs(dx) > 1e-6 || std::abs(dy) > 1e-6) {
+            action_map.feedMouseDelta(dx * 1.4, dy * 1.4);
+          }
+          ev.preventDefault();
+        }
+        return;
+      }
       if (dev_state.third_person && dev_state.free_orbit_cam &&
           (fs::dom::pointerLockElement() == canvas || orbit_drag_active)) {
         double dx = ev.movementX;
@@ -2849,6 +3660,62 @@ struct WebShooterApp {
       dev_btn.onclick([this]() {
         unlockAudio();
         setDevPanelOpen(!dev_state.panel_open);
+      });
+    }
+    // Step 11: compact toolbar pills for Gunsmith, Map Editor, Weather, and Gas Mask.
+    if (auto btn = fs::dom::getElementById("gunsmith-btn")) {
+      btn.onclick([this]() {
+        unlockAudio();
+        setGunsmithOpen(!gunsmith_inspect.active);
+      });
+    }
+    if (auto btn = fs::dom::getElementById("map-editor-btn")) {
+      btn.onclick([this]() {
+        unlockAudio();
+        setMapEditorOpen(!map_editor.isEnabled());
+      });
+    }
+    if (auto btn = fs::dom::getElementById("weather-btn")) {
+      btn.onclick([this]() {
+        unlockAudio();
+        toggleWeather();
+      });
+    }
+    if (auto btn = fs::dom::getElementById("gas-mask-btn")) {
+      btn.onclick([this]() {
+        unlockAudio();
+        toggleGasMask();
+      });
+    }
+    // Step 11: live chat input + channel selector (ALL / SQUAD / TRADE).
+    if (auto ch_sel = fs::dom::getElementById("chat-channel")) {
+      ch_sel.onchange([this, ch_sel]() {
+        const std::string val = toLowerAscii(ch_sel.value());
+        if (val == "squad") {
+          chat_channel = 1;
+        } else if (val == "trade") {
+          chat_channel = 2;
+        } else {
+          chat_channel = 0;
+        }
+      });
+    }
+    if (auto chat_in = fs::dom::getElementById("chat-input")) {
+      chat_in.onkeydown([this, chat_in](fs::dom::Event& ev) {
+        if (ev.code == "Enter" || ev.key == "Enter") {
+          unlockAudio();
+          const std::string txt = chat_in.value();
+          chat_in.value("");
+          chat_in.blur();
+          sendOrEchoChatMessage(txt);
+          ev.preventDefault();
+          ev.stopPropagation();
+        } else if (ev.code == "Escape") {
+          chat_in.value("");
+          chat_in.blur();
+          ev.preventDefault();
+          ev.stopPropagation();
+        }
       });
     }
   }
@@ -3237,9 +4104,15 @@ struct WebShooterApp {
         kNoShots, tracers, impacts, detonations, bvh, eye_pos, fwd, audio.get());
 
     // Register enemy near-miss tracers for tactical suppression feedback.
+    // Step 11: tactile tracer rounds render a bright green tracer trail.
+    const bool tactile_tracer =
+        (ammo_type == shooter::gameplay::AmmoType::Tracer);
     for (const auto& tracer : tracers) {
       if (shooter::distance(tracer.start, eye_pos) > 2.2) {
         tactical.registerNearMiss(tracer.start, tracer.end, eye_pos, 3.0);
+      }
+      if (tactile_tracer && shooter::distance(tracer.start, eye_pos) <= 2.5) {
+        pe_scene.vfx.addTracer(tracer.start, tracer.end, 0x55ff77u);
       }
     }
 
@@ -3377,14 +4250,24 @@ struct WebShooterApp {
       stamina = std::min(100.0, stamina + 16.0 * dt_s);
     }
 
-    // KeyE: talk to Safe-Zone NPC if near, else search crates / pickup loot.
+    // KeyE: talk to Safe-Zone NPC if near, else interact with doors/breakers, else crates/loot.
     if (action_map.wasPressed("interact")) {
       if (const auto* near_npc = npc_registry.findNearest(player_pos, 3.4)) {
         hud_state.inventory_tab = std::clamp(near_npc->modal_tab_index, 0, 4);
         setInventoryOpen(true);
         hud_state.pushKillFeed("[ALL] TALKING TO " + near_npc->name);
       } else {
-        searchNearestCrateOrPickupLoot(player_pos);
+        const std::string act_msg = interactive_world.interactNearest(player_pos, 2.8, false);
+        if (!act_msg.empty()) {
+          hud_state.pushKillFeed("[ALL] " + act_msg);
+          if (act_msg.find("POWER CUT") != std::string::npos ||
+              act_msg.find("POWER RESTORED") != std::string::npos) {
+            applyFloorPowerLighting();
+          }
+          playSfxTone("ui_click");
+        } else {
+          searchNearestCrateOrPickupLoot(player_pos);
+        }
       }
     }
 
@@ -3402,40 +4285,87 @@ struct WebShooterApp {
     }
 
     shooter::gameplay::StealthEnvironmentParams stealth{};
-    stealth.ambient_darkness = day_night.darkness();
+    stealth.ambient_darkness = std::clamp(
+        day_night.darkness() + interactive_world.floorPowerDarknessBonus(player_pos), 0.0, 1.0);
     stealth.target_flashlight_on = flashlight_on;
     stealth.target_crouching = (local_ch.stance == shooter::Stance::Crouching);
     stealth.target_suppressed = attachment_mods.suppressed;
     stealth.target_firing_recently = (recent_shot_timer_s > 0.0);
+    const double vis_pen = std::clamp(weather.visibilityPenalty(), 0.0, 0.6);
+    stealth.base_vision_range_m = 48.0 * (1.0 - 0.75 * vis_pen);
+    stealth.base_hearing_range_m = 42.0 * (1.0 - 0.65 * vis_pen);
     director.setStealthEnvironment(stealth);
 
-    // Update nearby interact prompt (Safe-Zone NPC first, then crate, then loot drop).
+    // Step 11: sample hazard zones every tick, Geiger FX, gas mask protection, and damage.
+    last_hazard_sample = interactive_world.sampleHazards(player_pos, dt_s, gas_mask);
+    if (last_hazard_sample.geiger_click_now) {
+      playSfxTone("geiger_click");
+    }
+    if (last_hazard_sample.in_hazard && !was_in_hazard) {
+      was_in_hazard = true;
+      hud_state.pushKillFeed("[HAZARD] ENTERED " + last_hazard_sample.label);
+    } else if (!last_hazard_sample.in_hazard && was_in_hazard) {
+      was_in_hazard = false;
+      hud_state.pushKillFeed("[HAZARD] CLEAR OF " + last_hazard_sample.label);
+    }
+    if (gas_mask.equipped && gas_mask.filter_ratio <= 0.02 && !mask_filter_warned) {
+      mask_filter_warned = true;
+      hud_state.pushKillFeed("[MASK] FILTER DEPLETED");
+    } else if (gas_mask.filter_ratio > 0.25) {
+      mask_filter_warned = false;
+    }
+    if (last_hazard_sample.damage_this_tick > 0.0 &&
+        !dev_state.god_mode &&
+        !director.isInsideAnySafeZone(player_pos) &&
+        !respawn.isInSpawnGrace(local_player_id) &&
+        local_ch.alive) {
+      const float dmg = static_cast<float>(last_hazard_sample.damage_this_tick);
+      if (ws_live) {
+        ws_hazard_health_debt = std::min(99.0f, ws_hazard_health_debt + dmg);
+        ws_consumable_state.health = std::max(0.1f, ws_consumable_state.health - dmg);
+        if (ws_consumable_state.health <= 0.15f) {
+          ws_consumable_state.alive = false;
+        }
+      } else if (auto* slot = findLocalServerSlotMut()) {
+        slot->character.health = std::max(0.0f, slot->character.health - dmg);
+        if (slot->character.health <= 0.0f) {
+          slot->character.alive = false;
+        }
+      }
+    }
+
+    // Update nearby interact prompt (Safe-Zone NPC, interactive doors/breakers, crate, loot drop).
     {
       if (const auto* near_npc = npc_registry.findNearest(player_pos, 3.4)) {
         hud_state.interact_prompt =
             "[E] TALK TO " + near_npc->name + " (" + near_npc->title + ")";
       } else {
-        const std::uint32_t near_crate = crate_registry.findNearestUnsearched(player_pos, 3.2);
-        if (near_crate != 0u) {
-          std::string crate_lbl = "SUPPLY CRATE";
-          for (const auto& c : crate_registry.crates()) {
-            if (c.crate_id == near_crate) {
-              crate_lbl = c.label;
-              break;
-            }
-          }
-          hud_state.interact_prompt = "[E] SEARCH " + crate_lbl;
+        const std::string iw_prompt = interactive_world.nearestInteractPrompt(player_pos, 2.8);
+        if (!iw_prompt.empty()) {
+          hud_state.interact_prompt = iw_prompt;
         } else {
-          bool near_drop = false;
-          std::string drop_lbl = "LOOT";
-          for (const auto& d : loot_registry.drops()) {
-            if (!d.picked_up && shooter::distance(player_pos, d.position) <= 3.0) {
-              near_drop = true;
-              drop_lbl = d.item.label;
-              break;
+          const std::uint32_t near_crate = crate_registry.findNearestUnsearched(player_pos, 3.2);
+          if (near_crate != 0u) {
+            std::string crate_lbl = "SUPPLY CRATE";
+            for (const auto& c : crate_registry.crates()) {
+              if (c.crate_id == near_crate) {
+                crate_lbl = c.label;
+                break;
+              }
             }
+            hud_state.interact_prompt = "[E] SEARCH " + crate_lbl;
+          } else {
+            bool near_drop = false;
+            std::string drop_lbl = "LOOT";
+            for (const auto& d : loot_registry.drops()) {
+              if (!d.picked_up && shooter::distance(player_pos, d.position) <= 3.0) {
+                near_drop = true;
+                drop_lbl = d.item.label;
+                break;
+              }
+            }
+            hud_state.interact_prompt = near_drop ? ("[E] PICKUP " + drop_lbl) : "";
           }
-          hud_state.interact_prompt = near_drop ? ("[E] PICKUP " + drop_lbl) : "";
         }
       }
       // Step 10 context prompts take priority: floor weapon pickup and fence vaulting.
@@ -3478,15 +4408,16 @@ struct WebShooterApp {
     shooter::CharacterProxyState consumable_ch{};
     if (ws_live) {
       const auto& pred_ch = ws_client->predicted().localPredictedState();
-      if (!ws_consumable_initialized || !pred_ch.alive ||
-          pred_ch.health < ws_consumable_state.health) {
+      if (!ws_consumable_initialized || !pred_ch.alive || pred_ch.health < 25.0f) {
         ws_consumable_state = pred_ch;
+        ws_hazard_health_debt = 0.0f;
         ws_consumable_initialized = true;
       } else {
         ws_consumable_state.entity_id = pred_ch.entity_id;
         ws_consumable_state.position = pred_ch.position;
         ws_consumable_state.alive = pred_ch.alive;
-        ws_consumable_state.health = std::max(ws_consumable_state.health, pred_ch.health);
+        ws_consumable_state.health =
+            std::max(0.5f, pred_ch.health - ws_hazard_health_debt);
         ws_consumable_state.armor = std::max(ws_consumable_state.armor, pred_ch.armor);
       }
       consumable_ch = ws_consumable_state;
@@ -3911,6 +4842,51 @@ struct WebShooterApp {
       nvg_vig.addColorStop(1.0, "rgba(4, 24, 8, 0.58)");
       g.fillStyle(nvg_vig);
       g.fillRect(0.0, 0.0, sw, sh);
+    }
+
+    // Step 11: storm lightning subtle full-screen flash overlay.
+    const double bolt_alpha = std::clamp(weather.lightningFlashAlpha(), 0.0, 1.0);
+    if (bolt_alpha > 0.02) {
+      g.fillStyle(rgbaCss(210, 226, 250, 0.28 * bolt_alpha));
+      g.fillRect(0.0, 0.0, sw, sh);
+    }
+
+    // Step 11: wearable gas mask rubber respirator vignette + dual optical ports.
+    if (gas_mask.equipped) {
+      const double cx = sw * 0.5;
+      const double cy = sh * 0.5;
+      const double outer_r = std::hypot(cx, cy);
+      const fs::CanvasGradient rubber =
+          g.createRadialGradient(cx, cy, std::min(sw, sh) * 0.34, cx, cy, outer_r);
+      rubber.addColorStop(0.0, "rgba(10, 13, 11, 0.0)");
+      rubber.addColorStop(0.68, "rgba(8, 11, 9, 0.28)");
+      rubber.addColorStop(1.0, "rgba(3, 5, 4, 0.78)");
+      g.fillStyle(rubber);
+      g.fillRect(0.0, 0.0, sw, sh);
+
+      const double lens_dx = sw * 0.20;
+      const double lens_rx = sw * 0.23;
+      const double lens_ry = sh * 0.30;
+      for (int side = -1; side <= 1; side += 2) {
+        const double lx = cx + static_cast<double>(side) * lens_dx;
+        g.strokeStyle("rgba(4, 6, 6, 0.78)");
+        g.lineWidth(std::max(3.0, sh * 0.014));
+        g.beginPath();
+        g.ellipse(lx, cy, lens_rx, lens_ry, 0.0, 0.0, kPi * 2.0, false);
+        g.stroke();
+        g.strokeStyle("rgba(60, 82, 66, 0.50)");
+        g.lineWidth(1.2);
+        g.beginPath();
+        g.ellipse(lx, cy, lens_rx + 2.5, lens_ry + 2.5, 0.0, 0.0, kPi * 2.0, false);
+        g.stroke();
+      }
+      const fs::CanvasGradient bridge =
+          g.createLinearGradient(cx - sw * 0.05, cy, cx + sw * 0.05, cy);
+      bridge.addColorStop(0.0, "rgba(6, 8, 7, 0.0)");
+      bridge.addColorStop(0.5, "rgba(6, 8, 7, 0.40)");
+      bridge.addColorStop(1.0, "rgba(6, 8, 7, 0.0)");
+      g.fillStyle(bridge);
+      g.fillRect(cx - sw * 0.05, cy - lens_ry * 0.55, sw * 0.10, lens_ry * 1.10);
     }
   }
 
@@ -5834,13 +6810,15 @@ struct WebShooterApp {
   }
 
   void drawPointerLockHint(fs::Ctx2D& g, int w, int h) {
-    if (hud_state.inventory_open || hud_state.player_dead || hud_state.scope_4x_overlay) {
+    if (hud_state.inventory_open || hud_state.player_dead ||
+        hud_state.scope_4x_overlay || gunsmith_inspect.active ||
+        map_editor.isEnabled()) {
       return;
     }
     const bool locked = (fs::dom::pointerLockElement() == canvas);
     std::string hint;
     if (!locked) {
-      hint = "CLICK CANVAS TO LOCK MOUSE  |  TAB / I INVENTORY  |  ESC RELEASE";
+      hint = "CLICK CANVAS TO LOCK MOUSE | F2 GUNSMITH | F3 EDITOR | F6 WEATHER | F7 MASK";
       if (ws_client && !ws_client->isConnected() && !ws_url.empty()) {
         hint = "CONNECTING WS: " + ws_url + "  |  CLICK CANVAS FOR LOOPBACK";
       }
@@ -6056,9 +7034,463 @@ struct WebShooterApp {
     g.textAlign("left");
   }
 
-  /** Step 10 custom HUD overlay pass: Enemy ESP markers plus the Dev Sandbox panel. */
+  /** Step 11 custom HUD pass: telemetry pill, hazard pill, mask filter, Gunsmith workbench, Map Editor. */
+  void drawStep11Hud(fs::Ctx2D& g, int w, int h) {
+    const double fw = static_cast<double>(w);
+    const double fh = static_cast<double>(h);
+    const bool narrow = (w < 920);
+    const bool compact = (w < 1020 || h < 560);
+    const bool stacked_bottom = (w < 980);
+
+    // 1) Top-left Step-11 telemetry pill docked between Squad Frame and DOM toolbar strip.
+    {
+      const char* w_name = weather.presetName();
+      const int mask_pct = static_cast<int>(
+          std::lround(std::clamp(gas_mask.filter_ratio, 0.0, 1.0) * 100.0));
+      char line_buf[128];
+      if (gas_mask.equipped) {
+        std::snprintf(line_buf,
+                      sizeof(line_buf),
+                      "WX %s | PORTALS %zu/%zu | MASK %d%%",
+                      w_name,
+                      portal_visibility.visible_rooms.size(),
+                      portal_visibility.rooms_culled,
+                      mask_pct);
+      } else {
+        std::snprintf(line_buf,
+                      sizeof(line_buf),
+                      "WX %s | PORTALS %zu/%zu",
+                      w_name,
+                      portal_visibility.visible_rooms.size(),
+                      portal_visibility.rooms_culled);
+      }
+      const double bx = 12.0;
+      const double by = narrow ? 182.0 : 96.0;
+      const double bw = narrow ? 186.0 : 204.0;
+      const double bh = 18.0;
+      const bool storm = (weather.preset() != fs::env::WeatherPreset::Clear);
+      g.fillStyle("rgba(15, 20, 18, 0.82)");
+      g.beginPath();
+      g.roundRect(bx, by, bw, bh, 4.0);
+      g.fill();
+      g.strokeStyle(storm ? "rgba(112, 186, 245, 0.78)" : "rgba(116, 134, 102, 0.52)");
+      g.lineWidth(1.0);
+      g.beginPath();
+      g.roundRect(bx, by, bw, bh, 4.0);
+      g.stroke();
+      g.font("700 8.5px ui-monospace, monospace");
+      g.textAlign("left");
+      g.textBaseline("middle");
+      g.fillStyle(storm ? "rgba(176, 226, 255, 0.98)" : "rgba(206, 222, 202, 0.94)");
+      g.fillText(fitTextLabel(line_buf, narrow ? 26u : 28u), bx + 7.0, by + bh * 0.5 + 0.5);
+    }
+
+    // 2) Pulsing hazard warning pill above the reticle.
+    if (last_hazard_sample.intensity > 0.05) {
+      hazard_pulse_phase_s += 0.22;
+      const double pulse = 0.5 + 0.5 * std::sin(hazard_pulse_phase_s);
+      const std::string htxt = gas_mask.equipped
+                                   ? ("! " + last_hazard_sample.label + " - MASK ACTIVE !")
+                                   : ("! " + last_hazard_sample.label + " - PRESS F7 GAS MASK !");
+      g.font("700 9.5px ui-monospace, monospace");
+      const double tw = g.measureText(htxt).width;
+      const double bw = std::min(fw - 24.0, std::max(240.0, tw + 30.0));
+      const double bh = 22.0;
+      const double bx = (fw - bw) * 0.5;
+      const double by = std::max(84.0, fh * 0.5 - 92.0);
+      const int hr = static_cast<int>(std::lround(214.0 + 22.0 * pulse));
+      const int hg = static_cast<int>(std::lround(196.0 - 34.0 * pulse));
+      const int hb = 54;
+      g.fillStyle("rgba(34, 30, 10, 0.88)");
+      g.beginPath();
+      g.roundRect(bx, by, bw, bh, 5.0);
+      g.fill();
+      g.strokeStyle(rgbaCss(hr, hg, hb, 0.62 + 0.36 * pulse));
+      g.lineWidth(1.2 + 1.0 * pulse);
+      g.beginPath();
+      g.roundRect(bx, by, bw, bh, 5.0);
+      g.stroke();
+      g.textAlign("center");
+      g.textBaseline("middle");
+      g.fillStyle("rgba(250, 238, 176, 0.98)");
+      g.fillText(fitTextLabel(htxt, 54u), bx + bw * 0.5, by + bh * 0.5 + 0.5);
+    }
+
+    // 3) Wearable Gas Mask compact filter bar.
+    if (gas_mask.equipped) {
+      const int pct = static_cast<int>(
+          std::lround(std::clamp(gas_mask.filter_ratio, 0.0, 1.0) * 100.0));
+      int fr = 88;
+      int fg = 196;
+      int fb = 128;
+      if (pct <= 15) {
+        fr = 240;
+        fg = 74;
+        fb = 72;
+      } else if (pct <= 40) {
+        fr = 216;
+        fg = 169;
+        fb = 72;
+      }
+      const double bw = 214.0;
+      const double bh = 25.0;
+      const double bx = (fw - bw) * 0.5;
+      const double by = std::max(118.0, fh * 0.5 + 132.0);
+      g.fillStyle("rgba(10, 14, 12, 0.90)");
+      g.beginPath();
+      g.roundRect(bx, by, bw, bh, 4.5);
+      g.fill();
+      g.strokeStyle(rgbaCss(fr, fg, fb, 0.88));
+      g.lineWidth(1.2);
+      g.beginPath();
+      g.roundRect(bx, by, bw, bh, 4.5);
+      g.stroke();
+      char fbuf[48];
+      std::snprintf(fbuf, sizeof(fbuf), "MASK FILTER %d%%", pct);
+      g.font("700 9px ui-monospace, monospace");
+      g.textAlign("left");
+      g.textBaseline("middle");
+      g.fillStyle(rgbaCss(fr, fg, fb, 0.98));
+      g.fillText(fbuf, bx + 9.0, by + 9.0);
+      g.fillStyle("rgba(255, 255, 255, 0.14)");
+      g.beginPath();
+      g.roundRect(bx + 9.0, by + 15.5, bw - 18.0, 5.0, 2.5);
+      g.fill();
+      const double frac = std::clamp(gas_mask.filter_ratio, 0.0, 1.0);
+      if (frac > 0.0) {
+        g.fillStyle(rgbaCss(fr, fg, fb, 0.96));
+        g.beginPath();
+        g.roundRect(bx + 9.0, by + 15.5, std::max(2.0, (bw - 18.0) * frac), 5.0, 2.5);
+        g.fill();
+      }
+    }
+
+    // 4) Live chat lines stacked cleanly above the left chat/kill-feed box.
+    if (!hud_state.chat_lines.empty()) {
+      const double cw = compact ? 214.0 : 286.0;
+      const double ch = compact ? 74.0 : 92.0;
+      const double vitals_ph = compact ? 68.0 : 74.0;
+      const double quickbar_clearance = stacked_bottom ? 78.0 : 0.0;
+      const double cx = 14.0;
+      const double cy = std::max(
+          44.0,
+          fh - vitals_ph - 12.0 - quickbar_clearance - ch - 6.0);
+      const std::size_t show_n = std::min<std::size_t>(hud_state.chat_lines.size(), 3u);
+      const double line_h = 13.0;
+      const double total_h = static_cast<double>(show_n) * line_h + 6.0;
+      const double box_y = cy - total_h - 4.0;
+      if (box_y > 126.0) {
+        g.fillStyle("rgba(12, 18, 22, 0.78)");
+        g.beginPath();
+        g.roundRect(cx, box_y, cw, total_h, 4.0);
+        g.fill();
+        g.strokeStyle("rgba(92, 174, 224, 0.55)");
+        g.lineWidth(1.0);
+        g.beginPath();
+        g.roundRect(cx, box_y, cw, total_h, 4.0);
+        g.stroke();
+        g.font("600 9px ui-monospace, monospace");
+        g.textAlign("left");
+        g.textBaseline("middle");
+        double ty = box_y + 9.0;
+        const std::size_t start_idx = hud_state.chat_lines.size() - show_n;
+        for (std::size_t i = 0; i < show_n; ++i) {
+          const std::string& cl = hud_state.chat_lines[start_idx + i];
+          const bool is_squad_ch = cl.rfind("[SQUAD]", 0) == 0;
+          const bool is_trade_ch = cl.rfind("[TRADE]", 0) == 0;
+          g.fillStyle(is_squad_ch ? "rgba(244, 212, 110, 0.96)"
+                                  : (is_trade_ch ? "rgba(132, 236, 178, 0.96)"
+                                                 : "rgba(174, 224, 252, 0.96)"));
+          g.fillText(fitTextLabel(cl, compact ? 31u : 44u), cx + 7.0, ty);
+          ty += line_h;
+        }
+      }
+    }
+
+    // 5) 3D Gunsmith Inspect Workbench panel (F2).
+    if (gunsmith_inspect.active) {
+      const shooter::render::GunsmithInspectLayout layout =
+          shooter::render::computeGunsmithInspectLayout(w, h);
+      const shooter::render::HudRect& p = layout.panel;
+      g.fillStyle("rgba(16, 22, 18, 0.92)");
+      g.beginPath();
+      g.roundRect(p.x, p.y, p.w, p.h, 6.0);
+      g.fill();
+      g.strokeStyle("rgba(216, 169, 72, 0.84)");
+      g.lineWidth(1.4);
+      g.beginPath();
+      g.roundRect(p.x, p.y, p.w, p.h, 6.0);
+      g.stroke();
+
+      g.fillStyle("rgba(216, 169, 72, 0.16)");
+      g.beginPath();
+      g.roundRect(p.x + 2.0, p.y + 2.0, p.w - 4.0, 24.0, 4.5);
+      g.fill();
+      g.font("700 9.5px ui-monospace, monospace");
+      g.textAlign("left");
+      g.textBaseline("middle");
+      g.fillStyle("rgba(244, 226, 168, 0.98)");
+      g.fillText("3D GUNSMITH [F2]", p.x + 10.0, p.y + 14.5, std::max(40.0, p.w - 70.0));
+
+      const shooter::render::HudRect& cls = layout.btn_close;
+      g.fillStyle("rgba(52, 22, 20, 0.92)");
+      g.beginPath();
+      g.roundRect(cls.x, cls.y, cls.w, cls.h, 3.0);
+      g.fill();
+      g.strokeStyle("rgba(240, 104, 98, 0.92)");
+      g.lineWidth(1.1);
+      g.beginPath();
+      g.roundRect(cls.x, cls.y, cls.w, cls.h, 3.0);
+      g.stroke();
+      g.font("700 8.5px ui-monospace, monospace");
+      g.textAlign("center");
+      g.fillStyle("rgba(250, 220, 214, 0.98)");
+      g.fillText("X", cls.x + cls.w * 0.5, cls.y + cls.h * 0.5 + 0.5);
+
+      auto drawGsBtn = [&](const shooter::render::HudRect& r,
+                           const std::string& label,
+                           bool active,
+                           int ar,
+                           int ag,
+                           int ab) {
+        g.fillStyle(active ? rgbaCss(ar, ag, ab, 0.28) : "rgba(24, 31, 25, 0.90)");
+        g.beginPath();
+        g.roundRect(r.x, r.y, r.w, r.h, 3.5);
+        g.fill();
+        g.strokeStyle(active ? rgbaCss(ar, ag, ab, 0.98) : "rgba(116, 134, 102, 0.42)");
+        g.lineWidth(active ? 1.5 : 1.0);
+        g.beginPath();
+        g.roundRect(r.x, r.y, r.w, r.h, 3.5);
+        g.stroke();
+        g.font(active ? "700 8.5px ui-monospace, monospace" : "600 8.5px ui-monospace, monospace");
+        g.textAlign("center");
+        g.textBaseline("middle");
+        g.fillStyle(active ? "rgba(242, 236, 204, 0.99)" : "rgba(176, 190, 166, 0.94)");
+        g.fillText(label, r.x + r.w * 0.5, r.y + r.h * 0.5 + 0.5, r.w - 8.0);
+      };
+
+      const bool filled[5] = {
+          has_suppressor,
+          (has_scope_4x || has_red_dot),
+          has_vertical_grip,
+          has_ext_mag,
+          has_laser_sight,
+      };
+      static const char* const kSlotLabels[5] = {
+          "MUZZLE", "OPTIC", "GRIP", "MAGAZINE", "LASER"};
+      const shooter::render::HudRect* const slots[5] = {
+          &layout.btn_slot_muzzle,
+          &layout.btn_slot_optic,
+          &layout.btn_slot_grip,
+          &layout.btn_slot_mag,
+          &layout.btn_slot_laser};
+      for (std::size_t i = 0; i < 5u; ++i) {
+        drawGsBtn(*slots[i], kSlotLabels[i], filled[i],
+                  gunsmith_inspect.selected_slot == static_cast<int>(i) ? 216 : 88,
+                  gunsmith_inspect.selected_slot == static_cast<int>(i) ? 169 : 178,
+                  gunsmith_inspect.selected_slot == static_cast<int>(i) ? 72 : 224);
+      }
+
+      const double stats_top = p.y + 140.0;
+      g.font("700 8px ui-monospace, monospace");
+      g.textAlign("left");
+      g.textBaseline("middle");
+      g.fillStyle("rgba(216, 169, 72, 0.94)");
+      g.fillText("LIVE 3D STATS", p.x + 10.0, stats_top);
+      g.strokeStyle("rgba(116, 134, 102, 0.34)");
+      g.lineWidth(0.9);
+      g.beginPath();
+      g.moveTo(p.x + 94.0, stats_top);
+      g.lineTo(p.x + p.w - 10.0, stats_top);
+      g.stroke();
+
+      const shooter::gameplay::GunsmithStatBars bars =
+          shooter::gameplay::evaluateGunsmithStats(
+              weaponSpecForId(primary_weapon_id), player_inventory.primary_attachments);
+      const double values[5] = {
+          bars.damage_norm,
+          bars.rpm_norm,
+          bars.accuracy_norm,
+          bars.control_norm,
+          bars.stealth_norm};
+      static const char* const kStatNames[5] = {
+          "DAMAGE", "FIRE RATE", "ACCURACY", "CONTROL", "STEALTH"};
+      const double bar_x = p.x + 72.0;
+      const double bar_w = std::max(24.0, p.w - 72.0 - 34.0);
+      const double row_h = 15.0;
+      const double first_row_y = stats_top + 12.0;
+      for (std::size_t i = 0; i < 5u; ++i) {
+        const double ry = first_row_y + static_cast<double>(i) * row_h;
+        const double val = std::clamp(values[i], 0.0, 1.0);
+        int vr = 92;
+        int vg = 194;
+        int vb = 126;
+        if (val < 0.34) {
+          vr = 240;
+          vg = 74;
+          vb = 72;
+        } else if (val < 0.62) {
+          vr = 216;
+          vg = 169;
+          vb = 72;
+        }
+        g.font("600 8px ui-monospace, monospace");
+        g.textAlign("left");
+        g.fillStyle("rgba(168, 180, 158, 0.94)");
+        g.fillText(kStatNames[i], p.x + 10.0, ry);
+        g.fillStyle("rgba(255, 255, 255, 0.14)");
+        g.beginPath();
+        g.roundRect(bar_x, ry - 3.5, bar_w, 7.0, 2.5);
+        g.fill();
+        if (val > 0.0) {
+          g.fillStyle(rgbaCss(vr, vg, vb, 0.96));
+          g.beginPath();
+          g.roundRect(bar_x, ry - 3.5, std::max(2.0, bar_w * val), 7.0, 2.5);
+          g.fill();
+        }
+        g.textAlign("right");
+        g.font("700 8px ui-monospace, monospace");
+        g.fillStyle(rgbaCss(vr, vg, vb, 0.96));
+        g.fillText(std::to_string(static_cast<int>(std::lround(val * 100.0))),
+                   p.x + p.w - 10.0, ry);
+      }
+
+      drawGsBtn(layout.btn_reset_view, "RESET VIEW", false, 216, 169, 72);
+      const double hint_y = layout.btn_reset_view.y + layout.btn_reset_view.h + 12.0;
+      g.font("600 7.5px ui-monospace, monospace");
+      g.textAlign("center");
+      g.fillStyle("rgba(160, 174, 150, 0.90)");
+      g.fillText("[DRAG] ROTATE 360 DEG", p.x + p.w * 0.5, hint_y, p.w - 20.0);
+      g.fillText("[CLICK] CYCLE HARDPOINT", p.x + p.w * 0.5, hint_y + 12.0, p.w - 20.0);
+      g.textAlign("left");
+    }
+
+    // 6) In-Game Scenario Map Editor panel (F3).
+    if (map_editor.isEnabled()) {
+      const shooter::render::MapEditorLayout layout =
+          shooter::render::computeMapEditorLayout(w, h);
+      const shooter::render::HudRect& p = layout.panel;
+      g.fillStyle("rgba(16, 22, 18, 0.92)");
+      g.beginPath();
+      g.roundRect(p.x, p.y, p.w, p.h, 6.0);
+      g.fill();
+      g.strokeStyle("rgba(216, 169, 72, 0.84)");
+      g.lineWidth(1.4);
+      g.beginPath();
+      g.roundRect(p.x, p.y, p.w, p.h, 6.0);
+      g.stroke();
+
+      g.fillStyle("rgba(216, 169, 72, 0.16)");
+      g.beginPath();
+      g.roundRect(p.x + 2.0, p.y + 2.0, p.w - 4.0, 24.0, 4.5);
+      g.fill();
+      g.font("700 9.5px ui-monospace, monospace");
+      g.textAlign("left");
+      g.textBaseline("middle");
+      g.fillStyle("rgba(244, 226, 168, 0.98)");
+      g.fillText("MAP EDITOR [F3]", p.x + 10.0, p.y + 14.5, std::max(40.0, p.w - 50.0));
+
+      const shooter::render::HudRect& cls = layout.btn_close;
+      g.fillStyle("rgba(52, 22, 20, 0.92)");
+      g.beginPath();
+      g.roundRect(cls.x, cls.y, cls.w, cls.h, 3.0);
+      g.fill();
+      g.strokeStyle("rgba(240, 104, 98, 0.92)");
+      g.lineWidth(1.1);
+      g.beginPath();
+      g.roundRect(cls.x, cls.y, cls.w, cls.h, 3.0);
+      g.stroke();
+      g.font("700 9px ui-monospace, monospace");
+      g.textAlign("center");
+      g.fillStyle("rgba(250, 220, 214, 0.98)");
+      g.fillText("X", cls.x + cls.w * 0.5, cls.y + cls.h * 0.5 + 0.5);
+
+      auto drawEdBtn = [&](const shooter::render::HudRect& r,
+                           const std::string& label,
+                           bool active,
+                           int ar,
+                           int ag,
+                           int ab) {
+        g.fillStyle(active ? rgbaCss(ar, ag, ab, 0.28) : "rgba(24, 31, 25, 0.90)");
+        g.beginPath();
+        g.roundRect(r.x, r.y, r.w, r.h, 3.5);
+        g.fill();
+        g.strokeStyle(active ? rgbaCss(ar, ag, ab, 0.98) : "rgba(116, 134, 102, 0.44)");
+        g.lineWidth(active ? 1.4 : 1.0);
+        g.beginPath();
+        g.roundRect(r.x, r.y, r.w, r.h, 3.5);
+        g.stroke();
+        g.font("700 8.5px ui-monospace, monospace");
+        g.textAlign("center");
+        g.textBaseline("middle");
+        g.fillStyle(active ? "rgba(244, 236, 206, 0.99)" : "rgba(196, 210, 184, 0.94)");
+        g.fillText(label, r.x + r.w * 0.5, r.y + r.h * 0.5 + 0.5, r.w - 6.0);
+      };
+
+      drawEdBtn(layout.btn_prev_brush, "< PREV", false, 216, 169, 72);
+      drawEdBtn(layout.btn_next_brush, "NEXT >", false, 216, 169, 72);
+      const double brush_x = layout.btn_prev_brush.x + layout.btn_prev_brush.w + 4.0;
+      const double brush_w = layout.btn_next_brush.x - brush_x - 4.0;
+      if (brush_w > 8.0) {
+        g.fillStyle("rgba(21, 28, 24, 0.90)");
+        g.beginPath();
+        g.roundRect(brush_x, layout.btn_prev_brush.y, brush_w,
+                    layout.btn_prev_brush.h, 3.5);
+        g.fill();
+        g.strokeStyle("rgba(216, 169, 72, 0.72)");
+        g.lineWidth(1.0);
+        g.beginPath();
+        g.roundRect(brush_x, layout.btn_prev_brush.y, brush_w,
+                    layout.btn_prev_brush.h, 3.5);
+        g.stroke();
+        g.font("700 8.5px ui-monospace, monospace");
+        g.textAlign("center");
+        g.textBaseline("middle");
+        g.fillStyle("rgba(246, 226, 168, 0.98)");
+        const char* brush_name =
+            shooter::gameplay::scenarioPropKindName(map_editor.activeBrush());
+        g.fillText(brush_name,
+                   brush_x + brush_w * 0.5,
+                   layout.btn_prev_brush.y + layout.btn_prev_brush.h * 0.5 + 0.5,
+                   brush_w - 6.0);
+      }
+
+      drawEdBtn(layout.btn_place, "PLACE AT AIM", true, 216, 169, 72);
+      drawEdBtn(layout.btn_undo, "UNDO", false, 88, 178, 242);
+      drawEdBtn(layout.btn_clear, "CLEAR", false, 240, 74, 72);
+      drawEdBtn(layout.btn_export_json, "EXPORT JSON", false, 92, 194, 126);
+
+      char count_buf[64];
+      std::snprintf(count_buf,
+                    sizeof(count_buf),
+                    "PLACED OBJECTS: %zu",
+                    map_editor.objectCount());
+      g.font("700 9px ui-monospace, monospace");
+      g.textAlign("left");
+      g.textBaseline("middle");
+      g.fillStyle("rgba(216, 169, 72, 0.96)");
+      g.fillText(count_buf,
+                 p.x + 10.0,
+                 layout.btn_export_json.y + layout.btn_export_json.h + 14.0,
+                 p.w - 20.0);
+      g.font("600 8px ui-monospace, monospace");
+      g.fillStyle("rgba(160, 174, 150, 0.92)");
+      g.fillText("SNAPS TO CROSSHAIR BVH HIT POINT",
+                 p.x + 10.0,
+                 layout.btn_export_json.y + layout.btn_export_json.h + 28.0,
+                 p.w - 20.0);
+      g.fillText("[F3] CLOSE EDITOR",
+                 p.x + 10.0,
+                 layout.btn_export_json.y + layout.btn_export_json.h + 42.0,
+                 p.w - 20.0);
+      g.textAlign("left");
+    }
+  }
+
+  /** Step 10/11 custom HUD overlay pass: Enemy ESP, Dev Sandbox, Weather, Hazards, Gunsmith, Map Editor. */
   void drawCustomHud(fs::Ctx2D& g, int w, int h) {
     drawDevEspMarkers(g, w, h);
+    drawStep11Hud(g, w, h);
     drawDevSandboxOverlay(g, w, h);
   }
 
@@ -6081,7 +7513,9 @@ struct WebShooterApp {
     drawObjectiveBar(hud_ctx, w);
     drawSquadFrame(hud_ctx, w, h);
     drawTacticalRadar(hud_ctx, w, h);
-    if (!hud_state.scope_4x_overlay && !(dev_state.third_person && dev_state.free_orbit_cam)) {
+    if (!hud_state.scope_4x_overlay &&
+        !(dev_state.third_person && dev_state.free_orbit_cam) &&
+        !gunsmith_inspect.active && !map_editor.isEnabled()) {
       drawCrosshair(hud_ctx, w, h);
     }
     drawHitMarker(hud_ctx, w, h);
@@ -6153,7 +7587,8 @@ struct WebShooterApp {
                                 (action_map.isDown("ads") && action_map.isDown("sprint")));
     hud_state.scope_4x_overlay = (has_scope_4x && ws.ads_alpha >= 0.72 &&
                                   !hud_state.inventory_open && !hud_state.player_dead &&
-                                  !dev_state.third_person);
+                                  !dev_state.third_person &&
+                                  !gunsmith_inspect.active && !map_editor.isEnabled());
     hud_state.player_dead = (ws_live ? !predicted_ch.alive : !ch.alive);
     hud_state.respawn_countdown_s = respawn_timer_s;
     hud_state.kills = local_kills;
@@ -6459,6 +7894,30 @@ struct WebShooterApp {
       hud_state.player_dead = false;
     }
 
+    // Step 11: weather, gas mask, hazards, portal culling, gunsmith, and map editor HUD telemetry.
+    hud_state.weather_label = weather.presetName();
+    hud_state.gas_mask_on = gas_mask.equipped;
+    hud_state.gas_mask_filter = std::clamp(gas_mask.filter_ratio, 0.0, 1.0);
+    hud_state.hazard_intensity = std::clamp(last_hazard_sample.intensity, 0.0, 1.0);
+    hud_state.hazard_label = last_hazard_sample.label;
+    hud_state.portal_visible_rooms = portal_visibility.visible_rooms.size();
+    hud_state.portal_culled_rooms = portal_visibility.rooms_culled;
+    hud_state.gunsmith_inspect_open = gunsmith_inspect.active;
+    {
+      const shooter::gameplay::GunsmithStatBars gs_bars =
+          shooter::gameplay::evaluateGunsmithStats(
+              weaponSpecForId(primary_weapon_id), player_inventory.primary_attachments);
+      hud_state.gs_damage_norm = gs_bars.damage_norm;
+      hud_state.gs_rpm_norm = gs_bars.rpm_norm;
+      hud_state.gs_accuracy_norm = gs_bars.accuracy_norm;
+      hud_state.gs_control_norm = gs_bars.control_norm;
+      hud_state.gs_stealth_norm = gs_bars.stealth_norm;
+    }
+    hud_state.map_editor_open = map_editor.isEnabled();
+    hud_state.map_editor_brush =
+        shooter::gameplay::scenarioPropKindName(map_editor.activeBrush());
+    hud_state.map_editor_count = map_editor.objectCount();
+
     hud_state.step(dt_s);
     paintHud();
   }
@@ -6503,6 +7962,22 @@ struct WebShooterApp {
         if (ws_ping_timer_s >= 0.5) {
           ws_ping_timer_s = 0.0;
           ws_client->sendPing(sim_time_s);
+        }
+        const auto chat_packets = ws_client->takeChatMessages();
+        for (const auto& cmsg : chat_packets) {
+          const char* ch_lbl = chatChannelLabelFromEnum(cmsg.channel);
+          const std::string sender =
+              cmsg.sender_callsign.empty() ? "ALLY" : cmsg.sender_callsign;
+          const std::string full_line =
+              std::string("[") + ch_lbl + "] " + sender + ": " + cmsg.text;
+          if (!last_sent_chat_text.empty() &&
+              cmsg.text == last_sent_chat_text &&
+              sender == player_callsign &&
+              (sim_time_s - last_sent_chat_time_s) < 3.0) {
+            last_sent_chat_text.clear();
+          } else {
+            pushChatLine(full_line);
+          }
         }
         const auto world_packets = ws_client->takeWorldEvents();
         for (const auto& wpkt : world_packets) {
@@ -6575,6 +8050,7 @@ struct WebShooterApp {
       }
       pending_combat_events.clear();
       pe_scene.syncFromRemoteEntities(pred, &bvh, show_hitboxes, 0.0, dt_s);
+      pe_scene.syncRemotePlayers3P(pred.remoteEntities(), ws_client->localEntityId(), dt_s);
     } else {
       const double rewind_preview_s =
           std::clamp(0.5 * static_cast<double>(emulated_rtt_ms) * 0.001, 0.0, 0.45);
@@ -6586,16 +8062,18 @@ struct WebShooterApp {
         isWsLive() ? ws_client->predicted() : client;
     const shooter::weapons::WeaponState active_ws = activeLocalWeaponState();
     const double ads_alpha = std::clamp(active_ws.ads_alpha, 0.0, 1.0);
+    const bool in_editor_overlay = gunsmith_inspect.active || map_editor.isEnabled();
     const bool scope_active = (has_scope_4x && ads_alpha >= 0.72 &&
                                !hud_state.inventory_open && !hud_state.player_dead &&
-                               !dev_state.third_person);
+                               !dev_state.third_person && !in_editor_overlay);
     if (pe_scene.camera) {
       constexpr double kBaseFovDeg = 75.0;
       const double fov_scale = scope_active
                                    ? 0.28
                                    : std::clamp(attachment_mods.ads_fov_scale, 0.20, 1.0);
       const double fov_deg =
-          kBaseFovDeg * (1.0 - ads_alpha + fov_scale * ads_alpha);
+          in_editor_overlay ? kBaseFovDeg
+                            : (kBaseFovDeg * (1.0 - ads_alpha + fov_scale * ads_alpha));
       if (std::abs(pe_scene.camera->fov - fov_deg) > 1e-4) {
         pe_scene.camera->fov = fov_deg;
         pe_scene.camera->updateProjectionMatrix();
@@ -6664,10 +8142,27 @@ struct WebShooterApp {
         vm.laser_beam_length_m = lhit.hit ? std::clamp(lhit.t, 0.3, 80.0) : 60.0;
       }
       vm.in_safe_zone = hud_state.in_safe_zone;
-      vm.hide_for_scope_overlay = scope_active || dev_state.third_person;
+      vm.gunsmith_inspect = gunsmith_inspect.active;
+      vm.inspect_yaw_rad = gunsmith_inspect.orbit_yaw_rad;
+      vm.inspect_pitch_rad = gunsmith_inspect.orbit_pitch_rad;
+      vm.inspect_zoom = gunsmith_inspect.zoom;
+      vm.floor_y_m = active_ch.position.y;
+      vm.hide_for_scope_overlay = scope_active || (!gunsmith_inspect.active && dev_state.third_person);
 
       if (pe_scene.camera) {
-        if (dev_state.third_person) {
+        if (gunsmith_inspect.active) {
+          // Step 11: fixed first-person workbench camera with floating 360-degree weapon.
+          pe_scene.camera->rotation.order(fs::Euler::YXZ);
+          pe_scene.camera->rotation.set(0.04, static_cast<double>(active_pred.localPredictedState().yaw_rad), 0.0);
+          pe_scene.camera->updateMatrixWorld(true);
+          weapon_viewmodel.update(*pe_scene.camera, vm, dt_s);
+          shooter::render::ThirdPersonPoseInput tp{};
+          tp.visible = false;
+          tp.position = active_ch.position;
+          tp.yaw_rad = static_cast<double>(yaw_rad);
+          tp.carried_weapons = mount_loadout.entries();
+          third_person_rig.update(tp, dt_s);
+        } else if (dev_state.third_person) {
           // Step 10: over-the-shoulder / 360-degree free-orbit inspection camera.
           const shooter::render::ThirdPersonCameraPose pose =
               shooter::render::computeThirdPersonCamera(
@@ -6732,7 +8227,7 @@ struct WebShooterApp {
       }
     }
 
-    // Step 8: Day/Night Sky Dome, Weapon Flashlight BeamSpotlightRig, and Stealth env.
+    // Step 8/11: Day/Night Sky Dome, Dynamic Weather, Portal Culling, Interactive World & Flashlight.
     if (pe_scene.camera && pe_scene.scene) {
       const shooter::CharacterProxyState& latest_ch = active_pred.localPredictedState();
       const fs::Vector3 player_pos_vec3(
@@ -6740,6 +8235,24 @@ struct WebShooterApp {
           static_cast<float>(latest_ch.position.y),
           static_cast<float>(latest_ch.position.z));
       day_night.follow(*pe_scene.camera, player_pos_vec3);
+
+      // Step 11: update dynamic weather, fog modulation, rain streaks, lightning & thunder.
+      weather_audio = fs::env::WeatherAudioEvent{};
+      weather.update(scaled_dt, *pe_scene.camera, &day_night, &weather_audio);
+      if (weather_audio.thunder_now) {
+        if (audio && audio->initialized() && audio->hasClip("sfx_thunder_boom")) {
+          fs::audio::SpatialSourceParams th{};
+          th.position = fs::Vector3(player_pos_vec3.x + 25.0f,
+                                    player_pos_vec3.y + 32.0f,
+                                    player_pos_vec3.z - 20.0f);
+          th.gain = std::clamp(0.65 + 0.40 * weather_audio.intensity, 0.35, 1.0);
+          th.refDistance = 40.0;
+          th.maxDistance = 600.0;
+          th.enableDoppler = false;
+          audio->playClip3D("sfx_thunder_boom", th);
+        }
+        hud_state.pushKillFeed("[WEATHER] THUNDERSTRIKE");
+      }
 
       const fs::Vector3 eye(
           static_cast<float>(pe_scene.camera->position.x),
@@ -6754,7 +8267,17 @@ struct WebShooterApp {
           static_cast<float>(cam_fwd.y),
           static_cast<float>(cam_fwd.z));
       flashlight.update(eye, fwd, day_night.darkness());
+
+      // Step 11: advance interactive doors/portals, dim unpowered floor lights, evaluate portal culling.
+      interactive_world.step(scaled_dt, &portal_culler);
+      applyFloorPowerLighting();
+      const double cam_fov_rad =
+          std::clamp(pe_scene.camera->fov, 5.0, 175.0) * kPi / 180.0;
+      const double cam_aspect =
+          (pe_scene.camera->aspect > 0.1) ? pe_scene.camera->aspect : 1.7778;
+      portal_visibility = portal_culler.evaluateVisibility(eye, fwd, cam_fov_rad, cam_aspect);
     }
+    pe_scene.syncInteractiveWorld(interactive_world, sim_time_s);
 
     // Smooth squadmate patrol and squad coordinator member sync.
     squadmate_patrol_phase += dt_s * 0.65;
@@ -6978,6 +8501,8 @@ struct WebShooterApp {
     setupStep8Systems(spawn_pos, step8_extra_crates);
     // Step 10: spawn the developer sandbox arena (vault fences, ground weapons, 3P rig).
     setupStep10DevArena(spawn_pos);
+    // Step 11: spawn weather, portal culling, interactive doors/breakers/hazards, and editors.
+    setupStep11World(spawn_pos);
     quest_journal.loadDefaultContracts();
     faction_rep.reset();
     syncStep9UiLists();

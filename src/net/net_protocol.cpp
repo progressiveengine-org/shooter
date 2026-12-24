@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -71,6 +72,25 @@ constexpr std::size_t kMinDetonationBits = 151u;
 
 constexpr std::size_t kMaxWorldEvents = 64u;
 constexpr std::size_t kMinWorldEventBits = 208u;
+
+constexpr std::size_t kMaxChatCallsignBytes = 24u;
+constexpr std::size_t kMaxChatTextBytes = 160u;
+
+[[nodiscard]] std::string sanitizePrintableAscii(std::string_view raw,
+                                                 std::size_t max_len) {
+  std::string clean;
+  clean.reserve(std::min<std::size_t>(raw.size(), max_len));
+  for (char ch : raw) {
+    if (clean.size() >= max_len) {
+      break;
+    }
+    const unsigned char uc = static_cast<unsigned char>(ch);
+    if (uc >= 0x20u && uc <= 0x7Eu) {
+      clean.push_back(ch);
+    }
+  }
+  return clean;
+}
 
 [[nodiscard]] bool exceedsThreshold(double a, double b, double eps) noexcept {
   return !(std::abs(a - b) <= eps);
@@ -209,7 +229,7 @@ bool readPacketHeader(BitReader& in, PacketHeader& out) noexcept {
     return false;
   }
   if (raw_type < static_cast<std::uint8_t>(PacketType::ClientHello) ||
-      raw_type > static_cast<std::uint8_t>(PacketType::ClientWorldAction)) {
+      raw_type > static_cast<std::uint8_t>(PacketType::ChatMessage)) {
     return false;
   }
   out.magic = magic;
@@ -690,7 +710,7 @@ bool decodeWorldEvents(BitReader& in, ServerWorldEventsPacket& out) {
       return false;
     }
     if (raw_kind < static_cast<std::uint8_t>(WorldSyncEventKind::CrateSearched) ||
-        raw_kind > static_cast<std::uint8_t>(WorldSyncEventKind::RespawnRequested)) {
+        raw_kind > static_cast<std::uint8_t>(WorldSyncEventKind::PlayerTradeOffer)) {
       return false;
     }
     WorldSyncEvent ev{};
@@ -709,6 +729,75 @@ bool decodeWorldEvents(BitReader& in, ServerWorldEventsPacket& out) {
     }
     out.events.push_back(ev);
   }
+  return !in.overflow();
+}
+
+void encodeChatMessage(const ChatMessagePacket& p, BitWriter& out) {
+  const std::uint8_t raw_channel = static_cast<std::uint8_t>(p.channel);
+  const std::uint8_t channel = std::min<std::uint8_t>(raw_channel, 2u);
+  out.writeU8(channel);
+  out.writeU64(p.sender_entity_id);
+  out.writeU8(p.sender_team_id);
+
+  const std::string callsign =
+      sanitizePrintableAscii(p.sender_callsign, kMaxChatCallsignBytes);
+  out.writeU8(static_cast<std::uint8_t>(callsign.size()));
+  for (char ch : callsign) {
+    out.writeU8(static_cast<std::uint8_t>(static_cast<unsigned char>(ch)));
+  }
+
+  const std::string text = sanitizePrintableAscii(p.text, kMaxChatTextBytes);
+  out.writeU8(static_cast<std::uint8_t>(text.size()));
+  for (char ch : text) {
+    out.writeU8(static_cast<std::uint8_t>(static_cast<unsigned char>(ch)));
+  }
+}
+
+bool decodeChatMessage(BitReader& in, ChatMessagePacket& out) {
+  out = ChatMessagePacket{};
+  if (in.bitsRemaining() < 8u) {
+    return false;
+  }
+  const std::uint8_t raw_channel = in.readU8();
+  if (in.overflow() || raw_channel > 2u) {
+    return false;
+  }
+  out.channel = static_cast<ChatChannel>(raw_channel);
+  out.sender_entity_id = in.readU64();
+  out.sender_team_id = in.readU8();
+  if (in.overflow()) {
+    return false;
+  }
+
+  const std::uint8_t callsign_len = in.readU8();
+  if (in.overflow() ||
+      static_cast<std::size_t>(callsign_len) > kMaxChatCallsignBytes ||
+      in.bitsRemaining() / 8u < static_cast<std::size_t>(callsign_len)) {
+    return false;
+  }
+  std::string raw_callsign(callsign_len, '\0');
+  for (std::uint8_t i = 0; i < callsign_len; ++i) {
+    raw_callsign[i] = static_cast<char>(in.readU8());
+  }
+  if (in.overflow()) {
+    return false;
+  }
+  out.sender_callsign =
+      sanitizePrintableAscii(raw_callsign, kMaxChatCallsignBytes);
+
+  const std::uint8_t text_len = in.readU8();
+  if (in.overflow() || static_cast<std::size_t>(text_len) > kMaxChatTextBytes ||
+      in.bitsRemaining() / 8u < static_cast<std::size_t>(text_len)) {
+    return false;
+  }
+  std::string raw_text(text_len, '\0');
+  for (std::uint8_t i = 0; i < text_len; ++i) {
+    raw_text[i] = static_cast<char>(in.readU8());
+  }
+  if (in.overflow()) {
+    return false;
+  }
+  out.text = sanitizePrintableAscii(raw_text, kMaxChatTextBytes);
   return !in.overflow();
 }
 

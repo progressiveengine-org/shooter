@@ -273,6 +273,61 @@ void CombatVfxSystem::spawnImpact(const Vec3& point,
   flashes_.push_back(flash);
 }
 
+void CombatVfxSystem::spawnRicochet(const Vec3& point,
+                                    const Vec3& reflect_dir,
+                                    MaterialSurfaceId material) {
+  const Vec3 dir = normalized(reflect_dir, {0.0, 1.0, 0.0});
+  Vec3 t1{};
+  Vec3 t2{};
+  buildTangentBasis(dir, t1, t2);
+
+  int spark_count = 12;
+  if (material == MaterialSurfaceId::SteelRha ||
+      material == MaterialSurfaceId::ArmorCeramic) {
+    spark_count = 14;
+  } else if (material != MaterialSurfaceId::Concrete &&
+             material != MaterialSurfaceId::BrickMasonry) {
+    spark_count = 10;
+  }
+
+  for (int i = 0; i < spark_count; ++i) {
+    if (particles_.size() >= kMaxParticles) {
+      particles_.erase(particles_.begin());
+    }
+    const double angle = (2.0 * 3.14159265358979323846 * static_cast<double>(i)) /
+                         static_cast<double>(spark_count) +
+                         0.35 * nextSigned01();
+    const double spread = 0.14 + 0.38 * (0.5 + 0.5 * nextSigned01());
+    const double lateral = std::sqrt(std::max(0.0, 1.0 - spread * spread));
+    const Vec3 vdir = dir * spread + t1 * (std::cos(angle) * lateral) +
+                      t2 * (std::sin(angle) * lateral);
+    const double speed = 7.5 + 7.5 * (0.5 + 0.5 * nextSigned01());
+
+    VfxParticle p{};
+    p.position = point + dir * 0.02;
+    p.velocity = normalized(vdir, dir) * speed;
+    p.size_m = 0.014 + 0.014 * (0.5 + 0.5 * nextSigned01());
+    p.age_s = 0.0;
+    p.lifetime_s = 0.14 + 0.16 * (0.5 + 0.5 * nextSigned01());
+    p.color_hex = (i % 3 == 0) ? 0xfff6dcu : ((i % 3 == 1) ? 0xffc15cu : 0xff7f24u);
+    p.gravity = true;
+    particles_.push_back(p);
+  }
+
+  // Short hot ricochet flash light.
+  if (flashes_.size() >= 16u) {
+    flashes_.erase(flashes_.begin());
+  }
+  DynamicFlashLight flash{};
+  flash.position = point + dir * 0.05;
+  flash.color_hex = 0xffdf94u;
+  flash.peak_intensity = 4.2;
+  flash.distance_m = 9.0;
+  flash.age_s = 0.0;
+  flash.lifetime_s = 0.07;
+  flashes_.push_back(flash);
+}
+
 void CombatVfxSystem::spawnExplosion(const Vec3& position, double radius_m) {
   const double clamped_r = std::clamp(radius_m, 1.0, 24.0);
 
@@ -377,7 +432,9 @@ void CombatVfxSystem::spawnExplosion(const Vec3& position, double radius_m) {
   flashes_.push_back(flash);
 }
 
-void CombatVfxSystem::addTracer(const Vec3& start, const Vec3& end) {
+void CombatVfxSystem::addTracer(const Vec3& start,
+                                const Vec3& end,
+                                std::uint32_t color_hex) {
   if (tracers_.size() >= kMaxTracers) {
     tracers_.erase(tracers_.begin());
   }
@@ -386,6 +443,7 @@ void CombatVfxSystem::addTracer(const Vec3& start, const Vec3& end) {
   t.end = end;
   t.age_s = 0.0;
   t.lifetime_s = 0.14;
+  t.color_hex = color_hex;
   tracers_.push_back(t);
 }
 
@@ -519,14 +577,18 @@ void CombatVfxSystem::attachToScene(fs::Scene& scene) {
     vfx_group_->add(particle_instanced_);
   }
 
-  // Timed tracer line segments.
+  // Timed tracer line segments with per-tracer vertex colors.
   {
     auto tracer_geo = fs::make<fs::BufferGeometry>();
     auto pos_attr = fs::attr(std::vector<float>{}, 3);
     pos_attr->setDynamic();
+    auto col_attr = fs::attr(std::vector<float>{}, 3);
+    col_attr->setDynamic();
     tracer_geo->setAttribute("position", std::move(pos_attr));
+    tracer_geo->setAttribute("color", std::move(col_attr));
     auto tracer_mat = fs::lineBasic({
-        .color = fs::Color(0xffe27au),
+        .color = fs::Color(0xffffffu),
+        .vertexColors = true,
         .fog = false,
         .name = "vfx_timed_tracers",
     });
@@ -632,10 +694,12 @@ void CombatVfxSystem::syncToScene() {
     }
   }
 
-  // 3) Timed tracer segments.
+  // 3) Timed tracer segments with per-vertex RGB colors.
   if (tracer_lines_ && tracer_lines_->geometry) {
     std::vector<float> pos;
+    std::vector<float> col;
     pos.reserve(tracers_.size() * 6u);
+    col.reserve(tracers_.size() * 6u);
     for (const TimedTracer& t : tracers_) {
       pos.push_back(static_cast<float>(t.start.x));
       pos.push_back(static_cast<float>(t.start.y));
@@ -643,11 +707,24 @@ void CombatVfxSystem::syncToScene() {
       pos.push_back(static_cast<float>(t.end.x));
       pos.push_back(static_cast<float>(t.end.y));
       pos.push_back(static_cast<float>(t.end.z));
+      const fs::Color c(t.color_hex);
+      const float cr = static_cast<float>(c.r);
+      const float cg = static_cast<float>(c.g);
+      const float cb = static_cast<float>(c.b);
+      col.push_back(cr);
+      col.push_back(cg);
+      col.push_back(cb);
+      col.push_back(cr);
+      col.push_back(cg);
+      col.push_back(cb);
     }
     const bool has_tracers = !pos.empty();
     auto pos_attr = fs::attr(std::move(pos), 3);
     pos_attr->setDynamic();
+    auto col_attr = fs::attr(std::move(col), 3);
+    col_attr->setDynamic();
     tracer_lines_->geometry->setAttribute("position", std::move(pos_attr));
+    tracer_lines_->geometry->setAttribute("color", std::move(col_attr));
     tracer_lines_->geometry->boundingBox.reset();
     tracer_lines_->geometry->boundingSphere.reset();
     tracer_lines_->geometry->invalidateLayout();

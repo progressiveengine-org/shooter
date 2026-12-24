@@ -37,6 +37,7 @@ enum class ClusterPacketType : std::uint8_t {
   RouterRemoveEntity = 12,
   CellWorldEventsPush = 13,
   CellWorldEventsSync = 14,
+  CellChatRelay = 15,
 };
 
 struct CellDescriptor {
@@ -285,6 +286,7 @@ class BaseAppRouter {
   void broadcastTopology();
   void broadcastWorldEventsToClientsAndCells(const ServerWorldEventsPacket& pkt,
                                              CellId exclude_cell = kInvalidCellId);
+  void broadcastChatMessage(const ChatMessagePacket& msg);
   void pollClientSocket(double now_s);
   void pollWsSocket(double now_s);
   void pollClusterSocket(double now_s);
