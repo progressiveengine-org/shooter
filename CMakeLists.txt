@@ -66,6 +66,9 @@ if(SH_WASM)
     src/gameplay/map_editor_and_gunsmith.cpp
     src/gameplay/tactical_movement.cpp
     src/gameplay/security_and_events.cpp
+    src/gameplay/gadgets_and_recon.cpp
+    src/gameplay/hideout_craft_market.cpp
+    src/gameplay/squad_ai_and_contracts.cpp
     src/adapters/ecosystem_bridges.cpp
     src/render/combat_vfx.cpp
     src/render/combat_hud.cpp
@@ -183,6 +186,9 @@ add_library(shooter_core STATIC
   src/gameplay/map_editor_and_gunsmith.cpp
   src/gameplay/tactical_movement.cpp
   src/gameplay/security_and_events.cpp
+  src/gameplay/gadgets_and_recon.cpp
+  src/gameplay/hideout_craft_market.cpp
+  src/gameplay/squad_ai_and_contracts.cpp
   src/adapters/ecosystem_bridges.cpp
   src/render/combat_vfx.cpp
   src/render/combat_hud.cpp
@@ -285,6 +291,10 @@ if(SH_TESTS)
       security_and_events_test
       step12_scene_wetness_test
       ecosystem_and_editor_io_test
+      gadgets_and_recon_test
+      hideout_craft_market_test
+      squad_ai_and_contracts_test
+      step13_replay_lod_scene_test
       respawn_navmesh_stealth_test
       cluster_dashboard_test
       mod_pack_test

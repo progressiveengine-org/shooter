@@ -19,19 +19,23 @@
 #include "adapters/ecosystem_bridges.hpp"
 #include "audio/acoustics_env.h"
 #include "audio/spatial3d.h"
+#include "core/replay_timeline.h"
 #include "engine/engine.h"
 #include "engine/gltf.h"
 #include "engine/skinning.h"
 #include "engine/surface_fx.h"
+#include "gameplay/gadgets_and_recon.hpp"
 #include "gameplay/interactive_world.hpp"
 #include "gameplay/inventory_and_modes.hpp"
 #include "gameplay/quests_and_factions.hpp"
 #include "gameplay/safe_zone_and_world.hpp"
 #include "gameplay/security_and_events.hpp"
+#include "gameplay/squad_ai_and_contracts.hpp"
 #include "gameplay/squad_and_tactical.hpp"
 #include "net/net_protocol.hpp"
 #include "platform/audio.h"
 #include "render/third_person_rig.hpp"
+#include "spatial/lod_streamer.h"
 #include "spatial/parkhaus_glb.hpp"
 
 namespace fs {
@@ -136,7 +140,16 @@ struct ShooterPeScene {
   std::vector<GroupPtr> turret_groups;
   GroupPtr airdrop_group;
   MeshPtr airdrop_smoke_mesh;
+  GroupPtr drone_group;
+  std::vector<GroupPtr> tripwire_groups;
+  std::vector<GroupPtr> c4_groups;
+  std::vector<GroupPtr> destructible_light_groups;
+  std::vector<fs::LightPtr> destructible_point_lights;
+  GroupPtr terminal_group;
+  std::vector<GroupPtr> killhouse_groups;
+  render::ThirdPersonCharacterRig allied_squadmate_rig;
   fs::env::SurfaceWetnessSystem wetness_system;
+  fs::spatial::LodChunkStreamer lod_streamer;
   std::unordered_map<EntityId, render::ThirdPersonCharacterRig> remote_player_rigs;
 
   /// Shared geometries for dynamic target, grenade, objective, smoke, ping, and loot meshes.
@@ -230,6 +243,23 @@ struct ShooterPeScene {
 
   /** Synchronizes 3D panning security cameras (with light cones), auto turrets, and descending airdrop crate + smoke pillar. */
   void syncSecurityAndEvents(const gameplay::SecurityAndEventsSystem& sec, double elapsed_s);
+
+  /** Synchronizes 3D FPV drone, laser tripwire mines, sticky C4 packs, and shootable ceiling lights. */
+  void syncGadgetsAndLights(const gameplay::GadgetsAndReconSystem& gadgets, double elapsed_s);
+
+  /** Synchronizes 3D Allied Squadmate (`ALPHA-2`), hackable security terminal, and Killhouse targets. */
+  void syncSquadAndContracts(const gameplay::SquadAiAndContractsSystem& sc,
+                             double elapsed_s,
+                             double dt_s = kFixedDt);
+
+  /** Drives 3D camera, entities, and replay tracers directly from Progressive Engine's `ReplayPlayback`. */
+  void syncFromReplayPlayback(const fs::replay::ReplayPlayback& playback, double dt_s = kFixedDt);
+
+  /** Registers static scene meshes into `fs::spatial::LodChunkStreamer` and returns chunk count. */
+  std::size_t initLodStreaming();
+
+  /** Steps distance-hysteresis LOD streaming relative to `viewer_pos`. */
+  fs::spatial::LodStreamStepResult updateLodStreaming(const Vec3& viewer_pos, double now_s);
 
   /** Registers static world meshes with `SurfaceWetnessSystem` (optional micro-relief normal shader patch). */
   std::size_t initWetnessSurfaces(bool attach_micro_relief = true);

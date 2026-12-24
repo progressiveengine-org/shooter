@@ -2987,6 +2987,945 @@ void ShooterPeScene::syncRemotePlayers3P(
 
 namespace {
 
+std::shared_ptr<fs::Group> buildFpvDroneGroup() {
+  auto group = fs::make<fs::Group>();
+  group->name = "fpv_recon_drone";
+
+  auto mat_carbon = fs::phong({
+      .color = fs::Color(0x20252c),
+      .specular = fs::Color(0x8b96a6),
+      .shininess = 72.0,
+      .name = "drone_carbon_frame",
+  });
+  auto mat_battery = fs::phong({
+      .color = fs::Color(0x3b4654),
+      .specular = fs::Color(0x9daabb),
+      .shininess = 48.0,
+      .name = "drone_battery_pack",
+  });
+  auto mat_rotor = fs::basic({
+      .color = fs::Color(0x9ab0c8),
+      .transparent = true,
+      .opacity = 0.60,
+      .side = fs::Side::Double,
+      .depthWrite = false,
+      .fog = false,
+      .name = "drone_rotor_disc",
+  });
+  auto mat_blade = fs::basic({
+      .color = fs::Color(0xd9e6f7),
+      .fog = false,
+      .name = "drone_rotor_blade",
+  });
+  auto mat_lens = fs::basic({
+      .color = fs::Color(0x22d3ee),
+      .fog = false,
+      .name = "drone_front_camera_lens",
+  });
+
+  // Central carbon body and flight battery pack.
+  group->add(makeSceneBoxMesh({0.0, 0.0, 0.0}, {0.15, 0.055, 0.22}, mat_carbon,
+                              "drone_central_body"),
+             makeSceneBoxMesh({0.0, 0.075, -0.01}, {0.095, 0.028, 0.13}, mat_battery,
+                              "drone_avionics_pack"));
+
+  // Four diagonal rotor arms, motor hubs and spinning rotor discs.
+  const double arm_angles[4] = {0.7853981633974483, 2.356194490192345,
+                                3.9269908169872414, 5.497787143782138};
+  const double spin_dirs[4] = {1.0, -1.0, -1.0, 1.0};
+  for (int i = 0; i < 4; ++i) {
+    const double a = arm_angles[i];
+    const double sx = std::sin(a);
+    const double cz = std::cos(a);
+    auto arm = makeSceneBoxMesh({sx * 0.18, 0.015, cz * 0.18},
+                                {0.020, 0.015, 0.22}, mat_carbon,
+                                "drone_arm_" + std::to_string(i));
+    arm->rotation.set(0.0, a, 0.0);
+    group->add(arm);
+
+    const double mx = sx * 0.34;
+    const double mz = cz * 0.34;
+    group->add(makeSceneCylinderY(0.028, 0.032, 0.065, {mx, 0.025, mz}, mat_carbon,
+                                  "drone_motor_" + std::to_string(i), 10));
+
+    auto rotor = fs::make<fs::Group>();
+    rotor->name = "drone_rotor_" + std::to_string(i);
+    rotor->position.set(mx, 0.068, mz);
+    auto disc = makeSceneCylinderY(0.155, 0.155, 0.008, {0.0, 0.0, 0.0}, mat_rotor,
+                                   "drone_rotor_disc_" + std::to_string(i), 14);
+    disc->castShadow = false;
+    auto blade = makeSceneBoxMesh({0.0, 0.006, 0.0}, {0.145, 0.004, 0.012}, mat_blade,
+                                  "drone_rotor_blade_" + std::to_string(i), false);
+    rotor->add(disc, blade);
+    rotor->userData["spin_dir"] = spin_dirs[i];
+    group->add(rotor);
+  }
+
+  // Front camera gimbal and cyan lens facing forward (-Z).
+  auto lens = makeSceneCylinderZ(0.032, 0.055, {0.0, -0.025, -0.265}, mat_lens,
+                                 "drone_camera_lens", 12);
+  lens->castShadow = false;
+  group->add(makeSceneBoxMesh({0.0, -0.025, -0.22}, {0.068, 0.050, 0.050}, mat_carbon,
+                              "drone_camera_gimbal"),
+             lens);
+
+  return group;
+}
+
+std::shared_ptr<fs::Group> buildTripwireMineGroup() {
+  auto group = fs::make<fs::Group>();
+  group->name = "tripwire_mine_group";
+
+  auto mat_olive = fs::phong({
+      .color = fs::Color(0x4b5f32),
+      .specular = fs::Color(0x8c9b74),
+      .shininess = 36.0,
+      .name = "tripwire_olive_body",
+  });
+  auto mat_amber = fs::basic({
+      .color = fs::Color(0xd29922),
+      .fog = false,
+      .name = "tripwire_hazard_band",
+  });
+  auto mat_led = fs::basic({
+      .color = fs::Color(0xff2d2d),
+      .fog = false,
+      .name = "tripwire_armed_led",
+  });
+  auto mat_beam = fs::basic({
+      .color = fs::Color(0xff2a2a),
+      .transparent = true,
+      .opacity = 0.82,
+      .depthWrite = false,
+      .fog = false,
+      .blending = fs::Blending::Additive,
+      .name = "tripwire_laser_beam",
+  });
+
+  // Olive mine emitter body at local origin (anchor_pos).
+  group->add(
+      makeSceneBoxMesh({0.0, 0.0, 0.0}, {0.11, 0.065, 0.08}, mat_olive, "tripwire_body"),
+      makeSceneBoxMesh({0.0, 0.0, -0.085}, {0.095, 0.020, 0.012}, mat_amber,
+                       "tripwire_emitter_band", false));
+  auto led = makeSceneSphere(0.022, {0.0, 0.078, 0.0}, mat_led, "tripwire_status_led", 10, 8);
+  led->castShadow = false;
+  group->add(led);
+
+  // Unit-length laser beam extending along local +Z from 0 to 1.
+  auto beam_geo = fs::cylinderGeometry(0.014, 0.014, 1.0, 8, 1, false);
+  beam_geo->rotateX(kHalfPi);
+  beam_geo->translate(0.0, 0.0, 0.5);
+  auto beam = fs::make<fs::Mesh>(beam_geo, mat_beam);
+  beam->name = "tripwire_laser_beam";
+  beam->castShadow = false;
+  beam->receiveShadow = false;
+  group->add(beam);
+
+  return group;
+}
+
+std::shared_ptr<fs::Group> buildRemoteC4Group() {
+  auto group = fs::make<fs::Group>();
+  group->name = "remote_c4_group";
+
+  auto mat_brick = fs::phong({
+      .color = fs::Color(0x1d2128),
+      .specular = fs::Color(0x6e7a88),
+      .shininess = 38.0,
+      .name = "remote_c4_dark_brick",
+  });
+  auto mat_strap = fs::lambert({
+      .color = fs::Color(0x7c6a2c),
+      .name = "remote_c4_strap",
+  });
+  auto mat_led = fs::basic({
+      .color = fs::Color(0xff2d2d),
+      .fog = false,
+      .name = "remote_c4_pulsing_led",
+  });
+
+  // Dark explosive brick with adhesive backing strap.
+  group->add(
+      makeSceneBoxMesh({0.0, 0.045, 0.0}, {0.12, 0.045, 0.08}, mat_brick,
+                       "remote_c4_brick"),
+      makeSceneBoxMesh({0.0, 0.045, 0.0}, {0.125, 0.018, 0.085}, mat_strap,
+                       "remote_c4_strap", false));
+  auto led = makeSceneSphere(0.028, {0.055, 0.095, -0.025}, mat_led,
+                             "remote_c4_led", 10, 8);
+  led->castShadow = false;
+  group->add(led);
+  return group;
+}
+
+std::shared_ptr<fs::Group> buildDestructibleLightGroup(std::uint32_t color_hex) {
+  auto group = fs::make<fs::Group>();
+  group->name = "destructible_light_group";
+
+  auto mat_housing = fs::phong({
+      .color = fs::Color(0x333a44),
+      .specular = fs::Color(0x9aa6b5),
+      .shininess = 56.0,
+      .name = "ceiling_light_metal_housing",
+  });
+  auto mat_diffuser = fs::phong({
+      .color = fs::Color(color_hex),
+      .emissive = fs::Color(color_hex),
+      .emissiveIntensity = 1.5,
+      .specular = fs::Color(0xffffff),
+      .shininess = 80.0,
+      .name = "ceiling_light_emissive_diffuser",
+  });
+  auto mat_mount = fs::phong({
+      .color = fs::Color(0x262c34),
+      .specular = fs::Color(0x6f7b88),
+      .shininess = 40.0,
+      .name = "ceiling_light_mount_bracket",
+  });
+
+  // 0: metal housing. 1: glowing emissive glass diffuser tube. 2-3: mounting brackets.
+  group->add(makeSceneBoxMesh({0.0, 0.075, 0.0}, {0.46, 0.045, 0.17}, mat_housing,
+                              "ceiling_light_housing"));
+  group->add(makeSceneBoxMesh({0.0, 0.0, 0.0}, {0.38, 0.035, 0.125}, mat_diffuser,
+                              "ceiling_light_diffuser", false));
+  group->add(makeSceneBoxMesh({-0.40, 0.12, 0.0}, {0.04, 0.02, 0.20}, mat_mount,
+                              "ceiling_light_mount_left"),
+             makeSceneBoxMesh({0.40, 0.12, 0.0}, {0.04, 0.02, 0.20}, mat_mount,
+                              "ceiling_light_mount_right"));
+  return group;
+}
+
+std::shared_ptr<fs::Group> buildSecurityTerminalGroup() {
+  auto group = fs::make<fs::Group>();
+  group->name = "security_terminal_group";
+
+  auto mat_frame = fs::phong({
+      .color = fs::Color(0x2f3640),
+      .specular = fs::Color(0x9aa6b8),
+      .shininess = 52.0,
+      .name = "terminal_armored_frame",
+  });
+  auto mat_panel = fs::lambert({
+      .color = fs::Color(0x1b2028),
+      .name = "terminal_keypad_panel",
+  });
+  auto mat_screen = fs::basic({
+      .color = fs::Color(0x22d3ee),
+      .fog = false,
+      .name = "terminal_glowing_screen",
+  });
+  auto mat_strip = fs::basic({
+      .color = fs::Color(0x22d3ee),
+      .fog = false,
+      .name = "terminal_status_strip",
+  });
+
+  // 0: kiosk pedestal with keypad deck.
+  group->add(
+      makeSceneBoxMesh({0.0, 0.42, 0.0}, {0.36, 0.42, 0.22}, mat_frame, "terminal_pedestal"),
+      makeSceneBoxMesh({0.0, 0.42, -0.225}, {0.28, 0.14, 0.015}, mat_panel,
+                       "terminal_keypad_deck", false));
+  // 1: angled screen head carrying glowing screen (child 1).
+  auto head = fs::make<fs::Group>();
+  head->name = "terminal_screen_head";
+  head->position.set(0.0, 1.02, 0.02);
+  head->rotation.set(-0.24, 0.0, 0.0);
+  head->add(makeSceneBoxMesh({0.0, 0.0, 0.0}, {0.36, 0.24, 0.08}, mat_frame,
+                             "terminal_screen_housing"));
+  head->add(makeSceneBoxMesh({0.0, 0.0, -0.088}, {0.28, 0.17, 0.012}, mat_screen,
+                             "terminal_glowing_screen", false));
+  group->add(head);
+
+  // 2: status light strip above the screen.
+  group->add(makeSceneBoxMesh({0.0, 1.30, -0.01}, {0.30, 0.03, 0.03}, mat_strip,
+                              "terminal_status_strip", false));
+  return group;
+}
+
+std::shared_ptr<fs::Group> buildKillhouseTargetGroup() {
+  auto group = fs::make<fs::Group>();
+  group->name = "killhouse_target_group";
+
+  auto mat_steel = fs::phong({
+      .color = fs::Color(0x4b5563),
+      .specular = fs::Color(0xb5c0cf),
+      .shininess = 54.0,
+      .name = "killhouse_steel_stand",
+  });
+  auto mat_plate = fs::phong({
+      .color = fs::Color(0xf97316),
+      .specular = fs::Color(0xffd0b0),
+      .shininess = 36.0,
+      .name = "killhouse_silhouette_plate",
+  });
+
+  // 0: base foot, 1: vertical post, 2: torso silhouette plate, 3: silhouette head disc.
+  group->add(
+      makeSceneBoxMesh({0.0, 0.03, 0.0}, {0.30, 0.03, 0.18}, mat_steel,
+                       "killhouse_base_foot"),
+      makeSceneBoxMesh({0.0, 0.28, 0.0}, {0.035, 0.24, 0.035}, mat_steel,
+                       "killhouse_stand_post"));
+  group->add(makeSceneBoxMesh({0.0, 0.96, 0.0}, {0.29, 0.46, 0.018}, mat_plate,
+                              "killhouse_silhouette_torso"));
+  auto head = makeSceneSphere(0.145, {0.0, 1.54, 0.0}, mat_plate,
+                              "killhouse_silhouette_head", 12, 10);
+  head->scale.set(1.0, 1.15, 0.25);
+  group->add(head);
+
+  return group;
+}
+
+bool isSkippedLodNode(const fs::Object3D& obj, const GroupPtr& dynamic_group) {
+  if (dynamic_group && &obj == dynamic_group.get()) {
+    return true;
+  }
+  if (obj.type == fs::ObjectType::Light || obj.type == fs::ObjectType::Camera ||
+      obj.type == fs::ObjectType::Sprite || obj.type == fs::ObjectType::Line ||
+      obj.type == fs::ObjectType::LineSegments || obj.type == fs::ObjectType::Points ||
+      obj.type == fs::ObjectType::SkinnedMesh) {
+    return true;
+  }
+  std::string nm = obj.name;
+  for (char& c : nm) {
+    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  }
+  const char* const skip_tokens[] = {
+      "dynamic", "sky", "dome", "vfx", "third_person", "operator", "viewmodel",
+      "rig", "player", "loot_prop"};
+  for (const char* token : skip_tokens) {
+    if (nm.find(token) != std::string::npos) {
+      return true;
+    }
+  }
+  return false;
+}
+
+}  // namespace
+
+void ShooterPeScene::syncGadgetsAndLights(
+    const gameplay::GadgetsAndReconSystem& gadgets, double elapsed_s) {
+  if (!scene || !dynamic_group) {
+    return;
+  }
+  const double now_s = std::isfinite(elapsed_s) ? elapsed_s : 0.0;
+
+  // 1) FPV Recon Drone quadcopter.
+  if (!drone_group) {
+    drone_group = buildFpvDroneGroup();
+    dynamic_group->add(drone_group);
+  }
+  {
+    const gameplay::FpvReconDrone& d = gadgets.drone();
+    drone_group->visible = d.active;
+    drone_group->userData["active"] = d.active ? 1.0 : 0.0;
+    drone_group->userData["battery_ratio"] = d.battery_ratio;
+    drone_group->userData["spotted_count"] =
+        static_cast<double>(d.spotted_entities.size());
+    if (d.active) {
+      drone_group->position.set(d.position.x, d.position.y, d.position.z);
+      drone_group->rotation.order(fs::Euler::YXZ);
+      drone_group->rotation.set(d.pitch_rad, d.yaw_rad, 0.0);
+      for (const auto& child : drone_group->children) {
+        if (!child || child->name.rfind("drone_rotor_", 0) != 0) {
+          continue;
+        }
+        const double dir =
+            (child->userData.count("spin_dir") > 0) ? child->userData["spin_dir"] : 1.0;
+        child->rotation.set(0.0, now_s * 28.0 * dir, 0.0);
+      }
+    }
+  }
+
+  // 2) Laser Tripwire Mines.
+  {
+    const auto& tripwires = gadgets.tripwires();
+    if (tripwire_groups.size() != tripwires.size()) {
+      for (auto& existing : tripwire_groups) {
+        if (existing) {
+          existing->removeFromParent();
+        }
+      }
+      tripwire_groups.clear();
+      tripwire_groups.reserve(tripwires.size());
+      for (std::size_t i = 0; i < tripwires.size(); ++i) {
+        auto grp = buildTripwireMineGroup();
+        grp->name = "tripwire_mine_" + std::to_string(i);
+        dynamic_group->add(grp);
+        tripwire_groups.push_back(std::move(grp));
+      }
+    }
+    for (std::size_t i = 0; i < tripwires.size(); ++i) {
+      const gameplay::TripwireMine& mine = tripwires[i];
+      auto& grp = tripwire_groups[i];
+      if (!grp) {
+        continue;
+      }
+      grp->visible = !mine.detonated;
+      grp->position.set(mine.anchor_pos.x, mine.anchor_pos.y, mine.anchor_pos.z);
+      grp->rotation.set(0.0, 0.0, 0.0);
+      grp->scale.set(1.0, 1.0, 1.0);
+      grp->userData["mine_id"] = static_cast<double>(mine.mine_id);
+      grp->userData["armed"] = mine.armed ? 1.0 : 0.0;
+      grp->userData["detonated"] = mine.detonated ? 1.0 : 0.0;
+
+      if (grp->children.size() >= 4u && grp->children[3]) {
+        fs::Object3D& beam = *grp->children[3];
+        const Vec3 delta = mine.beam_end_pos - mine.anchor_pos;
+        const double dist = length(delta);
+        const bool beam_visible = !mine.detonated && mine.armed && dist > 0.02;
+        beam.visible = beam_visible;
+        if (beam_visible) {
+          const Vec3 fwd = delta * (1.0 / dist);
+          const double yaw = std::atan2(fwd.x, fwd.z);
+          const double pitch = -std::asin(std::clamp(fwd.y, -1.0, 1.0));
+          beam.rotation.order(fs::Euler::YXZ);
+          beam.rotation.set(pitch, yaw, 0.0);
+          beam.scale.set(1.0, 1.0, dist);
+          if (auto beam_mesh = std::dynamic_pointer_cast<fs::Mesh>(grp->children[3])) {
+            if (beam_mesh->material) {
+              const double pulse =
+                  0.5 + 0.5 * std::sin(now_s * 10.0 + static_cast<double>(i) * 1.1);
+              beam_mesh->material->opacity = 0.68 + 0.20 * pulse;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // 3) Remote C4 Charges.
+  {
+    const auto& charges = gadgets.c4Charges();
+    if (c4_groups.size() != charges.size()) {
+      for (auto& existing : c4_groups) {
+        if (existing) {
+          existing->removeFromParent();
+        }
+      }
+      c4_groups.clear();
+      c4_groups.reserve(charges.size());
+      for (std::size_t i = 0; i < charges.size(); ++i) {
+        auto grp = buildRemoteC4Group();
+        grp->name = "remote_c4_" + std::to_string(i);
+        dynamic_group->add(grp);
+        c4_groups.push_back(std::move(grp));
+      }
+    }
+    for (std::size_t i = 0; i < charges.size(); ++i) {
+      const gameplay::RemoteC4Charge& c4 = charges[i];
+      auto& grp = c4_groups[i];
+      if (!grp) {
+        continue;
+      }
+      grp->visible = !c4.detonated;
+      grp->position.set(c4.position.x, c4.position.y, c4.position.z);
+      grp->scale.set(1.0, 1.0, 1.0);
+      const Vec3 n = normalized(c4.surface_normal, {0.0, 1.0, 0.0});
+      fs::Quaternion q;
+      q.setFromUnitVectors(fs::Vector3(0.0, 1.0, 0.0), fs::Vector3(n.x, n.y, n.z));
+      grp->quaternion.copy(q);
+      grp->userData["charge_id"] = static_cast<double>(c4.charge_id);
+      grp->userData["armed"] = c4.armed ? 1.0 : 0.0;
+      grp->userData["detonated"] = c4.detonated ? 1.0 : 0.0;
+
+      if (grp->children.size() >= 3u && grp->children[2]) {
+        if (auto led = std::dynamic_pointer_cast<fs::Mesh>(grp->children[2])) {
+          const double freq = c4.armed ? 14.0 : 4.0;
+          const double pulse =
+              0.5 + 0.5 * std::sin(now_s * freq + static_cast<double>(c4.charge_id) * 1.3);
+          const double s = 0.85 + 0.45 * pulse;
+          led->scale.set(s, s, s);
+          if (led->material) {
+            led->material->color.set(1.0, 0.18 + 0.52 * pulse, 0.05);
+          }
+        }
+      }
+    }
+  }
+
+  // 4) Destructible Ceiling Lights with real PointLights.
+  {
+    const auto& lights = gadgets.lights();
+    if (destructible_light_groups.size() != lights.size() ||
+        destructible_point_lights.size() != lights.size()) {
+      for (auto& existing : destructible_light_groups) {
+        if (existing) {
+          existing->removeFromParent();
+        }
+      }
+      for (auto& existing_light : destructible_point_lights) {
+        if (existing_light) {
+          existing_light->removeFromParent();
+        }
+      }
+      destructible_light_groups.clear();
+      destructible_point_lights.clear();
+      destructible_light_groups.reserve(lights.size());
+      destructible_point_lights.reserve(lights.size());
+      for (std::size_t i = 0; i < lights.size(); ++i) {
+        const gameplay::DestructibleLightFixture& l = lights[i];
+        auto grp = buildDestructibleLightGroup(l.color_hex);
+        grp->name = "destructible_light_" + std::to_string(i);
+        dynamic_group->add(grp);
+        destructible_light_groups.push_back(std::move(grp));
+
+        auto pl = fs::pointLight(fs::Color(l.color_hex), l.base_intensity, l.radius_m, 2.0);
+        pl->name = "destructible_point_light_" + std::to_string(i);
+        pl->position.set(l.position.x, l.position.y - 0.18, l.position.z);
+        dynamic_group->add(pl);
+        destructible_point_lights.push_back(std::move(pl));
+      }
+    }
+
+    for (std::size_t i = 0; i < lights.size(); ++i) {
+      const gameplay::DestructibleLightFixture& l = lights[i];
+      auto& grp = destructible_light_groups[i];
+      auto& pl = destructible_point_lights[i];
+      if (!grp || !pl) {
+        continue;
+      }
+      grp->visible = true;
+      grp->position.set(l.position.x, l.position.y, l.position.z);
+      grp->rotation.set(0.0, 0.0, 0.0);
+      grp->scale.set(1.0, 1.0, 1.0);
+      grp->userData["light_id"] = static_cast<double>(l.light_id);
+      grp->userData["floor_index"] = static_cast<double>(l.floor_index);
+      grp->userData["destroyed"] = l.destroyed ? 1.0 : 0.0;
+      grp->userData["base_intensity"] = l.base_intensity;
+
+      pl->position.set(l.position.x, l.position.y - 0.18, l.position.z);
+      if (l.destroyed) {
+        pl->intensity = 0.0;
+        pl->visible = false;
+        if (grp->children.size() >= 2u && grp->children[1]) {
+          grp->children[1]->scale.set(1.0, 0.35, 0.85);
+          if (auto diffuser = std::dynamic_pointer_cast<fs::Mesh>(grp->children[1])) {
+            if (diffuser->material) {
+              diffuser->material->color.setHex(0x33373du);
+              diffuser->material->emissive.setHex(0x000000u);
+              diffuser->material->emissiveIntensity = 0.0;
+            }
+          }
+        }
+      } else {
+        const double flicker =
+            0.97 + 0.03 * std::sin(now_s * 5.3 + static_cast<double>(i) * 1.7);
+        pl->visible = true;
+        pl->color.setHex(l.color_hex);
+        pl->intensity = l.base_intensity * flicker;
+        pl->distance = l.radius_m;
+        if (grp->children.size() >= 2u && grp->children[1]) {
+          grp->children[1]->scale.set(1.0, 1.0, 1.0);
+          if (auto diffuser = std::dynamic_pointer_cast<fs::Mesh>(grp->children[1])) {
+            if (diffuser->material) {
+              diffuser->material->color.setHex(l.color_hex);
+              diffuser->material->emissive.setHex(l.color_hex);
+              diffuser->material->emissiveIntensity = 1.45 * flicker;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  dynamic_group->updateMatrixWorld(true);
+}
+
+void ShooterPeScene::syncSquadAndContracts(
+    const gameplay::SquadAiAndContractsSystem& sc,
+    double elapsed_s,
+    double dt_s) {
+  if (!scene || !dynamic_group) {
+    return;
+  }
+  const double now_s = std::isfinite(elapsed_s) ? elapsed_s : 0.0;
+  const double dt = std::isfinite(dt_s) ? std::clamp(dt_s, 0.0, 0.1) : kFixedDt;
+
+  // 1) Allied Squadmate (ALPHA-2) third-person rig.
+  {
+    const gameplay::AlliedSquadmate& ally = sc.squadmate();
+    if (!allied_squadmate_rig.isInitialized() && ally.active) {
+      allied_squadmate_rig.init(scene);
+    }
+    if (allied_squadmate_rig.isInitialized()) {
+      const bool alive = ally.active && ally.alive;
+      const double horiz_speed =
+          alive ? std::hypot(ally.velocity.x, ally.velocity.z) : 0.0;
+      double& phase = dynamic_group->userData["allied_walk_phase"];
+      if (alive && horiz_speed > 0.05) {
+        phase += horiz_speed * dt * 2.4;
+      }
+      render::ThirdPersonPoseInput pose{};
+      pose.position = ally.position;
+      pose.yaw_rad = std::isfinite(ally.yaw_rad) ? ally.yaw_rad : 0.0;
+      pose.pitch_rad = std::isfinite(ally.pitch_rad) ? ally.pitch_rad : 0.0;
+      pose.horiz_speed_mps = horiz_speed;
+      pose.walk_phase_rad = phase;
+      pose.stance = Stance::Standing;
+      pose.grounded = true;
+      pose.aiming_ads = false;
+      pose.visible = alive;
+      if (alive) {
+        pose.carried_weapons.push_back(gameplay::CarriedWeaponEntry{
+            1, gameplay::WeaponMountSlot::ActiveHands, "CARBINE 5.56"});
+      }
+      allied_squadmate_rig.update(pose, dt);
+    }
+  }
+
+  // 2) Hackable Security Terminal kiosk.
+  {
+    if (!terminal_group) {
+      terminal_group = buildSecurityTerminalGroup();
+      dynamic_group->add(terminal_group);
+    }
+    const gameplay::RaidContractState& contract = sc.contract();
+    const bool visible = (contract.stage != gameplay::RaidContractStage::Inactive);
+    terminal_group->visible = visible;
+    terminal_group->position.set(contract.terminal_pos.x,
+                                 contract.terminal_pos.y,
+                                 contract.terminal_pos.z);
+    terminal_group->rotation.set(0.0, 0.0, 0.0);
+    terminal_group->scale.set(1.0, 1.0, 1.0);
+    terminal_group->userData["stage"] = static_cast<double>(contract.stage);
+    terminal_group->userData["hack_elapsed_s"] = contract.hack_elapsed_s;
+
+    if (visible) {
+      std::uint32_t screen_hex = 0x22d3eeu;  // cyan idle
+      double pulse = 0.25 + 0.25 * std::sin(now_s * 2.4);
+      if (contract.stage == gameplay::RaidContractStage::HackTerminal) {
+        screen_hex = 0xffb020u;  // pulsing amber during hack
+        pulse = 0.5 + 0.5 * std::sin(now_s * 9.0);
+      } else if (contract.stage == gameplay::RaidContractStage::ExtractRooftop ||
+                 contract.stage == gameplay::RaidContractStage::Completed) {
+        screen_hex = 0x10b981u;  // emerald when extract ready or completed
+        pulse = 0.35 + 0.25 * std::sin(now_s * 3.5);
+      }
+
+      auto updateScreenMesh = [&](fs::Mesh* mesh, double scale_y) {
+        if (!mesh) {
+          return;
+        }
+        mesh->scale.set(1.0, scale_y, 1.0);
+        if (mesh->material) {
+          mesh->material->color.setHex(screen_hex);
+          mesh->material->opacity = 0.78 + 0.22 * pulse;
+        }
+      };
+      if (terminal_group->children.size() >= 2u && terminal_group->children[1] &&
+          terminal_group->children[1]->children.size() >= 2u) {
+        updateScreenMesh(
+            dynamic_cast<fs::Mesh*>(terminal_group->children[1]->children[1].get()),
+            1.0 + 0.05 * pulse);
+      }
+      if (terminal_group->children.size() >= 3u) {
+        updateScreenMesh(
+            dynamic_cast<fs::Mesh*>(terminal_group->children[2].get()),
+            1.0 + 0.15 * pulse);
+      }
+    }
+  }
+
+  // 3) Killhouse Targets (hostile red/orange vs no-shoot sky blue; tip back on hit).
+  {
+    const auto& targets = sc.killhouse().targets;
+    if (killhouse_groups.size() != targets.size()) {
+      for (auto& existing : killhouse_groups) {
+        if (existing) {
+          existing->removeFromParent();
+        }
+      }
+      killhouse_groups.clear();
+      killhouse_groups.reserve(targets.size());
+      for (std::size_t i = 0; i < targets.size(); ++i) {
+        auto grp = buildKillhouseTargetGroup();
+        grp->name = "killhouse_target_" + std::to_string(i);
+        dynamic_group->add(grp);
+        killhouse_groups.push_back(std::move(grp));
+      }
+    }
+    for (std::size_t i = 0; i < targets.size(); ++i) {
+      const gameplay::KillhouseTarget& t = targets[i];
+      auto& grp = killhouse_groups[i];
+      if (!grp) {
+        continue;
+      }
+      grp->visible = true;
+      grp->position.set(t.position.x, t.position.y, t.position.z);
+      grp->rotation.set(t.hit ? -1.45 : 0.0, 0.0, 0.0);
+      grp->scale.set(1.0, 1.0, 1.0);
+      grp->userData["target_id"] = static_cast<double>(t.target_id);
+      grp->userData["is_no_shoot"] = t.is_no_shoot ? 1.0 : 0.0;
+      grp->userData["hit"] = t.hit ? 1.0 : 0.0;
+
+      const std::uint32_t plate_hex = t.is_no_shoot ? 0x38bdf8u : 0xf97316u;
+      if (grp->children.size() >= 3u && grp->children[2]) {
+        if (auto plate = std::dynamic_pointer_cast<fs::Mesh>(grp->children[2])) {
+          if (plate->material) {
+            plate->material->color.setHex(plate_hex);
+          }
+        }
+      }
+    }
+  }
+
+  dynamic_group->updateMatrixWorld(true);
+}
+
+void ShooterPeScene::syncFromReplayPlayback(const fs::replay::ReplayPlayback& playback,
+                                            double dt_s) {
+  if (!playback.active() || !camera || !scene) {
+    return;
+  }
+  const double dt = std::isfinite(dt_s) ? std::clamp(dt_s, 0.0, 0.1) : kFixedDt;
+  auto finiteOr = [](float v, double fallback) {
+    return std::isfinite(v) ? static_cast<double>(v) : fallback;
+  };
+
+  const fs::replay::Pose7 pose = playback.sampleSubjectPose();
+  const double px = finiteOr(pose[0], 0.0);
+  const double py = finiteOr(pose[1], 0.0);
+  const double pz = finiteOr(pose[2], 0.0);
+
+  fs::Quaternion subject_q(finiteOr(pose[3], 0.0),
+                           finiteOr(pose[4], 0.0),
+                           finiteOr(pose[5], 0.0),
+                           finiteOr(pose[6], 1.0));
+  if (!(subject_q.lengthSq() > 1e-12) || !std::isfinite(subject_q.lengthSq())) {
+    subject_q.identity();
+  } else {
+    subject_q.normalize();
+  }
+
+  // 1) Replay camera positioning across all three camera modes.
+  double target_fov = 75.0;
+  switch (playback.cameraMode()) {
+    case fs::replay::ReplayCameraMode::FirstPerson: {
+      camera->position.set(px, py + 1.62, pz);
+      camera->rotation.order(fs::Euler::YXZ);
+      camera->rotation.setFromQuaternion(subject_q);
+      break;
+    }
+    case fs::replay::ReplayCameraMode::FollowBehind: {
+      fs::Vector3 fwd(0.0, 0.0, -1.0);
+      fwd.applyQuaternion(subject_q);
+      double fx = fwd.x;
+      double fz = fwd.z;
+      const double hlen = std::hypot(fx, fz);
+      if (hlen > 1e-6 && std::isfinite(hlen)) {
+        fx /= hlen;
+        fz /= hlen;
+      } else {
+        fx = 0.0;
+        fz = -1.0;
+      }
+      camera->position.set(px - fx * 4.2, py + 2.2, pz - fz * 4.2);
+      camera->lookAt(px, py + 1.20, pz);
+      break;
+    }
+    case fs::replay::ReplayCameraMode::FreeCam: {
+      const auto& fcp = playback.free_cam_pos;
+      const double cx = std::isfinite(fcp[0]) ? fcp[0] : 0.0;
+      const double cy = std::isfinite(fcp[1]) ? fcp[1] : 2.5;
+      const double cz = std::isfinite(fcp[2]) ? fcp[2] : 8.0;
+      const double yaw =
+          std::isfinite(playback.free_cam_yaw_rad) ? playback.free_cam_yaw_rad : 0.0;
+      const double pitch =
+          std::isfinite(playback.free_cam_pitch_rad) ? playback.free_cam_pitch_rad : 0.0;
+      camera->position.set(cx, cy, cz);
+      camera->rotation.order(fs::Euler::YXZ);
+      camera->rotation.set(std::clamp(pitch, -1.48, 1.48), yaw, 0.0);
+      target_fov = 70.0;
+      break;
+    }
+  }
+  if (std::abs(camera->fov - target_fov) > 1e-4) {
+    camera->fov = target_fov;
+    camera->updateProjectionMatrix();
+  }
+  camera->updateMatrixWorld(true);
+
+  // 2) Interpolated replay entities rendered via articulated 3rd-person rigs.
+  const std::vector<fs::replay::ReplayEntitySample> entities = playback.sampleEntities();
+  auto buildReplayLoadout = []() {
+    std::vector<gameplay::CarriedWeaponEntry> carried;
+    carried.reserve(2u);
+    carried.push_back(gameplay::CarriedWeaponEntry{
+        1, gameplay::WeaponMountSlot::ActiveHands, "CARBINE 5.56"});
+    carried.push_back(gameplay::CarriedWeaponEntry{
+        6, gameplay::WeaponMountSlot::BackLeft, "SMG 9MM"});
+    return carried;
+  };
+
+  std::vector<EntityId> active_ids;
+  active_ids.reserve(entities.size());
+  for (const fs::replay::ReplayEntitySample& ent : entities) {
+    active_ids.push_back(ent.entity_id);
+    auto it = remote_player_rigs.find(ent.entity_id);
+    if (it == remote_player_rigs.end()) {
+      render::ThirdPersonCharacterRig rig{};
+      rig.init(scene);
+      it = remote_player_rigs.emplace(ent.entity_id, std::move(rig)).first;
+    }
+
+    const std::string id_str = std::to_string(ent.entity_id);
+    const std::string key_px = "replay_prev_x_" + id_str;
+    const std::string key_pz = "replay_prev_z_" + id_str;
+    const std::string key_phase = "replay_phase_" + id_str;
+
+    const double ex = finiteOr(ent.pose[0], 0.0);
+    const double ey = finiteOr(ent.pose[1], 0.0);
+    const double ez = finiteOr(ent.pose[2], 0.0);
+    const bool alive = ent.alive && std::isfinite(ent.health) && ent.health > 0.0f;
+
+    double speed_mps = 0.0;
+    double& phase = scene->userData[key_phase];
+    const auto prev_x_it = scene->userData.find(key_px);
+    const auto prev_z_it = scene->userData.find(key_pz);
+    if (prev_x_it != scene->userData.end() && prev_z_it != scene->userData.end()) {
+      const double dx = ex - prev_x_it->second;
+      const double dz = ez - prev_z_it->second;
+      const double dist_xz = std::hypot(dx, dz);
+      if (alive && dist_xz > 1e-4 && dist_xz < 10.0) {
+        phase += dist_xz * 2.4;
+        if (dt > 1e-4) {
+          speed_mps = std::clamp(dist_xz / dt, 0.0, 12.0);
+        }
+      }
+    }
+    scene->userData[key_px] = ex;
+    scene->userData[key_pz] = ez;
+
+    const std::uint8_t raw_stance = ent.stance;
+    const Stance stance = (raw_stance <= 2u)
+                              ? static_cast<Stance>(raw_stance)
+                              : Stance::Standing;
+
+    render::ThirdPersonPoseInput tp_pose{};
+    tp_pose.position = Vec3{ex, ey, ez};
+    tp_pose.yaw_rad = std::isfinite(ent.yaw_rad) ? static_cast<double>(ent.yaw_rad) : 0.0;
+    tp_pose.pitch_rad =
+        std::isfinite(ent.pitch_rad) ? static_cast<double>(ent.pitch_rad) : 0.0;
+    tp_pose.horiz_speed_mps = alive ? speed_mps : 0.0;
+    tp_pose.walk_phase_rad = phase;
+    tp_pose.stance = stance;
+    tp_pose.grounded = true;
+    tp_pose.aiming_ads = false;
+    tp_pose.visible = alive;
+    tp_pose.carried_weapons = buildReplayLoadout();
+
+    it->second.update(tp_pose, dt);
+  }
+
+  // Hide and remove rigs for entities absent from the current replay sample.
+  for (auto it = remote_player_rigs.begin(); it != remote_player_rigs.end();) {
+    if (std::find(active_ids.begin(), active_ids.end(), it->first) == active_ids.end()) {
+      render::ThirdPersonPoseInput hidden_pose{};
+      hidden_pose.visible = false;
+      hidden_pose.horiz_speed_mps = 0.0;
+      hidden_pose.carried_weapons = buildReplayLoadout();
+      it->second.update(hidden_pose, dt);
+      const std::string id_str = std::to_string(it->first);
+      scene->userData.erase("replay_prev_x_" + id_str);
+      scene->userData.erase("replay_prev_z_" + id_str);
+      scene->userData.erase("replay_phase_" + id_str);
+      it = remote_player_rigs.erase(it);
+    } else {
+      ++it;
+    }
+  }
+
+  // 3) Draw recent replay tracers into the ballistic tracer LineSegments.
+  if (tracer_lines && tracer_lines->geometry) {
+    const std::vector<fs::replay::ReplayTracerSample> tracers =
+        playback.sampleRecentTracers(0.35);
+    std::vector<float> tracer_pos;
+    tracer_pos.reserve(tracers.size() * 6u);
+    for (const fs::replay::ReplayTracerSample& tr : tracers) {
+      if (!std::isfinite(tr.x0) || !std::isfinite(tr.y0) || !std::isfinite(tr.z0) ||
+          !std::isfinite(tr.x1) || !std::isfinite(tr.y1) || !std::isfinite(tr.z1)) {
+        continue;
+      }
+      tracer_pos.push_back(tr.x0);
+      tracer_pos.push_back(tr.y0);
+      tracer_pos.push_back(tr.z0);
+      tracer_pos.push_back(tr.x1);
+      tracer_pos.push_back(tr.y1);
+      tracer_pos.push_back(tr.z1);
+    }
+    const bool has_tracers = !tracer_pos.empty();
+    setDynamicGeometryAttributes(*tracer_lines->geometry, std::move(tracer_pos), nullptr);
+    tracer_lines->visible = has_tracers;
+  }
+
+  if (dynamic_group) {
+    dynamic_group->updateMatrixWorld(true);
+  }
+  scene->updateMatrixWorld(true);
+}
+
+std::size_t ShooterPeScene::initLodStreaming() {
+  lod_streamer.clear();
+  if (!scene) {
+    return 0;
+  }
+  scene->updateMatrixWorld(true);
+
+  std::vector<fs::ObjectPtr> candidates;
+  for (const auto& child : scene->children) {
+    if (!child || !child->visible || isSkippedLodNode(*child, dynamic_group)) {
+      continue;
+    }
+    const bool is_static_container =
+        child->type == fs::ObjectType::Group &&
+        (child->name == "arena_static_geometry" ||
+         child->name.find("static_geometry") != std::string::npos);
+    if (is_static_container) {
+      for (const auto& sub : child->children) {
+        if (!sub || !sub->visible || isSkippedLodNode(*sub, dynamic_group)) {
+          continue;
+        }
+        if (sub->isMesh() || sub->type == fs::ObjectType::Group) {
+          candidates.push_back(sub);
+        }
+      }
+    } else if (child->isMesh() || child->type == fs::ObjectType::Group) {
+      candidates.push_back(child);
+    }
+  }
+
+  for (const auto& obj : candidates) {
+    if (!obj) {
+      continue;
+    }
+    fs::Box3 bounds;
+    bounds.setFromObject(*obj, false);
+    if (bounds.isEmpty()) {
+      const fs::Vector3 p = obj->position;
+      bounds.set(fs::Vector3(p.x - 0.5, p.y - 0.5, p.z - 0.5),
+                 fs::Vector3(p.x + 0.5, p.y + 0.5, p.z + 0.5));
+    }
+    fs::spatial::LodChunkDesc desc{};
+    desc.name = obj->name.empty()
+                    ? ("lod_static_chunk_" + std::to_string(lod_streamer.chunkCount()))
+                    : obj->name;
+    desc.bounds = bounds;
+    desc.high_dist_m = 45.0;
+    desc.med_dist_m = 110.0;
+    desc.cull_dist_m = 220.0;
+    desc.high_obj = obj;
+    const std::uint32_t chunk_id = lod_streamer.registerChunk(desc);
+    lod_streamer.markChunkLoaded(chunk_id, true);
+  }
+  return lod_streamer.chunkCount();
+}
+
+fs::spatial::LodStreamStepResult ShooterPeScene::updateLodStreaming(
+    const Vec3& viewer_pos, double now_s) {
+  return lod_streamer.update(fs::Vector3(viewer_pos.x, viewer_pos.y, viewer_pos.z), now_s);
+}
+
+namespace {
+
 double computeIndoorReverbFactor(const spatial::Bvh3D& bvh, const Vec3& listener_pos) noexcept {
   double indoor = 0.22;
   if (!bvh.empty()) {

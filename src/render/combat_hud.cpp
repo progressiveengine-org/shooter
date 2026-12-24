@@ -96,6 +96,14 @@ constexpr int kStaminaR = 155;
 constexpr int kStaminaG = 179;
 constexpr int kStaminaB = 82;
 
+// Step 13 accents: cyan recon/telemetry chrome and friendly green status.
+constexpr int kCyanR = 84;
+constexpr int kCyanG = 206;
+constexpr int kCyanB = 218;
+constexpr int kGreenR = 86;
+constexpr int kGreenG = 212;
+constexpr int kGreenB = 146;
+
 void drawTacticalFrame(fs::Ctx2D& g, double x, double y, double w, double h,
                        double radius = 5.0, bool highlighted = false) {
   g.fillStyle(kPanelBg);
@@ -243,6 +251,29 @@ void drawTopTacticalTelemetry(fs::Ctx2D& g, const CombatHudState& s, int w) {
                    std::to_string(s.portal_culled_rooms) + "C";
   }
 
+  // Step 13: recon / replay flags folded into the same top status strip.
+  std::string step13_badge;
+  if (s.drone_active) {
+    const int bat = static_cast<int>(
+        std::lround(std::clamp(s.drone_battery, 0.0, 1.0) * 100.0));
+    step13_badge = "[DRONE " + std::to_string(bat) + "%]";
+  }
+  if (s.binoculars_active) {
+    char bb_buf[40];
+    std::snprintf(bb_buf, sizeof(bb_buf), "[BINOS %.0fx] ",
+                  std::max(1.0, s.binoculars_zoom));
+    step13_badge += bb_buf;
+  }
+  if (s.thermal_active) {
+    step13_badge += "[THERMAL]";
+  }
+  if (s.replay_active) {
+    step13_badge += "[REPLAY]";
+  }
+  if (s.c4_armed) {
+    step13_badge += "[C4 ARMED]";
+  }
+
   // Step 12: compact environment badge (post-FX preset, acoustic zone, wetness
   // sheen, and live powered security hardware) folded into the top status strip.
   std::string env_badge;
@@ -279,6 +310,9 @@ void drawTopTacticalTelemetry(fs::Ctx2D& g, const CombatHudState& s, int w) {
   }
   if (!portal_badge.empty()) {
     line += " | " + portal_badge;
+  }
+  if (!step13_badge.empty()) {
+    line += " | " + step13_badge;
   }
   if (!nvg_badge.empty()) {
     line += " | " + nvg_badge;
@@ -502,7 +536,8 @@ void drawScreenEffects(fs::Ctx2D& g, const CombatHudState& s, int w, int h) {
 }
 
 void drawCrosshair(fs::Ctx2D& g, const CombatHudState& s, int w, int h) {
-  if (s.scope_4x_overlay || s.player_dead || s.gunsmith_inspect_open) {
+  if (s.scope_4x_overlay || s.player_dead || s.gunsmith_inspect_open ||
+      s.binoculars_active || s.drone_active || s.replay_active) {
     return;
   }
   const double cx = static_cast<double>(w) * 0.5;
@@ -2135,19 +2170,33 @@ void drawInventoryModal(fs::Ctx2D& g,
   g.fillStyle(rgbaCss(kTextR, kTextG, kTextB, 0.98));
   const std::string modal_title = (mw < 520.0)
                                       ? "TACTICAL OPS"
-                                      : "TACTICAL INVENTORY / MARKET / MAIL / QUESTS";
+                                      : "TACTICAL INVENTORY / MARKET / MAIL / QUESTS / HIDEOUT";
   const double close_x = layout.close_button.x;
   const double title_max_w = std::max(60.0, (close_x - mx) - 24.0);
   g.fillText(modal_title, mx + 20.0, my + header_h * 0.5 + 0.5, title_max_w);
 
   // Show faction reputation summary right in the modal header when non-empty.
-  if (!s.faction_summary.empty()) {
+  // On the CRAFT/MKT tab the career + parts line replaces it so the player can
+  // always read LVL / clan / SCRAP / ELEC next to the recipes and live prices.
+  const int active_tab = std::clamp(s.inventory_tab, 0, 6);
+  std::string header_right = s.faction_summary;
+  if (active_tab == 6) {
+    const std::string clan_lbl = "[" + (s.clan_tag.empty() ? "PE-LAB" : s.clan_tag) + "]";
+    char econ_buf[96];
+    std::snprintf(econ_buf, sizeof(econ_buf), "LVL %u | %s SCRAP %u ELEC %u",
+                  static_cast<unsigned>(s.fighter_level), clan_lbl.c_str(),
+                  static_cast<unsigned>(s.scrap_parts),
+                  static_cast<unsigned>(s.electronics_parts));
+    header_right = econ_buf;
+  }
+  if (!header_right.empty()) {
     g.font(mw < 520.0 ? "600 8px ui-monospace, monospace"
                       : "700 9px ui-monospace, monospace");
     g.textAlign("right");
-    g.fillStyle(rgbaCss(228, 198, 114, 0.96));
+    g.fillStyle(active_tab == 6 ? rgbaCss(kCyanR, kCyanG, kCyanB, 0.98)
+                                : rgbaCss(228, 198, 114, 0.96));
     const double fx = close_x - 8.0;
-    g.fillText(s.faction_summary, fx, my + header_h * 0.5 + 0.5,
+    g.fillText(header_right, fx, my + header_h * 0.5 + 0.5,
                std::max(80.0, fx - (mx + 20.0)));
     g.textAlign("left");
   }
@@ -2168,8 +2217,8 @@ void drawInventoryModal(fs::Ctx2D& g,
   g.fillStyle(rgbaCss(246, 214, 208, 0.98));
   g.fillText("[CLOSE]", close.x + close.w * 0.5, close.y + close.h * 0.5 + 0.5);
 
-  // Five clickable header tabs side-by-side: BACKPACK / STASH / TRADER / MAIL / QUESTS.
-  const int active_tab = std::clamp(s.inventory_tab, 0, 4);
+  // Seven clickable header tabs side-by-side (Step 13 adds HIDEOUT and
+  // CRAFT/MKT): BACKPACK / STASH / TRADER / MAIL / QUESTS / HIDEOUT / CRAFT/MKT.
   auto drawHeaderTab = [&](const HudRect& r,
                            const std::string& label,
                            bool active,
@@ -2219,6 +2268,10 @@ void drawInventoryModal(fs::Ctx2D& g,
                 kBlueR, kBlueG, kBlueB);
   drawHeaderTab(layout.tab_quests, quests_tab_label, active_tab == 4,
                 86, 212, 146);
+  drawHeaderTab(layout.tab_hideout, "[HIDEOUT]", active_tab == 5,
+                kAmberR, kAmberG, kAmberB);
+  drawHeaderTab(layout.tab_market, "[CRAFT/MKT]", active_tab == 6,
+                kBlueR, kBlueG, kBlueB);
 
   if (s.unread_mail_count > 0u) {
     const double bw = 18.0;
@@ -2552,6 +2605,152 @@ void drawInventoryModal(fs::Ctx2D& g,
               std::to_string(quest.reward_credits) + " CR | " + action_hint;
         }
       }
+    } else if (active_tab == 5) {
+      // HIDEOUT tab: clickable safe-zone module upgrade cards. Each card shows
+      // the module name, its current level, the next upgrade cost, and the bonus
+      // that level unlocks. `HudTraderOffer::offer_id` packs
+      // `(module_kind << 8) | current_level`, so the card can draw the level pips
+      // without any extra HUD state.
+      if (static_cast<std::size_t>(idx) < s.hideout_offers.size()) {
+        const HudTraderOffer& offer = s.hideout_offers[static_cast<std::size_t>(idx)];
+        const int module_level = static_cast<int>(offer.offer_id & 0xFFu);
+        const bool maxed = module_level >= 3;
+        g.fillStyle(rgbaCss(kAmberR, kAmberG, kAmberB, 0.92));
+        g.beginPath();
+        g.roundRect(cx + 2.0, cy + 2.0, 3.5, cell_h - 4.0, 1.5);
+        g.fill();
+
+        bool drew_icon = false;
+        if (!offer.icon_key.empty() && cell_w >= 52.0) {
+          const auto it = icons.find(offer.icon_key);
+          if (it != icons.end() && it->second) {
+            const double avail_h = std::max(16.0, cell_h - 40.0);
+            const double icon_sz =
+                std::clamp(std::min(cell_w * 0.34, avail_h), 18.0, 34.0);
+            const double ix = cx + cell_w - icon_sz - 8.0;
+            const double iy = cy + 14.0 + std::max(0.0, (avail_h - icon_sz) * 0.3);
+            g.drawImage(it->second, ix, iy, icon_sz, icon_sz);
+            drew_icon = true;
+          }
+        }
+
+        char font_buf[64];
+        std::snprintf(font_buf, sizeof(font_buf),
+                      "700 %.1fpx ui-monospace, monospace", cell_font_size);
+        g.font(std::string(font_buf));
+        g.textAlign("left");
+        g.textBaseline("middle");
+        g.fillStyle(rgbaCss(kTextR, kTextG, kTextB, 0.98));
+        g.fillText(offer.label, cx + 8.0, cy + 11.0,
+                   drew_icon ? (cell_w - 48.0) : (cell_w - 12.0));
+
+        // Module level pips: one filled block per owned level out of three.
+        const double pip_w = 12.0;
+        const double pip_h = 5.0;
+        for (int pip = 0; pip < 3; ++pip) {
+          const double px = cx + 8.0 + static_cast<double>(pip) * (pip_w + 3.0);
+          g.fillStyle(pip < module_level ? rgbaCss(kAmberR, kAmberG, kAmberB, 0.96)
+                                         : "rgba(255, 255, 255, 0.10)");
+          g.beginPath();
+          g.roundRect(px, cy + 20.0, pip_w, pip_h, 1.5);
+          g.fill();
+        }
+        g.font("700 7.5px ui-monospace, monospace");
+        g.fillStyle(rgbaCss(kMutedR, kMutedG, kMutedB, 0.94));
+        g.fillText("LVL " + std::to_string(module_level) + "/3",
+                   cx + 8.0 + 3.0 * (pip_w + 3.0) + 3.0, cy + 22.5);
+
+        g.font("500 7.5px ui-monospace, monospace");
+        g.fillStyle(rgbaCss(178, 208, 186, 0.92));
+        g.fillText(offer.description, cx + 8.0, cy + cell_h - 27.0,
+                   cell_w - 16.0);
+
+        if (module_level >= 3) {
+          g.font("700 8.5px ui-monospace, monospace");
+          g.fillStyle(rgbaCss(kGreenR, kGreenG, kGreenB, 0.98));
+          g.fillText("MAX LEVEL", cx + 8.0, cy + cell_h - 10.0);
+        } else {
+          g.font("700 8.5px ui-monospace, monospace");
+          g.fillStyle(rgbaCss(245, 212, 96, 0.98));
+          g.fillText(std::to_string(offer.price_credits) + " CR",
+                     cx + 8.0, cy + cell_h - 10.0);
+          g.textAlign("right");
+          g.fillStyle(rgbaCss(kMutedR, kMutedG, kMutedB, 0.94));
+          g.fillText("LMB: UPGRADE", cx + cell_w - 6.0, cy + cell_h - 10.0);
+          g.textAlign("left");
+        }
+
+        if (hovered) {
+          hovered_idx = idx;
+          hovered_tooltip = offer.label + " - " + offer.description + " | " +
+                            (maxed ? std::string("MAX LEVEL")
+                                   : (std::to_string(offer.price_credits) + " CR")) +
+                            " | LMB: UPGRADE";
+        }
+      }
+    } else if (active_tab == 6) {
+      // CRAFT/MKT tab: workbench recipes first, then the live Flea Market board.
+      if (static_cast<std::size_t>(idx) < s.craft_market_offers.size()) {
+        const HudTraderOffer& offer =
+            s.craft_market_offers[static_cast<std::size_t>(idx)];
+        // `offer_id` 1..99 is a workbench recipe, 100+ is a Flea Market listing.
+        const bool is_market = offer.offer_id >= 100u;
+
+        g.fillStyle(is_market ? rgbaCss(kBlueR, kBlueG, kBlueB, 0.94)
+                              : rgbaCss(kAmberR, kAmberG, kAmberB, 0.94));
+        g.beginPath();
+        g.roundRect(cx + 2.0, cy + 2.0, 3.5, cell_h - 4.0, 1.5);
+        g.fill();
+
+        bool drew_icon = false;
+        if (!offer.icon_key.empty() && cell_w >= 52.0) {
+          const auto it = icons.find(offer.icon_key);
+          if (it != icons.end() && it->second) {
+            const double avail_h = std::max(16.0, cell_h - 34.0);
+            const double icon_sz =
+                std::clamp(std::min(cell_w * 0.38, avail_h), 18.0, 34.0);
+            const double ix = cx + cell_w - icon_sz - 8.0;
+            const double iy = cy + 13.0 + std::max(0.0, (avail_h - icon_sz) * 0.3);
+            g.drawImage(it->second, ix, iy, icon_sz, icon_sz);
+            drew_icon = true;
+          }
+        }
+
+        char font_buf[64];
+        std::snprintf(font_buf, sizeof(font_buf),
+                      "700 %.1fpx ui-monospace, monospace", cell_font_size);
+        g.font(std::string(font_buf));
+        g.textAlign("left");
+        g.textBaseline("middle");
+        g.fillStyle(rgbaCss(kTextR, kTextG, kTextB, 0.98));
+        g.fillText(offer.label, cx + 8.0, cy + 11.0,
+                   drew_icon ? (cell_w - 48.0) : (cell_w - 12.0));
+
+        g.font("500 8px ui-monospace, monospace");
+        g.fillStyle(rgbaCss(is_market ? 176 : 190, 208, 220, 0.92));
+        g.fillText(offer.description, cx + 8.0, cy + 25.0, cell_w - 16.0);
+
+        g.font("700 8.5px ui-monospace, monospace");
+        g.textAlign("left");
+        g.fillStyle(is_market ? rgbaCss(96, 206, 232, 0.98)
+                              : rgbaCss(245, 212, 96, 0.98));
+        g.fillText(std::to_string(offer.price_credits) + " CR",
+                   cx + 8.0, cy + cell_h - 10.0);
+        g.textAlign("right");
+        g.font("700 8px ui-monospace, monospace");
+        g.fillStyle(rgbaCss(kMutedR, kMutedG, kMutedB, 0.94));
+        g.fillText(is_market ? "LMB: BUY" : "LMB: CRAFT", cx + cell_w - 6.0,
+                   cy + cell_h - 10.0);
+        g.textAlign("left");
+
+        if (hovered) {
+          hovered_idx = idx;
+          hovered_tooltip = offer.label + " | " + offer.description + " | " +
+                            std::to_string(offer.price_credits) + " CR" +
+                            (is_market ? " | LMB: BUY ON MARKET"
+                                       : " | LMB: CRAFT AT WORKBENCH");
+        }
+      }
     } else {
       // BACKPACK (tab 0) and STASH (tab 1) 5x4 grid cells.
       const auto& active_cells = (active_tab == 1) ? s.stash_cells : s.backpack_cells;
@@ -2720,7 +2919,7 @@ void drawInventoryModal(fs::Ctx2D& g,
     g.fillText(hovered_tooltip, mx + mw * 0.5, foot_y, mw - 24.0);
   } else {
     g.fillStyle(rgbaCss(kMutedR, kMutedG, kMutedB, 0.94));
-    g.fillText("TAB/I CLOSE  |  LMB: USE/STASH/BUY/CLAIM  |  RMB: DROP",
+    g.fillText("TAB/I CLOSE  |  LMB: USE/STASH/BUY/CLAIM/UPGRADE/CRAFT",
                mx + mw * 0.5, foot_y, mw - 24.0);
   }
   g.textAlign("left");
@@ -3632,6 +3831,688 @@ void drawDevSandboxPanel(fs::Ctx2D& g, const CombatHudState& s, int w, int h) {
 
 }  // namespace
 
+#if SH_HAS_PROGRESSIVE_ENGINE
+
+namespace {
+
+// ---------------------------------------------------------------------------
+// Step 13: FPV recon drone, binocular rangefinder, thermal vision, replay /
+// killcam transport bar, commo-rose radial wheel, and the contract objective
+// widget with the ALPHA-2 ally pill and fighter level / LOD badge.
+// ---------------------------------------------------------------------------
+
+/** Builds the union outline of two equal circles (a "peanut" dual-optic shape). */
+void dualLensPath(fs::Ctx2D& g, double cx, double cy, double sep_m, double radius) {
+  const double half = std::clamp(sep_m * 0.5, 0.0, radius * 0.985);
+  const double theta = std::acos(std::clamp(half / std::max(1e-3, radius), -1.0, 1.0));
+  const double ax = cx - half;
+  const double bx = cx + half;
+
+  g.beginPath();
+  g.moveTo(ax + radius * std::cos(theta), cy + radius * std::sin(theta));
+  // Left lobe: outer arc sweep around the left optical tube.
+  g.arc(ax, cy, radius, theta, 2.0 * kPi - theta, false);
+  // Right lobe: outer arc sweep around the right optical tube.
+  g.arc(bx, cy, radius, kPi + theta, 3.0 * kPi - theta, false);
+  g.closePath();
+}
+
+/** Cyan FPV drone framing: corner brackets, scan cross, battery bar and label. */
+void drawDroneHud(fs::Ctx2D& g, const CombatHudState& s, int w, int h) {
+  if (!s.drone_active) {
+    return;
+  }
+  const double fw = static_cast<double>(w);
+  const double fh = static_cast<double>(h);
+  const double cx = fw * 0.5;
+  const double cy = fh * 0.5;
+  const double bw = std::min(fw * 0.62, 460.0);
+  const double bh = std::min(fh * 0.46, 300.0);
+  const double x0 = cx - bw * 0.5;
+  const double y0 = cy - bh * 0.5;
+  const double arm = std::min(26.0, std::min(bw, bh) * 0.16);
+
+  // Synthetic-aperture framing vignette so the drone feed reads as a downlink.
+  const fs::CanvasGradient vig = g.createRadialGradient(
+      cx, cy, std::min(fw, fh) * 0.30, cx, cy, std::hypot(cx, cy));
+  vig.addColorStop(0.0, rgbaCss(2, 20, 26, 0.0));
+  vig.addColorStop(0.72, rgbaCss(2, 16, 22, 0.20));
+  vig.addColorStop(1.0, rgbaCss(1, 8, 12, 0.62));
+  g.fillStyle(vig);
+  g.fillRect(0.0, 0.0, fw, fh);
+
+  // Four cyan targeting brackets around the tracked subject.
+  g.strokeStyle(rgbaCss(kCyanR, kCyanG, kCyanB, 0.96));
+  g.lineWidth(2.2);
+  g.beginPath();
+  g.moveTo(x0, y0 + arm);
+  g.lineTo(x0, y0);
+  g.lineTo(x0 + arm, y0);
+  g.moveTo(x0 + bw - arm, y0);
+  g.lineTo(x0 + bw, y0);
+  g.lineTo(x0 + bw, y0 + arm);
+  g.moveTo(x0, y0 + bh - arm);
+  g.lineTo(x0, y0 + bh);
+  g.lineTo(x0 + arm, y0 + bh);
+  g.moveTo(x0 + bw - arm, y0 + bh);
+  g.lineTo(x0 + bw, y0 + bh);
+  g.lineTo(x0 + bw, y0 + bh - arm);
+  g.stroke();
+
+  // Dashed tracking box inside the brackets.
+  g.strokeStyle(rgbaCss(kCyanR, kCyanG, kCyanB, 0.34));
+  g.lineWidth(1.0);
+  g.setLineDash({6.0, 6.0});
+  g.beginPath();
+  g.roundRect(x0 + 10.0, y0 + 10.0, bw - 20.0, bh - 20.0, 4.0);
+  g.stroke();
+  g.setLineDash({});
+
+  // Center scan cross with a small square gimbal marker.
+  g.strokeStyle(rgbaCss(kCyanR, kCyanG, kCyanB, 0.90));
+  g.lineWidth(1.4);
+  g.beginPath();
+  g.moveTo(cx - 26.0, cy);
+  g.lineTo(cx - 7.0, cy);
+  g.moveTo(cx + 7.0, cy);
+  g.lineTo(cx + 26.0, cy);
+  g.moveTo(cx, cy - 26.0);
+  g.lineTo(cx, cy - 7.0);
+  g.moveTo(cx, cy + 7.0);
+  g.lineTo(cx, cy + 26.0);
+  g.stroke();
+  g.beginPath();
+  g.roundRect(cx - 4.0, cy - 4.0, 8.0, 8.0, 1.5);
+  g.stroke();
+
+  // Battery bar + percentage under the left bracket.
+  const double battery = std::clamp(s.drone_battery, 0.0, 1.0);
+  int br = kGreenR;
+  int bg = kGreenG;
+  int bb = kGreenB;
+  if (battery < 0.18) {
+    br = kCrimsonR;
+    bg = kCrimsonG;
+    bb = kCrimsonB;
+  } else if (battery < 0.42) {
+    br = kAmberR;
+    bg = kAmberG;
+    bb = kAmberB;
+  }
+  const int pct = static_cast<int>(std::lround(battery * 100.0));
+  const double panel_w = 196.0;
+  const double panel_h = 34.0;
+  const double px = std::max(14.0, x0 - 2.0);
+  const double py = y0 + bh + 10.0;
+
+  g.fillStyle("rgba(6, 18, 22, 0.86)");
+  g.beginPath();
+  g.roundRect(px, py, panel_w, panel_h, 4.0);
+  g.fill();
+  g.strokeStyle(rgbaCss(kCyanR, kCyanG, kCyanB, 0.72));
+  g.lineWidth(1.1);
+  g.beginPath();
+  g.roundRect(px, py, panel_w, panel_h, 4.0);
+  g.stroke();
+
+  char bat_buf[48];
+  std::snprintf(bat_buf, sizeof(bat_buf), "BATTERY %d%%", pct);
+  g.font("700 9px ui-monospace, monospace");
+  g.textAlign("left");
+  g.textBaseline("middle");
+  g.fillStyle(rgbaCss(kCyanR, kCyanG, kCyanB, 0.96));
+  g.fillText(bat_buf, px + 9.0, py + 10.0);
+  drawBar(g, px + 9.0, py + 18.0, panel_w - 18.0, 7.0, battery, br, bg, bb, 0.96);
+
+  // Downlink signal label centered under the framing box.
+  const std::string label = "FPV RECON DRONE [0: RECALL]";
+  g.font("700 11px ui-monospace, monospace");
+  const double text_w = g.measureText(label).width;
+  const double lw = std::min(fw - 24.0, text_w + 34.0);
+  const double lx = (fw - lw) * 0.5;
+  const double ly = y0 + bh + 14.0;
+  g.fillStyle("rgba(6, 18, 22, 0.88)");
+  g.beginPath();
+  g.roundRect(lx, ly, lw, 22.0, 4.0);
+  g.fill();
+  g.strokeStyle(rgbaCss(kCyanR, kCyanG, kCyanB, 0.90));
+  g.lineWidth(1.3);
+  g.beginPath();
+  g.roundRect(lx, ly, lw, 22.0, 4.0);
+  g.stroke();
+  g.textAlign("center");
+  g.fillStyle(rgbaCss(198, 248, 252, 0.98));
+  g.fillText(label, lx + lw * 0.5, ly + 11.5, lw - 12.0);
+
+  // Cyan scanlines travelling through the downlink frame.
+  g.fillStyle(rgbaCss(kCyanR, kCyanG, kCyanB, 0.06));
+  for (double sy = y0; sy < y0 + bh; sy += 5.0) {
+    g.fillRect(x0, sy, bw, 1.0);
+  }
+  g.textAlign("left");
+}
+
+/** Circular dual-optic binocular mask with mil-ticks and a live laser rangefinder. */
+void drawBinocularsHud(fs::Ctx2D& g, const CombatHudState& s, int w, int h) {
+  if (!s.binoculars_active) {
+    return;
+  }
+  const double fw = static_cast<double>(w);
+  const double fh = static_cast<double>(h);
+  const double cx = fw * 0.5;
+  const double cy = fh * 0.5;
+  const double lens_r = std::max(90.0, std::min(std::min(fw * 0.40, fh * 0.47), 360.0));
+  const double sep = std::min(fw * 0.34, lens_r * 0.98);
+
+  // Optical housing mask: everything outside the two tubes goes near-black.
+  g.fillStyle("rgba(3, 5, 4, 0.97)");
+  g.beginPath();
+  g.rect(0.0, 0.0, fw, fh);
+  dualLensPath(g, cx, cy, sep, lens_r);
+  g.fillEvenOdd();
+
+  // Tube rims + inner edge vignette.
+  for (int side = -1; side <= 1; side += 2) {
+    const double lx = cx + static_cast<double>(side) * sep * 0.5;
+    g.strokeStyle("rgba(8, 12, 10, 0.98)");
+    g.lineWidth(9.0);
+    g.beginPath();
+    g.arc(lx, cy, lens_r + 2.0, 0.0, kPi * 2.0, false);
+    g.stroke();
+
+    g.strokeStyle(rgbaCss(116, 134, 102, 0.70));
+    g.lineWidth(2.0);
+    g.beginPath();
+    g.arc(lx, cy, lens_r - 1.0, 0.0, kPi * 2.0, false);
+    g.stroke();
+
+    const fs::CanvasGradient edge =
+        g.createRadialGradient(lx, cy, lens_r * 0.68, lx, cy, lens_r);
+    edge.addColorStop(0.0, rgbaCss(0, 0, 0, 0.0));
+    edge.addColorStop(0.84, rgbaCss(4, 8, 6, 0.22));
+    edge.addColorStop(1.0, rgbaCss(0, 0, 0, 0.80));
+    g.fillStyle(edge);
+    g.beginPath();
+    g.arc(lx, cy, lens_r, 0.0, kPi * 2.0, false);
+    g.fill();
+  }
+
+  // Rubber bridge plate between both tubes.
+  g.fillStyle("rgba(5, 8, 6, 0.94)");
+  g.beginPath();
+  g.roundRect(cx - 16.0, cy - lens_r * 0.92, 32.0, lens_r * 1.84, 10.0);
+  g.fill();
+
+  // Mil-tick ladder on the shared vertical and horizontal stadia.
+  const double tick_span = lens_r * 0.62;
+  g.strokeStyle(rgbaCss(kAmberR, kAmberG, kAmberB, 0.80));
+  g.lineWidth(1.0);
+  g.beginPath();
+  g.moveTo(cx - tick_span, cy);
+  g.lineTo(cx + tick_span, cy);
+  g.moveTo(cx, cy - tick_span);
+  g.lineTo(cx, cy + tick_span);
+  g.stroke();
+
+  g.strokeStyle(rgbaCss(kAmberR, kAmberG, kAmberB, 0.66));
+  for (int m = -4; m <= 4; ++m) {
+    if (m == 0) {
+      continue;
+    }
+    const double off = static_cast<double>(m) * (tick_span / 4.5);
+    const double len = (m % 2 == 0) ? 9.0 : 5.0;
+    g.beginPath();
+    g.moveTo(cx + off, cy - len);
+    g.lineTo(cx + off, cy + len);
+    g.moveTo(cx - len, cy + off);
+    g.lineTo(cx + len, cy + off);
+    g.stroke();
+  }
+
+  // Center mil reticle.
+  g.strokeStyle(rgbaCss(kCyanR, kCyanG, kCyanB, 0.94));
+  g.lineWidth(1.4);
+  g.beginPath();
+  g.moveTo(cx - 16.0, cy);
+  g.lineTo(cx - 5.0, cy);
+  g.moveTo(cx + 5.0, cy);
+  g.lineTo(cx + 16.0, cy);
+  g.moveTo(cx, cy - 16.0);
+  g.lineTo(cx, cy - 5.0);
+  g.moveTo(cx, cy + 5.0);
+  g.lineTo(cx, cy + 16.0);
+  g.stroke();
+  g.fillStyle(rgbaCss(kCrimsonR, kCrimsonG, kCrimsonB, 0.96));
+  g.beginPath();
+  g.arc(cx, cy, 1.8, 0.0, kPi * 2.0, false);
+  g.fill();
+
+  // Zoom level pill inside the upper lens band.
+  const double zoom = std::max(1.0, s.binoculars_zoom);
+  char zoom_buf[32];
+  std::snprintf(zoom_buf, sizeof(zoom_buf), "ZOOM %.0fx", zoom);
+  const double zx = cx - 74.0;
+  const double zy = std::max(10.0, cy - lens_r * 0.82);
+  g.fillStyle("rgba(10, 14, 12, 0.86)");
+  g.beginPath();
+  g.roundRect(zx, zy, 148.0, 20.0, 3.5);
+  g.fill();
+  g.strokeStyle(rgbaCss(kCyanR, kCyanG, kCyanB, 0.86));
+  g.lineWidth(1.2);
+  g.beginPath();
+  g.roundRect(zx, zy, 148.0, 20.0, 3.5);
+  g.stroke();
+  g.font("700 10px ui-monospace, monospace");
+  g.textAlign("center");
+  g.textBaseline("middle");
+  g.fillStyle(rgbaCss(198, 248, 252, 0.98));
+  g.fillText(zoom_buf, zx + 74.0, zy + 10.5);
+
+  // Live laser distance readout + target tag under the center reticle.
+  char rng_buf[48];
+  std::snprintf(rng_buf, sizeof(rng_buf), "RNG: %.1f m", std::max(0.0, s.rangefinder_m));
+  const std::string tag = s.rangefinder_tag.empty() ? "TARGET: NONE" : s.rangefinder_tag;
+  g.font("700 11px ui-monospace, monospace");
+  const double rng_w = g.measureText(rng_buf).width + 18.0;
+  const double rng_x = cx - rng_w * 0.5;
+  const double rng_y = cy + lens_r * 0.62;
+  g.fillStyle("rgba(10, 14, 12, 0.86)");
+  g.beginPath();
+  g.roundRect(rng_x, rng_y, rng_w, 20.0, 3.5);
+  g.fill();
+  g.strokeStyle(rgbaCss(kAmberR, kAmberG, kAmberB, 0.90));
+  g.lineWidth(1.2);
+  g.beginPath();
+  g.roundRect(rng_x, rng_y, rng_w, 20.0, 3.5);
+  g.stroke();
+  g.fillStyle(rgbaCss(252, 232, 178, 0.98));
+  g.fillText(rng_buf, cx, rng_y + 10.5);
+
+  g.font("700 9px ui-monospace, monospace");
+  g.fillStyle(rgbaCss(kMutedR, kMutedG, kMutedB, 0.96));
+  g.fillText(tag, cx, rng_y + 31.0, std::min(fw - 40.0, 420.0));
+
+  // Zoom / thermal cycle hint at the very bottom of the optic.
+  const std::string hint = s.thermal_active ? "[WHEEL/PGUP/PGDN] ZOOM | [F9] THERMAL ON"
+                                            : "[WHEEL/PGUP/PGDN] ZOOM | [F9] THERMAL";
+  g.font("600 8.5px ui-monospace, monospace");
+  g.fillStyle(rgbaCss(kMutedR, kMutedG, kMutedB, 0.88));
+  g.fillText(hint, cx, std::min(fh - 12.0, cy + lens_r + 16.0), fw - 40.0);
+  g.textAlign("left");
+}
+
+/** Subtle dark-blue cold-ground tint with amber thermal scanlines and framing. */
+void drawThermalVisionOverlay(fs::Ctx2D& g, const CombatHudState& s, int w, int h) {
+  if (!s.thermal_active) {
+    return;
+  }
+  const double fw = static_cast<double>(w);
+  const double fh = static_cast<double>(h);
+  if (fw <= 0.0 || fh <= 0.0) {
+    return;
+  }
+
+  // Cold ambient wash: the world reads blue, warm bodies stay amber.
+  g.fillStyle("rgba(24, 46, 92, 0.30)");
+  g.fillRect(0.0, 0.0, fw, fh);
+
+  // Amber thermal scanlines every 4 px.
+  static double thermal_scroll = 0.0;
+  thermal_scroll = std::fmod(thermal_scroll + 1.4, 4.0);
+  for (double y = -4.0; y < fh; y += 4.0) {
+    g.fillStyle(rgbaCss(232, 152, 62, ((static_cast<int>(y) % 8) == 0) ? 0.10 : 0.05));
+    g.fillRect(0.0, y + thermal_scroll, fw, 1.0);
+  }
+
+  // Cold-ground edge framing.
+  const fs::CanvasGradient cold = g.createRadialGradient(
+      fw * 0.5, fh * 0.5, std::min(fw, fh) * 0.42, fw * 0.5, fh * 0.5,
+      std::hypot(fw * 0.5, fh * 0.5));
+  cold.addColorStop(0.0, "rgba(12, 28, 62, 0.0)");
+  cold.addColorStop(0.68, "rgba(10, 24, 56, 0.18)");
+  cold.addColorStop(1.0, "rgba(4, 12, 32, 0.62)");
+  g.fillStyle(cold);
+  g.fillRect(0.0, 0.0, fw, fh);
+
+  // Amber corner brackets + THERMAL tag.
+  const double arm = 26.0;
+  const double m = 14.0;
+  g.strokeStyle(rgbaCss(236, 158, 66, 0.82));
+  g.lineWidth(1.6);
+  g.beginPath();
+  g.moveTo(m, m + arm);
+  g.lineTo(m, m);
+  g.lineTo(m + arm, m);
+  g.moveTo(fw - m - arm, m);
+  g.lineTo(fw - m, m);
+  g.lineTo(fw - m, m + arm);
+  g.moveTo(m, fh - m - arm);
+  g.lineTo(m, fh - m);
+  g.lineTo(m + arm, fh - m);
+  g.moveTo(fw - m - arm, fh - m);
+  g.lineTo(fw - m, fh - m);
+  g.lineTo(fw - m, fh - m - arm);
+  g.stroke();
+
+  const std::string tag = "THERMAL IMAGING [F9]";
+  g.font("700 9px ui-monospace, monospace");
+  const double tag_w = g.measureText(tag).width + 16.0;
+  const double tx = fw - m - tag_w;
+  const double ty = m + 6.0;
+  g.fillStyle("rgba(28, 18, 8, 0.84)");
+  g.beginPath();
+  g.roundRect(tx, ty, tag_w, 18.0, 3.5);
+  g.fill();
+  g.strokeStyle(rgbaCss(236, 158, 66, 0.88));
+  g.lineWidth(1.1);
+  g.beginPath();
+  g.roundRect(tx, ty, tag_w, 18.0, 3.5);
+  g.stroke();
+  g.textAlign("center");
+  g.textBaseline("middle");
+  g.fillStyle(rgbaCss(252, 220, 168, 0.98));
+  g.fillText(tag, tx + tag_w * 0.5, ty + 9.5);
+  g.textAlign("left");
+}
+
+/** Bottom 3D replay / killcam transport bar with markers and camera state. */
+void drawReplayBar(fs::Ctx2D& g, const CombatHudState& s, int w, int h) {
+  if (!s.replay_active) {
+    return;
+  }
+  const double fw = static_cast<double>(w);
+  const double fh = static_cast<double>(h);
+  const double bar_w = std::min(fw - 28.0, 880.0);
+  const double bar_h = 74.0;
+  const double bx = (fw - bar_w) * 0.5;
+  const double by = std::max(24.0, fh - bar_h - 16.0);
+
+  g.fillStyle("rgba(10, 14, 18, 0.92)");
+  g.beginPath();
+  g.roundRect(bx, by, bar_w, bar_h, 6.0);
+  g.fill();
+  g.strokeStyle(rgbaCss(kCyanR, kCyanG, kCyanB, 0.72));
+  g.lineWidth(1.4);
+  g.beginPath();
+  g.roundRect(bx, by, bar_w, bar_h, 6.0);
+  g.stroke();
+
+  // Header row: transport state on the left, camera + speed on the right.
+  g.font("700 10px ui-monospace, monospace");
+  g.textAlign("left");
+  g.textBaseline("middle");
+  g.fillStyle(rgbaCss(kCyanR, kCyanG, kCyanB, 0.98));
+  g.fillText(s.replay_playing ? "3D REPLAY / KILLCAM  [>] PLAYING"
+                              : "3D REPLAY / KILLCAM  [||] PAUSED",
+             bx + 12.0, by + 13.0);
+
+  char speed_buf[48];
+  std::snprintf(speed_buf, sizeof(speed_buf), "%s  %.2fx", s.replay_cam_label.c_str(),
+                s.replay_speed);
+  g.textAlign("right");
+  g.fillStyle(rgbaCss(kTextR, kTextG, kTextB, 0.96));
+  g.fillText(speed_buf, bx + bar_w - 12.0, by + 13.0);
+
+  // Timecode on the left of the progress track.
+  g.font("700 9.5px ui-monospace, monospace");
+  g.textAlign("left");
+  g.fillStyle(rgbaCss(kMutedR, kMutedG, kMutedB, 0.96));
+  const std::string time_lbl = s.replay_time_label.empty() ? "00:00 / 00:00"
+                                                           : s.replay_time_label;
+  g.fillText(time_lbl, bx + 12.0, by + 32.0);
+
+  const double track_x = bx + 12.0;
+  const double track_w = bar_w - 24.0;
+  const double track_y = by + 41.0;
+  drawBar(g, track_x, track_y, track_w, 7.0, std::clamp(s.replay_progress, 0.0, 1.0),
+          kCyanR, kCyanG, kCyanB, 0.96);
+
+  // Marker notches along the track for kills / headshots / deaths / C4.
+  g.fillStyle(rgbaCss(kAmberR, kAmberG, kAmberB, 0.85));
+  for (int i = 1; i < 8; ++i) {
+    const double mx = track_x + track_w * (static_cast<double>(i) / 8.0);
+    g.fillRect(mx - 0.5, track_y - 3.0, 1.0, 13.0);
+  }
+
+  // Playhead pip.
+  const double head_x = track_x + track_w * std::clamp(s.replay_progress, 0.0, 1.0);
+  g.fillStyle(rgbaCss(248, 240, 196, 0.98));
+  g.beginPath();
+  g.arc(head_x, track_y + 3.5, 4.2, 0.0, kPi * 2.0, false);
+  g.fill();
+
+  // Active marker label and the control hint.
+  g.font("700 9px ui-monospace, monospace");
+  g.textAlign("left");
+  if (!s.replay_marker_label.empty()) {
+    g.fillStyle(rgbaCss(252, 232, 178, 0.98));
+    g.fillText("MARKER: " + s.replay_marker_label, bx + 12.0, by + 58.0,
+               bar_w * 0.40);
+  } else {
+    g.fillStyle(rgbaCss(kMutedR, kMutedG, kMutedB, 0.90));
+    g.fillText("NO MARKER IN WINDOW", bx + 12.0, by + 58.0, bar_w * 0.36);
+  }
+  g.font("600 8.5px ui-monospace, monospace");
+  g.textAlign("right");
+  g.fillStyle(rgbaCss(kMutedR, kMutedG, kMutedB, 0.94));
+  g.fillText("[SPACE] Play | [ / ] Scrub | [V] Cam | [B] Speed | [F10] Exit",
+             bx + bar_w - 12.0, by + 58.0, bar_w * 0.60);
+  g.textAlign("left");
+}
+
+/** Centered 5-segment commo-rose ring issuing squad orders to ALPHA-2. */
+void drawCommoRose(fs::Ctx2D& g, const CombatHudState& s, int w, int h) {
+  if (!s.commo_rose_open) {
+    return;
+  }
+  const double fw = static_cast<double>(w);
+  const double fh = static_cast<double>(h);
+  const double cx = fw * 0.5;
+  const double cy = fh * 0.5;
+  const double outer_r = std::min(std::min(fw, fh) * 0.27, 190.0);
+  const double inner_r = outer_r * 0.52;
+
+  // Darken the world behind the wheel so the orders read cleanly.
+  g.fillStyle("rgba(6, 9, 8, 0.42)");
+  g.fillRect(0.0, 0.0, fw, fh);
+
+  static const char* const kOrder[5] = {"FOLLOW", "HOLD", "ASSAULT", "COVER", "REVIVE"};
+  const std::string active = s.squadmate_order_label;
+
+  for (int i = 0; i < 5; ++i) {
+    // Sector i spans from -90 deg onward, five equal 72-degree slices.
+    const double a0 = -kPi * 0.5 + static_cast<double>(i) * (2.0 * kPi / 5.0);
+    const double a1 = a0 + (2.0 * kPi / 5.0);
+    const bool is_active = (active == kOrder[i]);
+    const int ar = is_active ? kGreenR : kCyanR;
+    const int ag = is_active ? kGreenG : kCyanG;
+    const int ab = is_active ? kGreenB : kCyanB;
+
+    g.fillStyle(rgbaCss(ar, ag, ab, is_active ? 0.34 : 0.14));
+    g.beginPath();
+    g.arc(cx, cy, outer_r, a0, a1, false);
+    g.arc(cx, cy, inner_r, a1, a0, true);
+    g.closePath();
+    g.fill();
+
+    g.strokeStyle(rgbaCss(ar, ag, ab, is_active ? 0.98 : 0.62));
+    g.lineWidth(is_active ? 2.0 : 1.2);
+    g.beginPath();
+    g.arc(cx, cy, outer_r, a0, a1, false);
+    g.stroke();
+
+    // Radial divider between neighbouring sectors.
+    g.strokeStyle(rgbaCss(116, 134, 102, 0.42));
+    g.lineWidth(1.0);
+    g.beginPath();
+    g.moveTo(cx + std::cos(a0) * inner_r, cy + std::sin(a0) * inner_r);
+    g.lineTo(cx + std::cos(a0) * outer_r, cy + std::sin(a0) * outer_r);
+    g.stroke();
+
+    const double mid = (a0 + a1) * 0.5;
+    const double label_r = (inner_r + outer_r) * 0.5;
+    const double lx = cx + std::cos(mid) * label_r;
+    const double ly = cy + std::sin(mid) * label_r;
+
+    char key_buf[8];
+    std::snprintf(key_buf, sizeof(key_buf), "%d", i + 1);
+    g.font("700 13px ui-monospace, monospace");
+    g.textAlign("center");
+    g.textBaseline("middle");
+    g.fillStyle(rgbaCss(250, 250, 240, 0.98));
+    g.fillText(key_buf, lx, ly - 8.0);
+
+    g.font("700 9px ui-monospace, monospace");
+    g.fillStyle(is_active ? rgbaCss(196, 252, 220, 0.99)
+                         : rgbaCss(kTextR, kTextG, kTextB, 0.94));
+    g.fillText(kOrder[i], lx, ly + 7.0, outer_r * 0.62);
+  }
+
+  // Center hub with the live order and the wheel legend.
+  g.fillStyle("rgba(10, 14, 12, 0.94)");
+  g.beginPath();
+  g.arc(cx, cy, inner_r - 2.0, 0.0, kPi * 2.0, false);
+  g.fill();
+  g.strokeStyle(rgbaCss(kCyanR, kCyanG, kCyanB, 0.72));
+  g.lineWidth(1.3);
+  g.beginPath();
+  g.arc(cx, cy, inner_r - 2.0, 0.0, kPi * 2.0, false);
+  g.stroke();
+
+  g.font("700 10px ui-monospace, monospace");
+  g.textAlign("center");
+  g.textBaseline("middle");
+  g.fillStyle(rgbaCss(kCyanR, kCyanG, kCyanB, 0.96));
+  g.fillText("ALPHA-2", cx, cy - 9.0);
+  g.font("700 11px ui-monospace, monospace");
+  g.fillStyle(rgbaCss(kTextR, kTextG, kTextB, 0.98));
+  g.fillText(active.empty() ? "FOLLOW" : active, cx, cy + 7.0, inner_r * 1.5);
+
+  g.font("600 8.5px ui-monospace, monospace");
+  g.fillStyle(rgbaCss(kMutedR, kMutedG, kMutedB, 0.94));
+  g.fillText("[1-5] ISSUE ORDER  |  [\\] / [/] CLOSE", cx,
+             cy + outer_r + 20.0, std::min(fw - 30.0, 420.0));
+  g.textAlign("left");
+}
+
+/**
+ * Top-right objective cluster: the active contract / killhouse banner with its
+ * progress bar, the ALPHA-2 ally HP + order pill, and the fighter level / LOD
+ * badge. It docks under the radar footer and slides clear of the right-side
+ * workbench panels so nothing ever overlaps.
+ */
+void drawContractAndSquadObjective(fs::Ctx2D& g, const CombatHudState& s, int w) {
+  const bool has_contract = !s.contract_objective.empty();
+  if (!has_contract && !s.killhouse_active) {
+    return;
+  }
+  const double fw = static_cast<double>(w);
+  const double widget_w = std::min(250.0, std::max(190.0, fw * 0.24));
+  const double right_reserve =
+      (s.gunsmith_inspect_open || s.map_editor_open) ? 318.0 : 0.0;
+  const double wx = std::max(8.0, fw - widget_w - 16.0 - right_reserve);
+  // Docked 4 px under the radar footer; the top telemetry strip and the compass
+  // live far above, so the widget never touches either of them.
+  double wy = 186.0;
+
+  // Main objective card.
+  const double header_h = 18.0;
+  const double body_h = 30.0;
+  const double card_h = header_h + body_h + 10.0;
+  drawTacticalFrame(g, wx, wy, widget_w, card_h, 5.0, true);
+
+  g.font("700 8.5px ui-monospace, monospace");
+  g.textAlign("left");
+  g.textBaseline("middle");
+  g.fillStyle(rgbaCss(kAmberR, kAmberG, kAmberB, 0.96));
+  g.fillText(s.killhouse_active ? "KILLHOUSE TIME-TRIAL" : "RAID CONTRACT",
+             wx + 9.0, wy + 10.0);
+
+  if (s.killhouse_active) {
+    char kh_buf[72];
+    std::snprintf(kh_buf, sizeof(kh_buf), "KILLHOUSE %.2fs | TARGETS: %zu",
+                  std::max(0.0, s.killhouse_timer_s),
+                  static_cast<std::size_t>(s.killhouse_targets_left));
+    g.font("700 10px ui-monospace, monospace");
+    g.textAlign("left");
+    g.fillStyle(rgbaCss(kTextR, kTextG, kTextB, 0.98));
+    g.fillText(kh_buf, wx + 9.0, wy + header_h + 8.0, widget_w - 18.0);
+
+    const std::size_t left = s.killhouse_targets_left;
+    const double ratio = left == 0u ? 1.0 : std::clamp(1.0 - static_cast<double>(left) / 8.0, 0.0, 1.0);
+    drawBar(g, wx + 9.0, wy + header_h + 18.0, widget_w - 18.0, 6.0, ratio,
+            kGreenR, kGreenG, kGreenB, 0.96);
+  } else {
+    g.font("700 9px ui-monospace, monospace");
+    g.textAlign("left");
+    g.fillStyle(rgbaCss(kTextR, kTextG, kTextB, 0.98));
+    g.fillText(s.contract_objective, wx + 9.0, wy + header_h + 8.0, widget_w - 18.0);
+    drawBar(g, wx + 9.0, wy + header_h + 18.0, widget_w - 18.0, 6.0,
+            std::clamp(s.contract_progress, 0.0, 1.0), kAmberR, kAmberG, kAmberB, 0.96);
+  }
+  wy += card_h + 6.0;
+
+  // ALPHA-2 ally pill: callsign, HP bar and the live order.
+  const double pill_h = 25.0;
+  g.fillStyle(kPanelInset);
+  g.beginPath();
+  g.roundRect(wx, wy, widget_w, pill_h, 4.0);
+  g.fill();
+  g.strokeStyle(rgbaCss(kGreenR, kGreenG, kGreenB, 0.68));
+  g.lineWidth(1.1);
+  g.beginPath();
+  g.roundRect(wx, wy, widget_w, pill_h, 4.0);
+  g.stroke();
+
+  g.font("700 8.5px ui-monospace, monospace");
+  g.textAlign("left");
+  g.fillStyle(rgbaCss(kGreenR, kGreenG, kGreenB, 0.98));
+  g.fillText("ALPHA-2", wx + 8.0, wy + 9.0);
+
+  g.textAlign("right");
+  g.fillStyle(rgbaCss(kTextR, kTextG, kTextB, 0.94));
+  g.fillText(s.squadmate_order_label.empty() ? "FOLLOW" : s.squadmate_order_label,
+             wx + widget_w - 8.0, wy + 9.0, widget_w * 0.52);
+  g.textAlign("left");
+  drawBar(g, wx + 8.0, wy + 15.0, widget_w - 16.0, 6.0,
+          std::clamp(static_cast<double>(s.squadmate_hp_ratio), 0.0, 1.0),
+          kGreenR, kGreenG, kGreenB, 0.96);
+  wy += pill_h + 5.0;
+
+  // Fighter level, clan tag, parts and the live LOD streaming counters.
+  const double badge_h = 20.0;
+  g.fillStyle(rgbaCss(10, 16, 14, 0.88));
+  g.beginPath();
+  g.roundRect(wx, wy, widget_w, badge_h, 4.0);
+  g.fill();
+  g.strokeStyle(kBorderOliveSoft);
+  g.lineWidth(1.0);
+  g.beginPath();
+  g.roundRect(wx, wy, widget_w, badge_h, 4.0);
+  g.stroke();
+
+  char badge_buf[96];
+  std::snprintf(badge_buf, sizeof(badge_buf), "LVL %u | LOD %zu/%zu",
+                static_cast<unsigned>(s.fighter_level), s.lod_visible_chunks,
+                s.lod_loaded_chunks);
+  g.font("700 8.5px ui-monospace, monospace");
+  g.textAlign("left");
+  g.fillStyle(rgbaCss(kAmberR, kAmberG, kAmberB, 0.96));
+  g.fillText(badge_buf, wx + 8.0, wy + badge_h * 0.5 + 0.5, widget_w * 0.62);
+
+  g.textAlign("right");
+  g.fillStyle(rgbaCss(kMutedR, kMutedG, kMutedB, 0.96));
+  const std::string clan = s.clan_tag.empty() ? "PE-LAB" : s.clan_tag;
+  g.fillText("[" + clan + "] S" + std::to_string(s.scrap_parts) + " E" +
+                 std::to_string(s.electronics_parts),
+             wx + widget_w - 8.0, wy + badge_h * 0.5 + 0.5, widget_w * 0.48);
+  g.textAlign("left");
+}
+
+}  // namespace
+
+#endif  // SH_HAS_PROGRESSIVE_ENGINE
+
 void CombatHudState::triggerHitMarker(HitMarkerKind kind, double duration_s) {
   if (kind == HitMarkerKind::None || !(duration_s > 0.0)) {
     hit_marker = HitMarkerKind::None;
@@ -3761,6 +4642,17 @@ void CombatHudRenderer::paint(const CombatHudState& state) {
     drawGasMaskOverlay(g, state, width_, height_);
   }
 
+  // Step 13: thermal vision tint and binocular optics sit under the HUD panels
+  // so every crisp readout stays legible on top of the scan.
+  if (state.thermal_active) {
+    drawThermalVisionOverlay(g, state, width_, height_);
+  }
+  if (state.binoculars_active) {
+    drawBinocularsHud(g, state, width_, height_);
+  } else if (state.drone_active) {
+    drawDroneHud(g, state, width_, height_);
+  }
+
   // Screen-space FX layers behind UI panels.
   drawScreenEffects(g, state, width_, height_);
 
@@ -3799,6 +4691,10 @@ void CombatHudRenderer::paint(const CombatHudState& state) {
   }
   drawDevSandboxPanel(g, state, width_, height_);
 
+  // Step 13: contract / killhouse objective cluster with the ALPHA-2 ally pill
+  // and the fighter level / LOD badge, docked under the radar.
+  drawContractAndSquadObjective(g, state, width_);
+
   // Step 11: right-side 3D Gunsmith workbench and scenario Map Editor bar.
   drawGunsmithInspectPanel(g, state, width_, height_);
   drawMapEditorPanel(g, state, width_, height_);
@@ -3808,13 +4704,20 @@ void CombatHudRenderer::paint(const CombatHudState& state) {
     drawDownedOverlay(g, state, width_, height_);
   }
 
+  // Step 13: centered commo-rose radial wheel and the bottom replay transport
+  // bar sit above the modal so the wheel never hides behind a panel.
+  drawCommoRose(g, state, width_, height_);
+
   // Toggleable Grid Inventory & Stash modal.
   if (state.inventory_open) {
     drawInventoryModal(g, state, icons_, width_, height_);
   }
 
-  // Eliminated / Respawn screen overlay.
-  if (state.player_dead) {
+  // Step 13: 3D replay / killcam transport bar under the modal layer.
+  drawReplayBar(g, state, width_, height_);
+
+  // Eliminated / Respawn screen overlay (suppressed while the killcam owns the view).
+  if (state.player_dead && !state.replay_active) {
     drawEliminatedOverlay(g, state, width_, height_);
   }
 
@@ -3956,16 +4859,22 @@ InventoryModalLayout computeInventoryModalLayout(int view_w, int view_h) noexcep
   const double pad_x = 12.0;
   const double inner_w = std::max(120.0, mw - pad_x * 2.0);
 
-  // Five equal-width header tabs side-by-side: BACKPACK / STASH / TRADER / MAIL / QUESTS.
+  // Seven equal-width header tabs side-by-side (Step 13 adds HIDEOUT and
+  // CRAFT/MKT): BACKPACK / STASH / TRADER / MAIL / QUESTS / HIDEOUT / CRAFT/MKT.
+  // The gap and the width derive from the modal inner width, so the seven chips
+  // always tile the strip exactly with a single gutter between neighbours and no
+  // pixel of overlap at any viewport size.
   const double tab_y = my + header_h + 8.0;
   const double tab_h = std::clamp(mh * 0.045, 22.0, 28.0);
-  const double tab_gap = 5.0;
-  const double tab_w = std::max(1.0, (inner_w - tab_gap * 4.0) / 5.0);
+  const double tab_gap = std::clamp(inner_w * 0.010, 3.0, 5.0);
+  const double tab_w = std::max(1.0, (inner_w - tab_gap * 6.0) / 7.0);
   layout.tab_backpack = HudRect{mx + pad_x, tab_y, tab_w, tab_h};
   layout.tab_stash = HudRect{mx + pad_x + (tab_w + tab_gap), tab_y, tab_w, tab_h};
   layout.tab_trader = HudRect{mx + pad_x + (tab_w + tab_gap) * 2.0, tab_y, tab_w, tab_h};
   layout.tab_mail = HudRect{mx + pad_x + (tab_w + tab_gap) * 3.0, tab_y, tab_w, tab_h};
   layout.tab_quests = HudRect{mx + pad_x + (tab_w + tab_gap) * 4.0, tab_y, tab_w, tab_h};
+  layout.tab_hideout = HudRect{mx + pad_x + (tab_w + tab_gap) * 5.0, tab_y, tab_w, tab_h};
+  layout.tab_market = HudRect{mx + pad_x + (tab_w + tab_gap) * 6.0, tab_y, tab_w, tab_h};
 
   // Bottom utility action bar: CLEAN / REPAIR / INSURE / SEND MAIL.
   const double footer_h = 22.0;

@@ -326,6 +326,74 @@
       letter-spacing: 0.01em;
     }
 
+    /* Step 13: compact quick-action pill grid inside the collapsible menu */
+    #step13-pills {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 5px;
+      margin-top: 8px;
+    }
+
+    #step13-pills .pill {
+      background: var(--button);
+      border: 1px solid var(--panel-border);
+      border-radius: 4px;
+      color: var(--text);
+      cursor: pointer;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      padding: 5px 6px;
+      text-align: center;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+    }
+
+    #step13-pills .pill:hover {
+      background: rgba(116, 134, 102, 0.40);
+      border-color: var(--accent);
+      color: #fff3d2;
+    }
+
+    #step13-pills .pill.wide {
+      grid-column: 1 / -1;
+    }
+
+    #step13-pills .pill.active {
+      background: rgba(96, 206, 232, 0.28);
+      border-color: rgba(112, 226, 252, 0.88);
+      color: #dff4ff;
+    }
+
+    #step13-hint {
+      margin-top: 7px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 9px;
+      line-height: 1.45;
+      color: var(--muted);
+      letter-spacing: 0.01em;
+    }
+
+    #room-select {
+      width: 100%;
+      min-width: 0;
+      background: rgba(10, 14, 12, 0.90);
+      border: 1px solid var(--panel-border);
+      border-radius: 4px;
+      color: var(--text);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px;
+      padding: 4px 7px;
+      outline: none;
+    }
+
+    #room-select:focus {
+      border-color: var(--accent);
+    }
+
     #glb-file-input {
       display: none;
     }
@@ -642,6 +710,15 @@
       <span><strong>P / H</strong> Loopback RTT / Hitbox Wireframes</span>
       <span><strong>1 / 2 / 3</strong> Redeploy at Beacon (when eliminated)</span>
       <span><strong>Esc</strong> Close Overlay / Release Mouse</span>
+      <span><strong>9 / Shift+9</strong> Binos Rangefinder / Cycle 2x-4x-8x</span>
+      <span><strong>0</strong> FPV Recon Drone (WASD + Space / Ctrl)</span>
+      <span><strong>- / =</strong> Tripwire Mine / Plant-Detonate C4</span>
+      <span><strong>F9 / F10 / F11</strong> Thermal / Replay-Killcam / Raid Contract</span>
+      <span><strong>Shift+F11</strong> Killhouse Time Trial</span>
+      <span><strong>/ or \</strong> Commo-Rose Squad Orders (1..5)</span>
+      <span><strong>Replay: Space / [ ] </strong> Play-Pause / Scrub +/-3s</span>
+      <span><strong>Replay: V / B / WASD</strong> Cam Mode / Speed / FreeCam</span>
+      <span><strong>Step 13</strong> 9 Binos | 0 Drone | - Tripwire | = C4 | F9 Thermal | F10 Replay | F11 Contract | / Squad Orders</span>
     </div>
   </details>
 
@@ -651,6 +728,15 @@
       <button id="conn-toggle" type="button" aria-expanded="false">Show</button>
     </div>
     <div id="conn-body" hidden>
+      <div class="stage-row">
+        <label class="stage-label" for="room-select">Room</label>
+        <select id="room-select" aria-label="Server and room quick-connect list">
+          <option value="solo">Solo Raid</option>
+          <option value="local-ws">Local WS Server ws://127.0.0.1:27016</option>
+          <option value="baunatal">Baunatal Extraction</option>
+          <option value="parkhaus">Parkhaus Tactical</option>
+        </select>
+      </div>
       <div class="stage-row">
         <label class="stage-label" for="map-select">Map</label>
         <select id="map-select" class="stage-select" aria-label="Map selector">
@@ -684,6 +770,16 @@
         <input id="glb-file-input" type="file" accept=".glb" aria-label="Pick a .glb building file">
       </div>
       <div id="step12-hint">Q/E Lean | . Prone | Shift+Ctrl Slide | Alt Mount | , Mag Check | F4 PostFX | F8 Airdrop</div>
+
+      <div id="step13-pills" aria-label="Step 13 quick controls">
+        <button id="step13-replay" class="pill wide" type="button" aria-label="Toggle 3D replay and killcam viewer">Replay / Killcam [F10]</button>
+        <button id="step13-drone" class="pill" type="button" aria-label="Launch or recall the FPV recon drone">FPV Drone [0]</button>
+        <button id="step13-thermal" class="pill" type="button" aria-label="Toggle thermal vision">Thermal [F9]</button>
+        <button id="step13-contract" class="pill" type="button" aria-label="Start the staged raid contract">Raid Contract [F11]</button>
+        <button id="step13-killhouse" class="pill" type="button" aria-label="Start the killhouse time trial">Killhouse Trial</button>
+        <button id="step13-commo" class="pill wide" type="button" aria-label="Open the commo-rose squad orders">Commo-Rose [/]</button>
+      </div>
+      <div id="step13-hint">9 Binos | 0 Drone | - Tripwire | = C4 | F9 Thermal | F10 Replay | F11 Contract | / Squad Orders</div>
     </div>
   </aside>
 
@@ -778,6 +874,39 @@
 
       mapSelect.addEventListener('change', updateMeta);
       modeSelect.addEventListener('change', updateMeta);
+
+      /* Step 13: compact server / room quick-connect browser. Each entry fills
+         `#ws-url` and selects the matching arena so a single change switches map
+         and transport together. */
+      const roomSelect = document.getElementById('room-select');
+      const rooms = {
+        'solo': { map: 'range', mode: 'domination', url: 'ws://127.0.0.1:27016', connect: null },
+        'local-ws': { map: 'range', mode: 'extraction', url: 'ws://127.0.0.1:27016', connect: 'ws://127.0.0.1:27016' },
+        'baunatal': { map: 'baunatal', mode: 'extraction', url: 'ws://eu-west.baunatal-ext.local:27016', connect: null },
+        'parkhaus': { map: 'parkhaus', mode: 'domination', url: 'ws://parkhaus-arena.local:27016', connect: null }
+      };
+
+      function applyRoom(roomId, navigate) {
+        const room = rooms[roomId];
+        if (!room) return;
+        urlInput.value = room.url;
+        mapSelect.value = room.map;
+        modeSelect.value = room.mode;
+        updateMeta();
+        if (navigate) {
+          window.location.href = buildUrl(room.connect);
+        }
+      }
+
+      if (roomSelect) {
+        const guessedRoom = (initialMap === 'baunatal')
+          ? 'baunatal'
+          : ((initialMap === 'parkhaus') ? 'parkhaus' : (existingConnect ? 'local-ws' : 'solo'));
+        roomSelect.value = guessedRoom;
+        roomSelect.addEventListener('change', function () {
+          applyRoom(roomSelect.value, false);
+        });
+      }
 
       toggleBtn.addEventListener('click', function () {
         const hidden = body.hidden;
@@ -1009,6 +1138,166 @@
         raidBtn.addEventListener('click', function () {
           callExport('_sh_trigger_raid_event');
           raidBtn.classList.add('active');
+        });
+      }
+    })();
+
+    /* Step 13: persistent Fighter Profile bridge plus the quick-action pills.
+       The WASM client calls window.shSaveFighterProfile(jsonStr) after every
+       level-up, hideout upgrade, craft, contract completion and Killhouse record,
+       and boot calls window.shLoadFighterProfile() to restore the payload from
+       localStorage so nothing is lost across a browser refresh. */
+    (function step13Bridge() {
+      const profileKey = 'shooter_fighter_profile';
+      let lastSavedProfile = '';
+
+      function runtimeReady() {
+        return (typeof Module !== 'undefined') && Module && (typeof Module._malloc === 'function');
+      }
+
+      /** Resolves an exported C symbol through every table Emscripten may use. */
+      function resolveExport(name) {
+        if (typeof Module === 'undefined' || !Module) return null;
+        const candidates = [name, '_' + name];
+        for (let i = 0; i < candidates.length; i += 1) {
+          const key = candidates[i];
+          if (typeof Module[key] === 'function') return Module[key];
+          if (Module.asm && typeof Module.asm[key] === 'function') return Module.asm[key];
+          if (Module.wasmExports && typeof Module.wasmExports[key] === 'function') {
+            return Module.wasmExports[key];
+          }
+          if (Module.wasmExports && typeof Module.wasmExports[key.replace(/^_/, '')] === 'function') {
+            return Module.wasmExports[key.replace(/^_/, '')];
+          }
+        }
+        return null;
+      }
+
+      function callExport(name) {
+        if (!runtimeReady()) return null;
+        const fn = resolveExport(name);
+        if (!fn) {
+          console.warn('[shooter_web] export not available: ' + name);
+          return null;
+        }
+        try {
+          const rest = Array.prototype.slice.call(arguments, 1);
+          return fn.apply(null, rest);
+        } catch (err) {
+          console.warn('[shooter_web] ' + name + ' failed:', err);
+          return null;
+        }
+      }
+
+      /** Persists the compact Fighter Profile JSON produced by the WASM client. */
+      window.shSaveFighterProfile = function (jsonStr) {
+        const payload = String(jsonStr || '');
+        if (!payload || payload === lastSavedProfile) {
+          return payload.length > 0;
+        }
+        try {
+          window.localStorage.setItem(profileKey, payload);
+          lastSavedProfile = payload;
+          return true;
+        } catch (err) {
+          console.warn('[shooter_web] fighter profile auto-save failed:', err);
+          return false;
+        }
+      };
+
+      /** Restores the saved Fighter Profile into the live WASM client. */
+      window.shLoadFighterProfile = function () {
+        let json = '';
+        try {
+          json = window.localStorage.getItem(profileKey) || '';
+        } catch (err) {
+          json = '';
+        }
+        if (!json) return false;
+        if (!runtimeReady() || !resolveExport('sh_load_fighter_profile')) return false;
+        const bytes = new TextEncoder().encode(json);
+        const ptr = Module._malloc(bytes.length + 1);
+        if (!ptr) return false;
+        Module.HEAPU8.set(bytes, ptr);
+        Module.HEAPU8[ptr + bytes.length] = 0;
+        try {
+          const loadProfile = resolveExport('sh_load_fighter_profile');
+          if (loadProfile) {
+            loadProfile(ptr);
+          }
+        } finally {
+          Module._free(ptr);
+        }
+        return true;
+      };
+
+      /** Exposes the saved profile payload for debugging / external tools. */
+      window.shGetFighterProfile = function () {
+        try {
+          return window.localStorage.getItem(profileKey) || '';
+        } catch (err) {
+          return '';
+        }
+      };
+
+      /** Pushes the saved profile into WASM as soon as the runtime comes up. */
+      function pushProfileWhenReady(attempt) {
+        if (!runtimeReady() || !resolveExport('sh_load_fighter_profile')) {
+          if (attempt < 240) {
+            window.setTimeout(function () { pushProfileWhenReady(attempt + 1); }, 250);
+          }
+          return;
+        }
+        window.shLoadFighterProfile();
+      }
+      window.addEventListener('load', function () { pushProfileWhenReady(0); });
+
+      // Step 13 quick-action pills: every one calls an exported WASM function.
+      const pillReplay = document.getElementById('step13-replay');
+      const pillDrone = document.getElementById('step13-drone');
+      const pillThermal = document.getElementById('step13-thermal');
+      const pillContract = document.getElementById('step13-contract');
+      const pillKillhouse = document.getElementById('step13-killhouse');
+      const pillCommo = document.getElementById('step13-commo');
+
+      function flashPill(btn, on) {
+        if (btn) btn.classList.toggle('active', !!on);
+      }
+
+      if (pillReplay) {
+        pillReplay.addEventListener('click', function () {
+          const open = callExport('_sh_toggle_replay');
+          flashPill(pillReplay, open === 1);
+        });
+      }
+      if (pillDrone) {
+        pillDrone.addEventListener('click', function () {
+          const airborne = callExport('_sh_toggle_drone');
+          flashPill(pillDrone, airborne === 1);
+        });
+      }
+      if (pillThermal) {
+        pillThermal.addEventListener('click', function () {
+          const thermal = callExport('_sh_toggle_thermal');
+          flashPill(pillThermal, thermal === 1);
+        });
+      }
+      if (pillContract) {
+        pillContract.addEventListener('click', function () {
+          const stage = callExport('_sh_start_contract');
+          flashPill(pillContract, typeof stage === 'number' && stage > 0);
+        });
+      }
+      if (pillKillhouse) {
+        pillKillhouse.addEventListener('click', function () {
+          const running = callExport('_sh_start_killhouse');
+          flashPill(pillKillhouse, running === 1);
+        });
+      }
+      if (pillCommo) {
+        pillCommo.addEventListener('click', function () {
+          const open = callExport('_sh_toggle_commo_rose');
+          flashPill(pillCommo, open === 1);
         });
       }
     })();

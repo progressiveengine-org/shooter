@@ -39,6 +39,7 @@
 #include "engine/weather.h"
 #include "gameplay/dev_sandbox_and_anim.hpp"
 #include "gameplay/economy_and_gunsmith.hpp"
+#include "gameplay/hideout_craft_market.hpp"
 #include "gameplay/interactive_world.hpp"
 #include "gameplay/map_editor_and_gunsmith.hpp"
 #include "gameplay/inventory_and_modes.hpp"
@@ -83,6 +84,10 @@ constexpr const char* kEditorStorageKey = "shooter_custom_scenario_json";
 // Compact single-line share payload kept beside the pretty JSON so the
 // collapsible web menu can restore the scenario after a page refresh.
 constexpr const char* kEditorCompactStorageKey = "shooter_scenario_json";
+// Step 13: persistent Fighter Profile payload shared with the web frontend, so
+// level, XP, kills, stash credits, hideout upgrades and the Killhouse record
+// survive a browser refresh.
+constexpr const char* kFighterProfileStorageKey = "shooter_fighter_profile";
 
 bool isEditorFenceObjectId(shooter::EntityId id) noexcept {
   return id >= kEditorFenceFirstObjectId && id <= kEditorFenceLastObjectId;
@@ -674,6 +679,32 @@ struct WebShooterApp {
   shooter::Vec3 airdrop_pad_pos{0.0, 0.0, -18.0};
   int raid_event_cycle = 0;
 
+  // Step 13 state: FPV drone / rangefinder binos / thermal / tripwire / C4
+  // gadgets, a 10 Hz replay timeline with killcam playback, the hideout economy
+  // and Flea Market, ALPHA-2 squad orders with Raid Contracts and the Killhouse
+  // trial, plus distance-based LOD chunk streaming.
+  shooter::gameplay::GadgetsAndReconSystem gadgets;
+  shooter::gameplay::HideoutAndEconomySystem hideout_econ;
+  shooter::gameplay::SquadAiAndContractsSystem squad_contracts;
+  shooter::gameplay::HideoutBonuses hideout_bonuses{};
+  fs::replay::ReplayTimeline replay_timeline{180.0};
+  fs::replay::ReplayPlayback replay_playback;
+  fs::replay::ReplayCadence replay_cadence;
+  bool replay_open = false;
+  bool commo_rose_open = false;
+  bool awaiting_ally_revive = false;
+  double ally_revive_window_s = 0.0;
+  bool killhouse_was_active = false;
+  int last_contract_stage = 0;
+  std::size_t lod_loaded_chunks = 0u;
+  std::size_t lod_visible_chunks = 0u;
+  double market_elapsed_s = 0.0;
+  double step13_list_refresh_s = 0.0;
+  bool killhouse_recorded = false;
+  std::pair<double, double> tick_look_delta_{0.0, 0.0};
+  double replay_look_dx = 0.0;
+  double replay_look_dy = 0.0;
+
   // Step 6 tactical survival state: snapshot interpolation, squad pings, utility, mod pack.
   shooter::net::SnapshotInterpolator interpolator;
   shooter::gameplay::SquadCoordinator squad;
@@ -862,6 +893,22 @@ struct WebShooterApp {
         shooter::weapons::presetCarbine556(), player_inventory.primary_attachments, &attachment_mods);
     active_carbine_spec =
         shooter::gameplay::applyAmmoModifiers(att_carbine, ammo_type);
+    // Step 13: the Shooting Range module's recoil-control bonus tightens both the
+    // reported recoil impulse and the live bloom so Hideout investment is felt.
+    {
+      const double control = std::clamp(hideout_bonuses.recoil_control_scale, 0.5, 1.0);
+      if (control < 0.999) {
+        for (shooter::weapons::WeaponSpec* sp : {&active_primary_spec,
+                                                 &active_carbine_spec}) {
+          sp->recoil_pitch_rad *= control;
+          sp->recoil_yaw_std_rad *= control;
+          sp->spread_per_shot_rad *= control;
+          sp->spread_max_bloom_rad *= control;
+        }
+        attachment_mods.recoil_scale *= control;
+        attachment_mods.spread_scale *= control;
+      }
+    }
     recomputeZeroingPitch();
     hud_state.attachment_summary = attachmentSummaryLabel(player_inventory.primary_attachments);
   }
@@ -969,7 +1016,9 @@ struct WebShooterApp {
     hud_state.flashlight_on = flashlight_on;
     hud_state.clean_cost_credits = gunsmith.fieldCleanCost();
     const double cur_cond = std::clamp(activeLocalWeaponState().condition, 0.0, 1.0);
-    hud_state.repair_cost_credits = gunsmith.estimateFullRepairCost(cur_cond);
+    hud_state.repair_cost_credits = static_cast<std::uint32_t>(std::lround(
+        static_cast<double>(gunsmith.estimateFullRepairCost(cur_cond)) *
+        hideout_bonuses.repair_cost_scale));
     hud_state.unread_mail_count = static_cast<std::uint32_t>(mail_box.unclaimedCountFor(player_callsign));
     if (const auto* pstate = respawn.findPlayerState(local_player_id)) {
       hud_state.gear_insured = pstate->gear_insured;
@@ -1612,6 +1661,8 @@ struct WebShooterApp {
     setupStep11World(spawn_pos);
     // Step 12: rebuild wetness surfaces, security cameras/turrets and tactical state.
     setupStep12Systems(spawn_pos);
+    // Step 13: respawn ceiling lights, ALPHA-2, contract anchors and LOD chunks.
+    setupStep13Systems(spawn_pos);
 
     squadmate_state = shooter::CharacterProxyState{};
     squadmate_state.entity_id = squadmate_entity_id;
@@ -1725,6 +1776,8 @@ struct WebShooterApp {
     setupStep11World(spawn_pos);
     // Step 12: rebuild wetness surfaces, cameras, turrets and tactical state.
     setupStep12Systems(spawn_pos);
+    // Step 13: respawn ceiling lights, ALPHA-2, contract anchors and LOD chunks.
+    setupStep13Systems(spawn_pos);
 
     squadmate_state = shooter::CharacterProxyState{};
     squadmate_state.entity_id = squadmate_entity_id;
@@ -2124,7 +2177,11 @@ struct WebShooterApp {
             }
           }
           stash_credits += cell.value_credits;
+          // Step 13: banking loot also strips reusable scrap / electronics parts
+          // for Workbench crafting and Hideout upgrades.
+          salvageLootValue(cell.value_credits);
           saveStashPersistence();
+          saveFighterProfileWeb();
           hud_state.pushKillFeed("[STASH] BANKED " + cell.label + " +" +
                                  std::to_string(cell.value_credits) + " CR");
           playSfxTone("ui_click");
@@ -2256,7 +2313,131 @@ struct WebShooterApp {
                                  std::to_string(contract.target_count) + ")");
         }
       }
+    } else if (hud_state.inventory_tab == 5) {
+      // HIDEOUT tab: click a module card to buy its next upgrade level.
+      const auto& mods = hideout_econ.modules();
+      if (idx < mods.size()) {
+        const shooter::gameplay::HideoutModuleKind kind = mods[idx].kind;
+        std::string log;
+        std::uint32_t wallet = stash_credits;
+        if (hideout_econ.upgradeModule(kind, wallet, &log)) {
+          stash_credits = wallet;
+          hideout_bonuses = hideout_econ.computeBonuses();
+          saveStashPersistence();
+          saveFighterProfileWeb();
+          refreshStep13UiLists();
+          hud_state.pushKillFeed("[HIDEOUT] " + log);
+          pushRaidBanner("[HIDEOUT] " + log, 4.0);
+          playSfxTone("ui_click");
+        } else {
+          hud_state.pushKillFeed("[HIDEOUT] " +
+                                 (log.empty() ? std::string("UPGRADE FAILED") : log));
+        }
+      }
+    } else if (hud_state.inventory_tab == 6) {
+      // CRAFT/MKT tab: offer_id 1..99 crafts a recipe, 100+ buys a listing.
+      const auto& offers = hud_state.craft_market_offers;
+      if (idx < offers.size()) {
+        const std::uint32_t offer_id = offers[idx].offer_id;
+        std::uint32_t wallet = stash_credits;
+        std::string log;
+        if (offer_id < 100u) {
+          shooter::gameplay::CraftOutputKind kind =
+              shooter::gameplay::CraftOutputKind::AmmoAp;
+          std::uint16_t qty = 0u;
+          if (hideout_econ.craftRecipe(offer_id, wallet, &kind, &qty, &log)) {
+            stash_credits = wallet;
+            applyCraftedOutput(kind, qty);
+            saveStashPersistence();
+            saveFighterProfileWeb();
+            refreshStep13UiLists();
+            hud_state.pushKillFeed("[CRAFT] " + log);
+            playSfxTone("ui_click");
+          } else {
+            hud_state.pushKillFeed("[CRAFT] " +
+                                   (log.empty() ? std::string("CRAFT FAILED") : log));
+          }
+        } else {
+          shooter::gameplay::CraftOutputKind kind =
+              shooter::gameplay::CraftOutputKind::AmmoAp;
+          const std::uint32_t listing_id = offer_id - 100u;
+          if (hideout_econ.buyMarketListing(listing_id, wallet, &kind, &log)) {
+            stash_credits = wallet;
+            applyCraftedOutput(kind, 1u);
+            saveStashPersistence();
+            saveFighterProfileWeb();
+            refreshStep13UiLists();
+            hud_state.pushKillFeed("[MARKET] " + log);
+            playSfxTone("ui_click");
+          } else {
+            hud_state.pushKillFeed("[MARKET] " +
+                                   (log.empty() ? std::string("PURCHASE FAILED") : log));
+          }
+        }
+      }
     }
+  }
+
+  /** Routes a crafted or purchased output into the live inventory / gadget stock. */
+  void applyCraftedOutput(shooter::gameplay::CraftOutputKind kind, std::uint16_t qty) {
+    const int amount = static_cast<int>(std::max<std::uint16_t>(1u, qty));
+    switch (kind) {
+      case shooter::gameplay::CraftOutputKind::AmmoAp:
+        ammo_type = shooter::gameplay::AmmoType::AP;
+        pickup_ammo_bonus = static_cast<std::uint16_t>(
+            std::min<int>(9999, static_cast<int>(pickup_ammo_bonus) + amount));
+        hud_state.pushKillFeed("[CRAFT] " + std::to_string(amount) + " AP ROUNDS LOADED");
+        break;
+      case shooter::gameplay::CraftOutputKind::AmmoTracer:
+        ammo_type = shooter::gameplay::AmmoType::Tracer;
+        pickup_ammo_bonus = static_cast<std::uint16_t>(
+            std::min<int>(9999, static_cast<int>(pickup_ammo_bonus) + amount));
+        hud_state.pushKillFeed("[CRAFT] " + std::to_string(amount) + " TRACER ROUNDS LOADED");
+        break;
+      case shooter::gameplay::CraftOutputKind::GasMaskFilter:
+        gas_mask.owned = true;
+        gas_mask.filter_ratio = 1.0;
+        mask_filter_warned = false;
+        hud_state.pushKillFeed("[CRAFT] GAS MASK FILTER REPLACED");
+        break;
+      case shooter::gameplay::CraftOutputKind::Medkit:
+        player_inventory.medkits = static_cast<std::uint8_t>(
+            std::min<int>(9, static_cast<int>(player_inventory.medkits) + amount));
+        hud_state.pushKillFeed("[CRAFT] +" + std::to_string(amount) + " MEDKIT");
+        break;
+      case shooter::gameplay::CraftOutputKind::TripwireMine:
+        gadgets.addInventoryCharges(amount, 0);
+        hud_state.pushKillFeed("[CRAFT] +" + std::to_string(amount) +
+                               " TRIPWIRE MINE (- TO PLACE)");
+        break;
+      case shooter::gameplay::CraftOutputKind::RemoteC4:
+        gadgets.addInventoryCharges(0, amount);
+        hud_state.pushKillFeed("[CRAFT] +" + std::to_string(amount) +
+                               " REMOTE C4 CHARGE (= TO PLANT)");
+        break;
+    }
+  }
+
+  /** Sells scrap / electronics parts on the Flea Market for stash credits. */
+  void sellPartsOnFleaMarket() {
+    const auto& prof = hideout_econ.profile();
+    if (prof.scrap_parts == 0u && prof.electronics_parts == 0u) {
+      hud_state.pushKillFeed("[MARKET] NO SCRAP OR ELECTRONICS TO SELL");
+      return;
+    }
+    const std::uint32_t scrap = std::min<std::uint32_t>(prof.scrap_parts, 4u);
+    const std::uint32_t elec = std::min<std::uint32_t>(prof.electronics_parts, 2u);
+    std::uint32_t wallet = stash_credits;
+    const std::uint32_t earned =
+        hideout_econ.sellPartsOnMarket(scrap, elec, wallet);
+    stash_credits = wallet;
+    saveStashPersistence();
+    saveFighterProfileWeb();
+    refreshStep13UiLists();
+    hud_state.pushKillFeed("[MARKET] SOLD " + std::to_string(scrap) + " SCRAP + " +
+                           std::to_string(elec) + " ELEC FOR " +
+                           std::to_string(earned) + " CR");
+    playSfxTone("ui_click");
   }
 
   void dropStashCellToWorld(std::size_t idx) {
@@ -2391,6 +2572,14 @@ struct WebShooterApp {
         map_editor.setEnabled(false);
         syncStep11Buttons();
       }
+      // Step 13: the modal owns the pointer, so close the replay and the wheel.
+      if (replay_open) {
+        toggleReplayViewer();
+      }
+      if (commo_rose_open) {
+        toggleCommoRose();
+      }
+      refreshStep13UiLists();
       action_map.clearHeldState();
       if (fs::dom::pointerLockElement() == canvas) {
         fs::dom::exitPointerLock();
@@ -3149,9 +3338,809 @@ struct WebShooterApp {
     syncStep12Buttons();
   }
 
+  // -------------------------------------------------------------------------
+  // Step 13: Persistent Fighter Profile, Gadgets & Recon, 3D Replay/Killcam,
+  // Hideout/Flea Market economy, ALPHA-2 Squad AI, Raid Contracts, Killhouse
+  // time trial, and distance-based LOD chunk streaming.
+  // -------------------------------------------------------------------------
+
+  /** Packs a character proxy into the replay Pose7 layout (x, y, z, qx, qy, qz, qw). */
+  static fs::replay::Pose7 pose7FromCharacter(const shooter::CharacterProxyState& ch) {
+    fs::Euler euler{};
+    euler.order = fs::Euler::YXZ;
+    euler.x = std::isfinite(ch.pitch_rad) ? static_cast<double>(ch.pitch_rad) : 0.0;
+    euler.y = std::isfinite(ch.yaw_rad) ? static_cast<double>(ch.yaw_rad) : 0.0;
+    euler.z = 0.0;
+    fs::Quaternion q{};
+    q.setFromEuler(euler);
+    return fs::replay::Pose7{static_cast<float>(ch.position.x),
+                             static_cast<float>(ch.position.y),
+                             static_cast<float>(ch.position.z),
+                             static_cast<float>(q.x),
+                             static_cast<float>(q.y),
+                             static_cast<float>(q.z),
+                             static_cast<float>(q.w)};
+  }
+
+  /** Eye position of the local operator (1.62 m above the feet). */
+  shooter::Vec3 localEyePos() const {
+    const shooter::Vec3 p = currentLocalPlayerPos();
+    return shooter::Vec3{p.x, p.y + 1.62, p.z};
+  }
+
+  /** Aim point where the crosshair hits the world BVH, else 14 m straight ahead. */
+  shooter::Vec3 localAimPoint() const {
+    const shooter::Vec3 eye = localEyePos();
+    const shooter::Vec3 dir = shooter::lookDirection(
+        static_cast<double>(yaw_rad),
+        static_cast<double>(pitch_rad) + zeroing_pitch_offset_rad);
+    shooter::RayQuery q{};
+    q.origin = eye;
+    q.dir = dir;
+    q.t_min = 0.0;
+    q.t_max = 120.0;
+    const shooter::RayHit hit = bvh.raycast(q);
+    return hit.hit ? hit.point : eye + dir * 14.0;
+  }
+
+  static const char* hideoutModuleIconKey(
+      shooter::gameplay::HideoutModuleKind kind) noexcept {
+    switch (kind) {
+      case shooter::gameplay::HideoutModuleKind::Workbench:
+        return "ext_mag";
+      case shooter::gameplay::HideoutModuleKind::MedStation:
+        return "medical_box";
+      case shooter::gameplay::HideoutModuleKind::Generator:
+        return "smoke_can";
+      case shooter::gameplay::HideoutModuleKind::StashVault:
+        return "ammo_box";
+      case shooter::gameplay::HideoutModuleKind::ShootingRange:
+        return "scope_4x";
+    }
+    return "ammo_box";
+  }
+
+  /**
+   * Writes the persistent Fighter Profile through `window.shSaveFighterProfile`
+   * (and straight into `localStorage`) so level, XP, kills, stash credits,
+   * hideout upgrades and the Killhouse record survive a browser refresh.
+   */
+  void saveFighterProfileWeb() {
+    const std::string json = hideout_econ.saveProfileJson(stash_credits);
+    (void)fs::plat::localStorage().setItem(kFighterProfileStorageKey, json);
+#if SH_HAS_EMSCRIPTEN_BRIDGE
+    EM_ASM(
+        {
+          if (typeof window !== 'undefined' &&
+              typeof window.shSaveFighterProfile === 'function') {
+            window.shSaveFighterProfile(UTF8ToString($0));
+          }
+        },
+        json.c_str());
+#endif
+  }
+
+  /** Restores a Fighter Profile JSON payload coming from the page or storage. */
+  bool loadFighterProfileJson(const std::string& json_text) {
+    if (json_text.empty()) {
+      return false;
+    }
+    std::uint32_t restored_credits = stash_credits;
+    std::string why;
+    if (!hideout_econ.loadProfileJson(json_text, &restored_credits, &why)) {
+      hud_state.pushKillFeed("[PROFILE] RESTORE REJECTED: " +
+                             (why.empty() ? std::string("PARSE ERROR") : why));
+      return false;
+    }
+    stash_credits = restored_credits;
+    saveStashPersistence();
+    local_kills = hideout_econ.profile().kills_total;
+    local_headshots = hideout_econ.profile().headshots_total;
+    hideout_bonuses = hideout_econ.computeBonuses();
+    refreshStep13UiLists();
+    const shooter::gameplay::FighterProfile& prof = hideout_econ.profile();
+    hud_state.pushKillFeed("[PROFILE] RESTORED " + prof.callsign + " LV" +
+                           std::to_string(prof.level) + " | KILLS " +
+                           std::to_string(prof.kills_total) + " | STASH " +
+                           std::to_string(stash_credits) + " CR");
+    return true;
+  }
+
+  /** One-shot restore of the auto-saved Fighter Profile after a page refresh. */
+  void restoreFighterProfileFromStorage() {
+    if (const auto stored = fs::plat::localStorage().getItem(kFighterProfileStorageKey)) {
+      (void)loadFighterProfileJson(*stored);
+    }
+  }
+
+  /** Awards Fighter XP (announcing level-ups) and persists the profile. */
+  void awardFighterXp(std::uint32_t xp, const std::string& reason,
+                      bool persist = true) {
+    if (xp == 0u) {
+      return;
+    }
+    const std::uint32_t levels = hideout_econ.profileMut().addXp(xp);
+    if (levels > 0u) {
+      const std::string banner = "[PROFILE] FIGHTER LEVEL " +
+                                 std::to_string(hideout_econ.profile().level) +
+                                 " - " + reason;
+      hud_state.pushKillFeed(banner);
+      pushRaidBanner(banner, 4.5);
+      playSfxTone("kill");
+    }
+    if (persist) {
+      saveFighterProfileWeb();
+    }
+  }
+
+  /** Converts looted credit value into scrap/electronics parts for the Workbench. */
+  void salvageLootValue(std::uint32_t value_credits) {
+    if (value_credits == 0u) {
+      return;
+    }
+    std::uint32_t scrap = 0u;
+    std::uint32_t elec = 0u;
+    hideout_econ.salvageLootIntoParts(value_credits, &scrap, &elec);
+    if (scrap == 0u && elec == 0u) {
+      return;
+    }
+    hud_state.pushKillFeed("[SALVAGE] +" + std::to_string(scrap) + " SCRAP +" +
+                           std::to_string(elec) + " ELECTRONICS");
+  }
+
+  /** Builds the Step-13 arena state: lights, ALPHA-2, contract anchors and LOD. */
+  void setupStep13Systems(const shooter::Vec3& spawn_pos) {
+    gadgets.clear();
+    std::vector<double> light_bands = arena_floor_ys;
+    if (light_bands.empty()) {
+      light_bands.push_back(spawn_pos.y);
+      light_bands.push_back(spawn_pos.y + 3.2);
+    }
+    gadgets.spawnDefaultLights(spawn_pos, light_bands);
+
+    const shooter::Vec3 mid_floor_pos{spawn_pos.x, spawn_pos.y + 0.05, spawn_pos.z - 16.0};
+    squad_contracts.clear();
+    squad_contracts.initForArena(spawn_pos, mid_floor_pos, arena_rooftop_pos);
+    last_contract_stage = 0;
+    killhouse_recorded = false;
+    killhouse_was_active = false;
+
+    replay_timeline.clear(map_label);
+    replay_timeline.setMaxKeepSeconds(180.0);
+    replay_cadence.primary_step_s = 0.1;
+    replay_cadence.secondary_step_s = 0.2;
+    replay_cadence.tertiary_step_s = 0.5;
+    replay_cadence.reset();
+    replay_playback.unbind();
+    replay_playback.setSpeed(1.0);
+    replay_playback.setCameraMode(fs::replay::ReplayCameraMode::FollowBehind);
+    replay_open = false;
+    commo_rose_open = false;
+    awaiting_ally_revive = false;
+    ally_revive_window_s = 0.0;
+
+    market_elapsed_s = 0.0;
+    hideout_bonuses = hideout_econ.computeBonuses();
+
+    // Register every static world mesh with the distance-hysteresis LOD streamer.
+    const std::size_t lod_chunks = pe_scene.initLodStreaming();
+    lod_loaded_chunks = lod_chunks;
+    lod_visible_chunks = lod_chunks;
+
+    pe_scene.syncGadgetsAndLights(gadgets, sim_time_s);
+    pe_scene.syncSquadAndContracts(squad_contracts, sim_time_s, 0.0);
+
+    refreshStep13UiLists();
+    syncStep13Buttons();
+    fs::plat::log("[shooter_web] step13 ready: lights=" +
+                  std::to_string(gadgets.lights().size()) + " lod_chunks=" +
+                  std::to_string(lod_chunks) + " servers=" +
+                  std::to_string(squad_contracts.serverBrowser().size()));
+  }
+
+  /** Pushes the live hideout / craft / market rows into the 7-tab modal grid. */
+  void refreshStep13UiLists() {
+    const shooter::gameplay::FighterProfile& prof = hideout_econ.profile();
+    hud_state.fighter_level = prof.level;
+    hud_state.fighter_xp_ratio = prof.levelProgressRatio();
+    hud_state.clan_tag = prof.clan_tag;
+    hud_state.scrap_parts = prof.scrap_parts;
+    hud_state.electronics_parts = prof.electronics_parts;
+    hud_state.lod_loaded_chunks = lod_loaded_chunks;
+    hud_state.lod_visible_chunks = lod_visible_chunks;
+
+    hud_state.hideout_offers.clear();
+    for (const auto& mod : hideout_econ.modules()) {
+      if (hud_state.hideout_offers.size() >= 20u) {
+        break;
+      }
+      char cost[64];
+      if (mod.level >= mod.max_level) {
+        std::snprintf(cost, sizeof(cost), "MAX LEVEL");
+      } else {
+        std::snprintf(cost, sizeof(cost), "UPGRADE %u CR",
+                      static_cast<unsigned>(mod.next_credits_cost));
+      }
+      hud_state.hideout_offers.push_back(shooter::render::HudTraderOffer{
+          (static_cast<std::uint32_t>(mod.kind) << 8) |
+              static_cast<std::uint32_t>(mod.level),
+          mod.name,
+          hideoutModuleIconKey(mod.kind),
+          mod.next_credits_cost,
+          std::string(cost) + " | " + mod.bonus_summary});
+    }
+
+    hud_state.craft_market_offers.clear();
+    for (const auto& recipe : hideout_econ.recipes()) {
+      if (hud_state.craft_market_offers.size() >= 10u) {
+        break;
+      }
+      char desc[96];
+      std::snprintf(desc,
+                    sizeof(desc),
+                    "%u SCRAP + %u ELEC | WB LV%u | x%u",
+                    static_cast<unsigned>(recipe.scrap_cost),
+                    static_cast<unsigned>(recipe.electronics_cost),
+                    static_cast<unsigned>(recipe.min_workbench_level),
+                    static_cast<unsigned>(recipe.output_qty));
+      hud_state.craft_market_offers.push_back(shooter::render::HudTraderOffer{
+          recipe.recipe_id, recipe.label, recipe.icon_key, recipe.credits_fee, desc});
+    }
+    for (const auto& listing : hideout_econ.market()) {
+      if (hud_state.craft_market_offers.size() >= 20u) {
+        break;
+      }
+      char desc[96];
+      std::snprintf(desc,
+                    sizeof(desc),
+                    "%s | STOCK %u | %.2fx",
+                    listing.seller_clan.c_str(),
+                    static_cast<unsigned>(listing.stock),
+                    listing.demand_index);
+      hud_state.craft_market_offers.push_back(shooter::render::HudTraderOffer{
+          100u + listing.listing_id,
+          listing.item_name,
+          listing.icon_key,
+          listing.current_price,
+          desc});
+    }
+  }
+
+  /** Mirrors the Step-13 pill states inside the collapsible web menu. */
+  void syncStep13Buttons() {
+    if (auto btn = fs::dom::getElementById("step13-replay")) {
+      btn.toggleClass("active", replay_open);
+    }
+    if (auto btn = fs::dom::getElementById("step13-drone")) {
+      btn.toggleClass("active", gadgets.drone().active);
+    }
+    if (auto btn = fs::dom::getElementById("step13-thermal")) {
+      btn.toggleClass("active", gadgets.binoculars().thermal_active);
+    }
+    if (auto btn = fs::dom::getElementById("step13-contract")) {
+      btn.toggleClass("active",
+                      squad_contracts.contract().stage !=
+                          shooter::gameplay::RaidContractStage::Inactive);
+    }
+    if (auto btn = fs::dom::getElementById("step13-killhouse")) {
+      btn.toggleClass("active", squad_contracts.killhouse().active);
+    }
+    if (auto btn = fs::dom::getElementById("step13-commo")) {
+      btn.toggleClass("active", commo_rose_open);
+    }
+  }
+
+  /** `F10`: opens / closes the 3D replay & killcam viewer. */
+  void toggleReplayViewer() {
+    if (replay_open) {
+      replay_open = false;
+      replay_playback.unbind();
+      replay_playback.snapFreeCamToSubject(4.0, 2.2);
+      hud_state.pushKillFeed("[REPLAY] CLOSED - BACK TO THE RAID");
+      playSfxTone("ui_click");
+      syncStep13Buttons();
+      return;
+    }
+    if (replay_timeline.frameCount() < 2u) {
+      hud_state.pushKillFeed("[REPLAY] NO FOOTAGE YET - FIRE A SHOT FIRST");
+      return;
+    }
+    replay_open = true;
+    replay_playback.bind(&replay_timeline);
+    replay_playback.startKillcamTail(8.0, 0.5);
+    replay_playback.snapFreeCamToSubject(5.0, 2.6);
+    hud_state.pushKillFeed("[REPLAY] 3D KILLCAM - SPACE PLAY | [ ] SCRUB | V CAM | B SPEED");
+    playSfxTone("ui_click");
+    syncStep13Buttons();
+  }
+
+  /** `Digit0`: launches or recalls the FPV recon drone. */
+  void toggleDrone() {
+    const shooter::Vec3 pos = currentLocalPlayerPos();
+    const bool launched = gadgets.toggleDrone(pos, static_cast<double>(yaw_rad));
+    if (launched) {
+      hud_state.pushKillFeed("[DRONE] FPV RECON AIRBORNE - WASD / SPACE / CTRL TO FLY");
+      playRadioClick(false);
+    } else if (gadgets.drone().active) {
+      hud_state.pushKillFeed("[DRONE] STILL AIRBORNE");
+    } else {
+      hud_state.pushKillFeed("[DRONE] RECALLED - BATTERY RECHARGING");
+    }
+    playSfxTone("ui_click");
+    syncStep13Buttons();
+  }
+
+  /** `Digit9`: laser rangefinder binoculars (`Shift+Digit9` cycles 2x/4x/8x). */
+  void toggleBinoculars(bool cycle_zoom) {
+    if (cycle_zoom && gadgets.binoculars().active) {
+      gadgets.cycleBinocularsZoom();
+      hud_state.pushKillFeed("[BINOS] ZOOM " +
+                             std::to_string(static_cast<int>(
+                                 std::lround(gadgets.binoculars().zoom_level))) +
+                             "x");
+      playSfxTone("ui_click");
+      return;
+    }
+    gadgets.toggleBinoculars();
+    hud_state.pushKillFeed(gadgets.binoculars().active
+                               ? "[BINOS] RANGEFINDER UP - SHIFT+9 ZOOM"
+                               : "[BINOS] RANGEFINDER DOWN");
+    playSfxTone("ui_click");
+    syncStep13Buttons();
+  }
+
+  /** `F9`: thermal vision overlay. */
+  void toggleThermalVision() {
+    gadgets.toggleThermal();
+    hud_state.pushKillFeed(gadgets.binoculars().thermal_active
+                               ? "[THERMAL] WHITE-HOT VISION ONLINE"
+                               : "[THERMAL] VISIBLE LIGHT RESTORED");
+    playSfxTone("ui_click");
+    syncStep13Buttons();
+  }
+
+  /** `Minus`: places a laser tripwire mine ahead of the operator. */
+  void placeTripwireMine() {
+    std::string log;
+    const std::uint32_t mine_id =
+        gadgets.placeTripwireMine(currentLocalPlayerPos(),
+                                  static_cast<double>(yaw_rad),
+                                  bvh,
+                                  0,
+                                  &log);
+    hud_state.pushKillFeed(log.empty()
+                               ? ("[TRIPWIRE] MINE #" + std::to_string(mine_id) + " ARMED")
+                               : log);
+    if (mine_id != 0u) {
+      playSfxTone("ui_click");
+    }
+  }
+
+  /** `Equal`: plants a remote C4 charge, or detonates every armed charge. */
+  void plantOrDetonateC4() {
+    if (gadgets.hasArmedC4()) {
+      const shooter::gameplay::GadgetTickOutput out = gadgets.detonateArmedC4(
+          bvh, &interactive_world, &security_events, isWsLive() ? nullptr : &server);
+      for (const auto& det : out.detonations) {
+        pe_scene.vfx.spawnExplosion(det.position, det.radius_m);
+        addReplayMarker("c4", det.summary.empty() ? std::string("[C4] BLAST") : det.summary, 3);
+      }
+      for (const auto& msg : out.log_messages) {
+        hud_state.pushKillFeed(msg);
+      }
+      if (!out.detonations.empty()) {
+        playSfxTone("barrel_boom");
+        pushRaidBanner("[C4] STRUCTURE BREACHED - DOORS + TURRETS DOWN", 4.0);
+      }
+      syncStep13Buttons();
+      return;
+    }
+    std::string log;
+    const std::uint32_t charge_id = gadgets.plantC4Charge(
+        localEyePos(),
+        shooter::lookDirection(static_cast<double>(yaw_rad),
+                               static_cast<double>(pitch_rad) +
+                                   zeroing_pitch_offset_rad),
+        bvh,
+        &interactive_world,
+        0,
+        &log);
+    hud_state.pushKillFeed(log.empty()
+                               ? ("[C4] CHARGE #" + std::to_string(charge_id) + " PLANTED")
+                               : log);
+    if (charge_id != 0u) {
+      playSfxTone("ui_click");
+    }
+    syncStep13Buttons();
+  }
+
+  /** `F11`: start the 3-stage Raid Contract (keycard -> terminal -> rooftop). */
+  void startRaidContract() {
+    const std::string msg = squad_contracts.startRaidContract();
+    hud_state.pushKillFeed(msg);
+    pushRaidBanner(msg, 6.0);
+    addReplayMarker("contract", "CONTRACT STARTED", 2);
+    playRadioClick(false);
+    playRadioClick(true);
+    syncStep13Buttons();
+  }
+
+  /** `Shift+F11`: start the Killhouse time trial in front of the operator. */
+  void startKillhouseTrial() {
+    const std::string msg =
+        squad_contracts.startKillhouseTrial(currentLocalPlayerPos(),
+                                            static_cast<double>(yaw_rad));
+    killhouse_recorded = false;
+    killhouse_was_active = true;
+    hud_state.pushKillFeed(msg);
+    pushRaidBanner("[KILLHOUSE] 4 HOSTILE / 2 NO-SHOOT - CLEAR IT FAST", 6.0);
+    addReplayMarker("killhouse", "KILLHOUSE TRIAL STARTED", 2);
+    playSfxTone("ui_click");
+    syncStep13Buttons();
+  }
+
+  /** `Backslash` / `Slash`: opens or closes the 5-sector Commo-Rose wheel. */
+  void toggleCommoRose() {
+    commo_rose_open = !commo_rose_open;
+    hud_state.pushKillFeed(commo_rose_open
+                               ? "[SQUAD] COMMO-ROSE OPEN - 1..5 ORDERS TO ALPHA-2"
+                               : "[SQUAD] COMMO-ROSE CLOSED");
+    if (commo_rose_open) {
+      playRadioClick(false);
+    } else {
+      playRadioClick(true);
+    }
+    syncStep13Buttons();
+  }
+
+  /** Issues order `index` (0..4) of the Commo-Rose to ALPHA-2 with a radio click. */
+  void issueSquadOrder(int index) {
+    static const shooter::gameplay::SquadOrderKind kOrders[5] = {
+        shooter::gameplay::SquadOrderKind::Follow,
+        shooter::gameplay::SquadOrderKind::HoldPosition,
+        shooter::gameplay::SquadOrderKind::Assault,
+        shooter::gameplay::SquadOrderKind::CoverSector,
+        shooter::gameplay::SquadOrderKind::RevivePlayer,
+    };
+    if (index < 0 || index > 4) {
+      return;
+    }
+    const std::string reply = squad_contracts.issueSquadOrder(
+        kOrders[index], currentLocalPlayerPos(), localAimPoint());
+    hud_state.pushKillFeed("[SQUAD] " + reply);
+    ensureExtendedCombatAudio();
+    playRadioClick(false);
+    playRadioClick(true);
+    commo_rose_open = false;
+    syncStep13Buttons();
+  }
+
+  /** Records `ReplayMarker`s (kills, deaths, C4 blasts, airdrops) on the timeline. */
+  void addReplayMarker(const std::string& category,
+                       const std::string& label,
+                       int severity) {
+    fs::replay::ReplayMarker marker{};
+    marker.t = sim_time_s;
+    marker.category = category;
+    marker.label = label;
+    marker.severity = severity;
+    replay_timeline.addMarker(std::move(marker));
+  }
+
+  /** Captures one 10 Hz replay keyframe (subject pose, entities and tracers). */
+  void captureReplayFrame() {
+    const bool ws_live = isWsLive();
+    const shooter::CharacterProxyState local_ch = currentCharacterCopy();
+
+    fs::replay::ReplayKeyFrame frame{};
+    frame.t = sim_time_s;
+    frame.subject_pose = pose7FromCharacter(local_ch);
+
+    if (ws_live && ws_client) {
+      const auto& pred = ws_client->predicted();
+      for (const auto& re : pred.remoteEntities()) {
+        fs::replay::ReplayEntitySample sample{};
+        sample.entity_id = re.entity_id;
+        sample.kind = 1;
+        sample.team_id = re.team_id;
+        sample.pose = fs::replay::Pose7{static_cast<float>(re.position.x),
+                                        static_cast<float>(re.position.y),
+                                        static_cast<float>(re.position.z),
+                                        0.0f, 0.0f, 0.0f, 1.0f};
+        fs::Euler euler{};
+        euler.order = fs::Euler::YXZ;
+        euler.x = static_cast<double>(re.pitch_rad);
+        euler.y = static_cast<double>(re.yaw_rad);
+        fs::Quaternion q{};
+        q.setFromEuler(euler);
+        sample.pose[3] = static_cast<float>(q.x);
+        sample.pose[4] = static_cast<float>(q.y);
+        sample.pose[5] = static_cast<float>(q.z);
+        sample.pose[6] = static_cast<float>(q.w);
+        sample.yaw_rad = re.yaw_rad;
+        sample.pitch_rad = re.pitch_rad;
+        sample.health = re.health;
+        sample.armor = re.armor;
+        sample.alive = re.alive;
+        frame.entities.push_back(sample);
+      }
+    } else {
+      for (const auto& slot : server.players()) {
+        const shooter::CharacterProxyState& ch = slot.character;
+        fs::replay::ReplayEntitySample sample{};
+        sample.entity_id = ch.entity_id;
+        sample.kind = slot.is_bot ? 2 : 1;
+        sample.team_id = ch.team_id;
+        sample.pose = pose7FromCharacter(ch);
+        sample.yaw_rad = ch.yaw_rad;
+        sample.pitch_rad = ch.pitch_rad;
+        sample.health = ch.health;
+        sample.armor = ch.armor;
+        sample.stance = static_cast<std::uint8_t>(ch.stance);
+        sample.alive = ch.alive;
+        frame.entities.push_back(sample);
+      }
+    }
+
+    // Rolling tracers captured from the authoritative tick (local world only).
+    if (!ws_live) {
+      for (const auto& tr : server.lastTickTracers()) {
+        fs::replay::ReplayTracerSample tracer{};
+        tracer.x0 = static_cast<float>(tr.start.x);
+        tracer.y0 = static_cast<float>(tr.start.y);
+        tracer.z0 = static_cast<float>(tr.start.z);
+        tracer.x1 = static_cast<float>(tr.end.x);
+        tracer.y1 = static_cast<float>(tr.end.y);
+        tracer.z1 = static_cast<float>(tr.end.z);
+        frame.tracers.push_back(tracer);
+      }
+    }
+
+    replay_timeline.pushFrame(std::move(frame));
+  }
+
+  /** Local bullet forwarded into gadgets (lights / tripwires) and the Killhouse. */
+  void forwardLocalShotToStep13(const shooter::Vec3& muzzle,
+                                const shooter::Vec3& dir) {
+    shooter::gameplay::GadgetTickOutput gout{};
+    if (gadgets.applyBulletHit(muzzle,
+                               dir,
+                               120.0,
+                               26.0,
+                               bvh,
+                               isWsLive() ? nullptr : &server,
+                               &gout)) {
+      for (const auto& msg : gout.log_messages) {
+        hud_state.pushKillFeed(msg);
+      }
+      if (gout.light_shattered) {
+        pe_scene.vfx.spawnImpact(gout.shattered_light_pos,
+                                 shooter::Vec3{0.0, -1.0, 0.0},
+                                 shooter::MaterialSurfaceId::GlassSodaLime);
+        addReplayMarker("light", "CEILING LIGHT SHATTERED", 1);
+      }
+      for (const auto& det : gout.detonations) {
+        pe_scene.vfx.spawnExplosion(det.position, det.radius_m);
+        addReplayMarker("tripwire", det.summary, 2);
+      }
+    }
+    std::string killhouse_log;
+    if (squad_contracts.recordKillhouseShot(muzzle, dir, 90.0, &killhouse_log) &&
+        !killhouse_log.empty()) {
+      hud_state.pushKillFeed(killhouse_log);
+    }
+  }
+
+  /** Steps every Step-13 system once per authoritative fixed tick. */
+  void stepStep13Systems(const shooter::Vec3& player_pos, double dt_s) {
+    const bool ws_live = isWsLive();
+    const bool player_alive = !hud_state.player_dead;
+    const bool player_downed = hud_state.player_downed || awaiting_ally_revive;
+
+    // Step 13: ALPHA-2 gets a bounded window to reach a downed operator; if it
+    // expires the normal redeploy flow takes over so the player is never stuck.
+    if (awaiting_ally_revive) {
+      ally_revive_window_s = std::max(0.0, ally_revive_window_s - dt_s);
+      if (ally_revive_window_s <= 0.0) {
+        awaiting_ally_revive = false;
+        hud_state.pushKillFeed(
+            "[ALPHA-2] REVIVE WINDOW LOST - REDEPLOY TO CONTINUE");
+      }
+    }
+
+    // 1) Gadget world tick: tripwire triggers, drone recharge.
+    const shooter::gameplay::GadgetTickOutput gadget_out =
+        gadgets.stepWorld(dt_s, bvh, ws_live ? nullptr : &server);
+    for (const auto& det : gadget_out.detonations) {
+      pe_scene.vfx.spawnExplosion(det.position, det.radius_m);
+      addReplayMarker("tripwire", det.summary, 2);
+    }
+    for (const auto& msg : gadget_out.log_messages) {
+      hud_state.pushKillFeed(msg);
+    }
+
+    // 2) FPV drone flight from the live movement/look input.
+    if (gadgets.drone().active) {
+      const std::pair<double, double> look = tick_look_delta_;
+      const double move_fwd = action_map.axis("move_forward");
+      const double move_right = action_map.axis("move_right");
+      const double move_up = (action_map.isDown("jump") ? 1.0 : 0.0) -
+                             (action_map.isDown("crouch") ? 1.0 : 0.0);
+      gadgets.stepDrone(dt_s,
+                        player_pos,
+                        move_fwd,
+                        move_right,
+                        move_up,
+                        look.first * 1.35,
+                        look.second * 1.35,
+                        bvh,
+                        ws_live ? nullptr : &server);
+    }
+
+    // 3) Binoculars laser rangefinder against the BVH and live characters.
+    if (gadgets.binoculars().active) {
+      gadgets.updateBinocularsRangefinder(
+          localEyePos(),
+          shooter::lookDirection(static_cast<double>(yaw_rad),
+                                 static_cast<double>(pitch_rad)),
+          bvh,
+          ws_live ? nullptr : &server);
+    }
+
+    // 4) ALPHA-2 squadmate, Raid Contract stages and the Killhouse timer.
+    const shooter::gameplay::SquadContractTickOutput squad_out = squad_contracts.step(
+        dt_s,
+        player_pos,
+        player_alive,
+        player_downed,
+        bvh,
+        &interactive_world,
+        ws_live ? nullptr : &server);
+    if (squad_out.squadmate_fired) {
+      pe_scene.vfx.spawnMuzzleFlash(
+          squad_out.squadmate_muzzle,
+          shooter::normalized(squad_out.squadmate_target - squad_out.squadmate_muzzle,
+                              {0.0, 0.0, -1.0}));
+      pe_scene.vfx.addTracer(squad_out.squadmate_muzzle,
+                             squad_out.squadmate_target,
+                             0x88ddffu);
+      addReplayMarker("ally", "ALPHA-2 ENGAGED", 1);
+    }
+    if (squad_out.player_revived_by_ally) {
+      awaiting_ally_revive = false;
+      ally_revive_window_s = 0.0;
+      hud_state.player_downed = false;
+      shooter::gameplay::PlayerLifeState& pstate =
+          respawn.playerState(local_player_id);
+      pstate.phase = shooter::gameplay::PlayerLifePhase::Alive;
+      pstate.bleedout_remaining_s = 0.0;
+      pstate.revive_progress = 0.0;
+      pstate.spawn_grace_remaining_s = 1.5;
+      if (!ws_live) {
+        if (auto* slot = findLocalServerSlotMut()) {
+          slot->character.alive = true;
+          slot->character.health = std::max(45.0f, slot->character.health);
+          slot->character.velocity = {};
+          slot->character.grounded = true;
+        }
+      }
+      hud_state.pushKillFeed("[ALPHA-2] OPERATOR REVIVED - 45 HP");
+      addReplayMarker("ally", "ALPHA-2 REVIVED THE OPERATOR", 3);
+      playRadioClick(false);
+      playRadioClick(true);
+    }
+    if (squad_out.spawn_defense_wave_now) {
+      if (!ws_live) {
+        const shooter::Vec3 base = squad_out.defense_wave_pos;
+        for (int i = 0; i < 2; ++i) {
+          const double off = (i == 0) ? -3.2 : 3.2;
+          const shooter::EntityId bot_id =
+              server.spawnPatrolBot({base.x + off, base.y, base.z - 5.0},
+                                    {base.x - off, base.y, base.z - 1.0},
+                                    3.6,
+                                    1);
+          if (bot_id != shooter::kInvalidEntityId) {
+            director.registerTacticalBot(bot_id, base);
+          }
+        }
+      }
+      pushRaidBanner("[CONTRACT] DEFENSE WAVE INBOUND", 4.0);
+    }
+    if (squad_out.contract_stage_advanced) {
+      const int stage = static_cast<int>(squad_contracts.contract().stage);
+      if (stage != last_contract_stage) {
+        last_contract_stage = stage;
+        addReplayMarker("contract", squad_contracts.contractObjectiveLabel(), 2);
+      }
+    }
+    if (squad_out.contract_completed_now) {
+      const auto& contract = squad_contracts.contract();
+      wallet_credits += contract.reward_credits;
+      stash_credits += contract.reward_credits;
+      saveWalletPersistence();
+      saveStashPersistence();
+      hideout_econ.profileMut().raids_extracted += 1u;
+      awardFighterXp(contract.reward_xp, "RAID CONTRACT COMPLETE");
+      pushRaidBanner("[CONTRACT COMPLETE] +" +
+                         std::to_string(contract.reward_credits) + " CR",
+                     6.0);
+      addReplayMarker("contract", "CONTRACT COMPLETE", 3);
+    }
+    for (const auto& msg : squad_out.log_messages) {
+      if (msg.rfind("[CONTRACT COMPLETE]", 0) != 0) {
+        hud_state.pushKillFeed(msg);
+      }
+    }
+
+    // 5) Killhouse finish detection: best time, XP and a fresh profile save.
+    const auto& killhouse = squad_contracts.killhouse();
+    if (killhouse.finished && !killhouse_recorded) {
+      killhouse_recorded = true;
+      killhouse_was_active = false;
+      const double final_s = killhouse.elapsed_s + killhouse.penalty_s;
+      auto& prof = hideout_econ.profileMut();
+      const bool is_record =
+          (prof.best_killhouse_s <= 0.0) || (final_s < prof.best_killhouse_s);
+      if (is_record) {
+        prof.best_killhouse_s = final_s;
+        prof.best_moa = killhouse.computed_moa;
+      }
+      char buf[192];
+      std::snprintf(buf,
+                    sizeof(buf),
+                    "[KILLHOUSE] FINAL %.2fS (+%.1fS PENALTY) | %.1f MOA | %s",
+                    final_s,
+                    killhouse.penalty_s,
+                    killhouse.computed_moa,
+                    is_record ? "NEW RECORD" : "NO RECORD");
+      hud_state.pushKillFeed(buf);
+      pushRaidBanner(buf, 6.0);
+      awardFighterXp(is_record ? 260u : 140u, "KILLHOUSE TRIAL");
+      addReplayMarker("killhouse", "KILLHOUSE FINISHED", 3);
+      playSfxTone("kill");
+    }
+
+    // 6) Flea Market demand drift and the hideout bonus cache.
+    market_elapsed_s += dt_s;
+    hideout_econ.stepMarketPrices(market_elapsed_s);
+    hideout_bonuses = hideout_econ.computeBonuses();
+
+    // 7) 10 Hz replay capture plus a throttled HUD list refresh.
+    if (!replay_open) {
+      if (replay_cadence.due(sim_time_s).has_value()) {
+        captureReplayFrame();
+      }
+    }
+    step13_list_refresh_s += dt_s;
+    if (step13_list_refresh_s >= 0.5) {
+      step13_list_refresh_s = 0.0;
+      refreshStep13UiLists();
+      syncStep13Buttons();
+    }
+  }
+
   /** Numeric Post-FX preset (0=CLASSIC, 1=GI+BLOOM, 2=ULTRA+FXAA) for the web panel. */
   int postFxPresetIndex() const noexcept {
     return static_cast<int>(postfx_ctrl.preset());
+  }
+
+  // --- Step-13 accessors used by the C exports and the web pills ---
+
+  [[nodiscard]] bool replayViewerOpen() const noexcept { return replay_open; }
+  [[nodiscard]] bool droneActive() const noexcept { return gadgets.drone().active; }
+  [[nodiscard]] bool thermalActive() const noexcept {
+    return gadgets.binoculars().thermal_active;
+  }
+  [[nodiscard]] bool commoRoseOpen() const noexcept { return commo_rose_open; }
+  [[nodiscard]] bool killhouseActive() const noexcept {
+    return squad_contracts.killhouse().active;
+  }
+  [[nodiscard]] int contractStageIndex() const noexcept {
+    return static_cast<int>(squad_contracts.contract().stage);
+  }
+  /** Compact Fighter Profile JSON shared with `window.shSaveFighterProfile`. */
+  [[nodiscard]] std::string fighterProfileJson() const {
+    return hideout_econ.saveProfileJson(stash_credits);
   }
 
   /** `F4`: cycles CLASSIC -> GI+BLOOM -> ULTRA+FXAA post-processing tiers. */
@@ -3169,10 +4158,12 @@ struct WebShooterApp {
       security_events.triggerAirdrop(airdrop_pad_pos, 26.0);
       pushRaidBanner("[RAID] AIRDROP INBOUND - ORANGE SMOKE ON THE ROOF");
       hud_state.pushKillFeed("[RAID] AIRDROP CRATE DEPLOYING (KEYCARD + CREDITS + 40MM)");
+      addReplayMarker("airdrop", "[RAID] AIRDROP INBOUND", 2);
     } else {
       security_events.triggerBossPatrol(airdrop_pad_pos, isWsLive() ? nullptr : &server);
       pushRaidBanner("[RAID] WARDEN HEAVY-01 ELITE SQUAD DEPLOYED");
       hud_state.pushKillFeed("[RAID] BOSS SQUAD WARDEN HEAVY-01 ON THE MOVE");
+      addReplayMarker("boss", "[RAID] WARDEN HEAVY-01 DEPLOYED", 3);
     }
     playRadioClick(false);
     playRadioClick(true);
@@ -3927,6 +4918,8 @@ struct WebShooterApp {
     }
     respawn_timer_s = 0.0;
     hud_state.player_dead = false;
+    awaiting_ally_revive = false;
+    ally_revive_window_s = 0.0;
     was_local_alive = true;
     syncStep8UiLists();
     hud_state.pushKillFeed("[SAFE ZONE] RESPAWNED (3S SPAWN GRACE)");
@@ -3968,6 +4961,18 @@ struct WebShooterApp {
     }
     if (layout.tab_quests.contains(px, py)) {
       hud_state.inventory_tab = 4;
+      playSfxTone("ui_click");
+      return;
+    }
+    if (layout.tab_hideout.contains(px, py)) {
+      hud_state.inventory_tab = 5;
+      refreshStep13UiLists();
+      playSfxTone("ui_click");
+      return;
+    }
+    if (layout.tab_market.contains(px, py)) {
+      hud_state.inventory_tab = 6;
+      refreshStep13UiLists();
       playSfxTone("ui_click");
       return;
     }
@@ -4050,6 +5055,8 @@ struct WebShooterApp {
             dropBackpackCellToWorld(static_cast<std::size_t>(i));
           } else if (hud_state.inventory_tab == 1) {
             dropStashCellToWorld(static_cast<std::size_t>(i));
+          } else if (hud_state.inventory_tab == 6) {
+            sellPartsOnFleaMarket();
           }
         }
         return;
@@ -4108,6 +5115,102 @@ struct WebShooterApp {
           triggerRaidEvent();
           ev.preventDefault();
           return;
+        }
+        // Step 13: F9 Thermal Vision, F10 3D Replay/Killcam viewer,
+        // F11 Raid Contract (Shift+F11 Killhouse time trial).
+        if (ev.code == "F9") {
+          toggleThermalVision();
+          ev.preventDefault();
+          return;
+        }
+        if (ev.code == "F10") {
+          toggleReplayViewer();
+          ev.preventDefault();
+          return;
+        }
+        if (ev.code == "F11") {
+          if (ev.shiftKey) {
+            startKillhouseTrial();
+          } else {
+            startRaidContract();
+          }
+          ev.preventDefault();
+          return;
+        }
+        // Step 13: Backslash / Slash raises the Commo-Rose radial squad orders.
+        if (ev.code == "Backslash" || ev.code == "Slash" || ev.code == "NumpadDivide") {
+          toggleCommoRose();
+          ev.preventDefault();
+          return;
+        }
+        // Step 13: Minus places a laser tripwire mine, Equal plants or fires C4.
+        if (ev.code == "Minus" || ev.code == "NumpadSubtract") {
+          placeTripwireMine();
+          ev.preventDefault();
+          return;
+        }
+        if (ev.code == "Equal" || ev.code == "NumpadAdd") {
+          plantOrDetonateC4();
+          ev.preventDefault();
+          return;
+        }
+        // Step 13: an open replay session owns Space / braces / V / B.
+        if (replay_open) {
+          if (ev.code == "Space") {
+            replay_playback.togglePlaying();
+            playSfxTone("ui_click");
+            ev.preventDefault();
+            return;
+          }
+          if (ev.code == "BracketLeft" || ev.code == "PageDown") {
+            replay_playback.stepSeconds(-3.0);
+            playSfxTone("ui_click");
+            ev.preventDefault();
+            return;
+          }
+          if (ev.code == "BracketRight" || ev.code == "PageUp") {
+            replay_playback.stepSeconds(3.0);
+            playSfxTone("ui_click");
+            ev.preventDefault();
+            return;
+          }
+          if (ev.code == "KeyV") {
+            replay_playback.cycleCameraMode();
+            if (replay_playback.cameraMode() == fs::replay::ReplayCameraMode::FreeCam) {
+              replay_playback.snapFreeCamToSubject(6.0, 3.0);
+            }
+            hud_state.pushKillFeed(std::string("[REPLAY] CAMERA: ") +
+                                   fs::replay::replayCameraModeName(
+                                       replay_playback.cameraMode()));
+            playSfxTone("ui_click");
+            ev.preventDefault();
+            return;
+          }
+          if (ev.code == "KeyB") {
+            replay_playback.cycleSpeed();
+            char speed_buf[48];
+            std::snprintf(speed_buf, sizeof(speed_buf), "[REPLAY] SPEED: %.2fx",
+                          replay_playback.speed());
+            hud_state.pushKillFeed(speed_buf);
+            playSfxTone("ui_click");
+            ev.preventDefault();
+            return;
+          }
+        }
+        // Step 13: the Commo-Rose owns 1..5 for instant ALPHA-2 orders.
+        if (commo_rose_open) {
+          const bool digit_code = (ev.code.size() == 6u &&
+                                   ev.code.rfind("Digit", 0) == 0);
+          const bool numpad_code = (ev.code.size() == 7u &&
+                                    ev.code.rfind("Numpad", 0) == 0);
+          if (digit_code || numpad_code) {
+            const int order_index = ev.code.back() - '1';
+            if (order_index >= 0 && order_index <= 4) {
+              issueSquadOrder(order_index);
+              ev.preventDefault();
+              return;
+            }
+          }
         }
         // Step 12: Q holds Lean Left; E tap interacts, E hold (>0.16 s) leans right.
         if (ev.code == "KeyQ") {
@@ -4282,6 +5385,12 @@ struct WebShooterApp {
         } else if (ev.code == "Digit8") {
           equipPrimaryWeapon(7u);  // 40mm HE Launcher
           pending_tap_buttons |= shooter::InputButton::kSwitchPrimary;
+        } else if (ev.code == "Digit9") {
+          // Step 13: Digit9 raises the laser rangefinder binoculars.
+          toggleBinoculars(ev.shiftKey);
+        } else if (ev.code == "Digit0") {
+          // Step 13: Digit0 launches / recalls the FPV recon drone.
+          toggleDrone();
         } else if (ev.code == "KeyP") {
           const std::uint16_t next_rtt =
               (emulated_rtt_ms == 0) ? 50 : (emulated_rtt_ms == 50 ? 150 : 0);
@@ -4308,7 +5417,11 @@ struct WebShooterApp {
                                                  : "[ALL] A-LIFE: SIMULATION PAUSED");
           }
         } else if (ev.code == "Escape") {
-          if (hud_state.inventory_open) {
+          if (replay_open) {
+            toggleReplayViewer();
+          } else if (commo_rose_open) {
+            toggleCommoRose();
+          } else if (hud_state.inventory_open) {
             setInventoryOpen(false);
           } else if (dev_state.panel_open) {
             setDevPanelOpen(false);
@@ -4372,6 +5485,20 @@ struct WebShooterApp {
       }
       if (map_editor.isEnabled()) {
         handleMapEditorPointerDown(ev);
+        ev.preventDefault();
+        return;
+      }
+      // Step 13: a replay session only captures the mouse (FreeCam look) and the
+      // Commo-Rose closes on any click, so neither leaks a shot into the raid.
+      if (replay_open) {
+        if (fs::dom::pointerLockElement() != canvas) {
+          canvas.requestPointerLock();
+        }
+        ev.preventDefault();
+        return;
+      }
+      if (commo_rose_open) {
+        toggleCommoRose();
         ev.preventDefault();
         return;
       }
@@ -4467,6 +5594,16 @@ struct WebShooterApp {
         ev.preventDefault();
         return;
       }
+      // Step 13: an open replay FreeCam accumulates its own mouse delta, whether
+      // it arrives through pointer lock or a plain captured drag.
+      if (replay_open) {
+        if (ev.movementX != 0.0 || ev.movementY != 0.0) {
+          replay_look_dx += ev.movementX;
+          replay_look_dy += ev.movementY;
+        }
+        ev.preventDefault();
+        return;
+      }
       if (fs::dom::pointerLockElement() != canvas) {
         return;
       }
@@ -4541,6 +5678,43 @@ struct WebShooterApp {
         toggleGasMask();
       });
     }
+    // Step 13: compact quick-action pills inside the collapsible web menu.
+    if (auto btn = fs::dom::getElementById("step13-replay")) {
+      btn.onclick([this]() {
+        unlockAudio();
+        toggleReplayViewer();
+      });
+    }
+    if (auto btn = fs::dom::getElementById("step13-drone")) {
+      btn.onclick([this]() {
+        unlockAudio();
+        toggleDrone();
+      });
+    }
+    if (auto btn = fs::dom::getElementById("step13-thermal")) {
+      btn.onclick([this]() {
+        unlockAudio();
+        toggleThermalVision();
+      });
+    }
+    if (auto btn = fs::dom::getElementById("step13-contract")) {
+      btn.onclick([this]() {
+        unlockAudio();
+        startRaidContract();
+      });
+    }
+    if (auto btn = fs::dom::getElementById("step13-killhouse")) {
+      btn.onclick([this]() {
+        unlockAudio();
+        startKillhouseTrial();
+      });
+    }
+    if (auto btn = fs::dom::getElementById("step13-commo")) {
+      btn.onclick([this]() {
+        unlockAudio();
+        toggleCommoRose();
+      });
+    }
     // Step 11: live chat input + channel selector (ALL / SQUAD / TRADE).
     if (auto ch_sel = fs::dom::getElementById("chat-channel")) {
       ch_sel.onchange([this, ch_sel]() {
@@ -4577,8 +5751,13 @@ struct WebShooterApp {
   shooter::InputCmd buildInputCommand() {
     shooter::InputCmd cmd{};
     cmd.tick = sim_tick;
-    cmd.move_forward = static_cast<float>(action_map.axis("move_forward"));
-    cmd.move_right = static_cast<float>(action_map.axis("move_right"));
+    // Step 13: while the FPV drone is airborne the operator stands still and the
+    // flight sticks (WASD / Space / Ctrl) belong to the drone instead.
+    const bool piloting_drone = gadgets.drone().active || replay_open;
+    cmd.move_forward =
+        piloting_drone ? 0.0f : static_cast<float>(action_map.axis("move_forward"));
+    cmd.move_right =
+        piloting_drone ? 0.0f : static_cast<float>(action_map.axis("move_right"));
     cmd.yaw_rad = yaw_rad;
     cmd.pitch_rad = static_cast<float>(std::clamp(
         static_cast<double>(pitch_rad) + zeroing_pitch_offset_rad, -1.45, 1.45));
@@ -4606,6 +5785,15 @@ struct WebShooterApp {
     }
     if (action_map.isDown("ads")) {
       buttons |= shooter::InputButton::kAds;
+    }
+    if (piloting_drone) {
+      // Step 13: a replay spectator or drone pilot neither fires nor aims, so the
+      // flight sticks never double as a trigger.
+      buttons &= static_cast<std::uint16_t>(~shooter::InputButton::kFire);
+      buttons &= static_cast<std::uint16_t>(~shooter::InputButton::kAds);
+      buttons &= static_cast<std::uint16_t>(~shooter::InputButton::kThrowGrenade);
+      buttons &= static_cast<std::uint16_t>(~shooter::InputButton::kJump);
+      buttons &= static_cast<std::uint16_t>(~shooter::InputButton::kCrouch);
     }
     const bool vaulting_now =
         action_anim.state().action == shooter::gameplay::CharacterAnimAction::VaultFence;
@@ -4880,6 +6068,19 @@ struct WebShooterApp {
         hud_state.pushKillFeed(text, headshot);
         advanceQuest(shooter::gameplay::QuestObjectiveKind::EliminateHostiles, 1u);
         playSfxTone("kill");
+        // Step 13: a kill marks the replay timeline, drives career stats and
+        // awards Fighter XP through the persistent profile.
+        {
+          shooter::gameplay::FighterProfile& prof = hideout_econ.profileMut();
+          prof.kills_total += 1u;
+          if (headshot) {
+            prof.headshots_total += 1u;
+          }
+          addReplayMarker(headshot ? "headshot" : "kill",
+                          headshot ? "[KILL] HEADSHOT" : "[KILL] HOSTILE DOWN",
+                          3);
+          awardFighterXp(headshot ? 90u : 60u, "COMBAT KILL");
+        }
       } else if (headshot) {
         kind = shooter::render::HitMarkerKind::Headshot;
         match_stats.damage_dealt += imp.damage;
@@ -5241,6 +6442,26 @@ struct WebShooterApp {
       }
     }
 
+    // Step 13: the Med Station module accelerates Safe-Zone wound recovery, so a
+    // Hideout upgrade is felt as faster healing between raids.
+    if (hud_state.in_safe_zone && hideout_bonuses.heal_speed_scale > 1.001) {
+      if (!ws_live) {
+        if (auto* slot = findLocalServerSlotMut()) {
+          if (slot->character.alive && slot->character.health < 100.0f) {
+            slot->character.health = std::min(
+                100.0f,
+                slot->character.health +
+                    static_cast<float>(4.0 * hideout_bonuses.heal_speed_scale * dt_s));
+          }
+        }
+      } else {
+        ws_hazard_health_debt =
+            std::max(0.0f,
+                     ws_hazard_health_debt -
+                         static_cast<float>(4.0 * hideout_bonuses.heal_speed_scale * dt_s));
+      }
+    }
+
     // Update nearby interact prompt (Safe-Zone NPC, interactive doors/breakers, crate, loot drop).
     {
       if (const auto* near_npc = npc_registry.findNearest(player_pos, 3.4)) {
@@ -5437,10 +6658,21 @@ struct WebShooterApp {
     action_map.beginTick();
     const bool ads_active = action_map.isDown("ads");
     const std::pair<double, double> look_delta = action_map.consumeLookDelta(ads_active);
-    yaw_rad = static_cast<float>(
-        std::remainder(static_cast<double>(yaw_rad) + look_delta.first, 2.0 * kPi));
-    pitch_rad = static_cast<float>(std::clamp(
-        static_cast<double>(pitch_rad) + look_delta.second, -1.45, 1.45));
+    // Step 13: an airborne FPV drone owns the look stick, and the replay FreeCam
+    // steers from its own accumulated mouse delta instead of the operator view.
+    tick_look_delta_ = look_delta;
+    const bool piloting_drone = gadgets.drone().active;
+    if (replay_open) {
+      replay_playback.rotateFreeCam(-replay_look_dx * 0.0042, -replay_look_dy * 0.0035);
+      replay_look_dx = 0.0;
+      replay_look_dy = 0.0;
+      tick_look_delta_ = {0.0, 0.0};
+    } else if (!piloting_drone) {
+      yaw_rad = static_cast<float>(
+          std::remainder(static_cast<double>(yaw_rad) + look_delta.first, 2.0 * kPi));
+      pitch_rad = static_cast<float>(std::clamp(
+          static_cast<double>(pitch_rad) + look_delta.second, -1.45, 1.45));
+    }
 
     const shooter::InputCmd raw_cmd = buildInputCommand();
     if (isWsLive()) {
@@ -5492,6 +6724,7 @@ struct WebShooterApp {
         }
       }
       tickGameplaySystems(local_state.position, true, shooter::kFixedDt);
+      stepStep13Systems(local_state.position, shooter::kFixedDt);
       updatePrevHealthMaps();
       applyGodModeClamp();
       ++sim_tick;
@@ -5584,6 +6817,9 @@ struct WebShooterApp {
       if (was_local_alive && !local_slot_now->character.alive) {
         ++local_deaths;
         match_stats.deaths = local_deaths;
+        addReplayMarker("death", "OPERATOR ELIMINATED", 3);
+        // Step 13: ALPHA-2 sprints over to revive the downed operator.
+        awaiting_ally_revive = true;
         respawn_timer_s = 0.0;
         hud_state.player_dead = true;
         hud_state.inventory_open = false;
@@ -5654,6 +6890,8 @@ struct WebShooterApp {
     const shooter::Vec3 local_pos =
         (local_slot != nullptr) ? local_slot->character.position : local_state.position;
     tickGameplaySystems(local_pos, false, shooter::kFixedDt);
+    // Step 13: gadgets, ALPHA-2, Raid Contract, Killhouse, market and 10 Hz replay.
+    stepStep13Systems(local_pos, shooter::kFixedDt);
 
     // Feed local authoritative combat events into 3D VFX and spatial audio.
     {
@@ -5668,6 +6906,9 @@ struct WebShooterApp {
       for (const auto& s : server.lastTickShots()) {
         if (s.shooter_id == local_player_id) {
           weapon_viewmodel.triggerShot(true);
+          // Step 13: every operator round sweeps the ceiling lights, armed
+          // tripwire mines and the Killhouse plate course.
+          forwardLocalShotToStep13(s.muzzle_pos, s.dir);
         }
         local_shots.push_back(shooter::net::ShotFiredNetEvent{
             .shooter_id = s.shooter_id,
@@ -7384,6 +8625,46 @@ struct WebShooterApp {
                  layout.tab_quests.x + layout.tab_quests.w * 0.5,
                  layout.tab_quests.y + layout.tab_quests.h * 0.5 + 0.5);
 
+      // Step 13: clickable [HIDEOUT] and [CRAFT/MKT] tabs close the 7-tab strip.
+      const bool ho_active = (hud_state.inventory_tab == 5);
+      g.fillStyle(ho_active ? "rgba(232, 176, 84, 0.28)" : "rgba(26, 34, 28, 0.85)");
+      g.beginPath();
+      g.roundRect(layout.tab_hideout.x, layout.tab_hideout.y,
+                  layout.tab_hideout.w, layout.tab_hideout.h, 4.0);
+      g.fill();
+      g.strokeStyle(ho_active ? "rgba(248, 200, 104, 0.98)"
+                              : "rgba(116, 134, 102, 0.55)");
+      g.lineWidth(ho_active ? 1.5 : 1.0);
+      g.beginPath();
+      g.roundRect(layout.tab_hideout.x, layout.tab_hideout.y,
+                  layout.tab_hideout.w, layout.tab_hideout.h, 4.0);
+      g.stroke();
+      g.font("700 11px ui-monospace, monospace");
+      g.fillStyle(ho_active ? "rgba(252, 232, 176, 0.98)"
+                            : "rgba(176, 192, 166, 0.88)");
+      g.fillText("[HIDEOUT]", layout.tab_hideout.x + layout.tab_hideout.w * 0.5,
+                 layout.tab_hideout.y + layout.tab_hideout.h * 0.5 + 0.5,
+                 layout.tab_hideout.w - 4.0);
+
+      const bool mk_active = (hud_state.inventory_tab == 6);
+      g.fillStyle(mk_active ? "rgba(96, 206, 232, 0.28)" : "rgba(26, 34, 28, 0.85)");
+      g.beginPath();
+      g.roundRect(layout.tab_market.x, layout.tab_market.y,
+                  layout.tab_market.w, layout.tab_market.h, 4.0);
+      g.fill();
+      g.strokeStyle(mk_active ? "rgba(112, 226, 252, 0.98)"
+                              : "rgba(116, 134, 102, 0.55)");
+      g.lineWidth(mk_active ? 1.5 : 1.0);
+      g.beginPath();
+      g.roundRect(layout.tab_market.x, layout.tab_market.y,
+                  layout.tab_market.w, layout.tab_market.h, 4.0);
+      g.stroke();
+      g.fillStyle(mk_active ? "rgba(192, 244, 252, 0.98)"
+                            : "rgba(176, 192, 166, 0.88)");
+      g.fillText("[CRAFT/MKT]", layout.tab_market.x + layout.tab_market.w * 0.5,
+                 layout.tab_market.y + layout.tab_market.h * 0.5 + 0.5,
+                 layout.tab_market.w - 4.0);
+
       g.fillStyle("rgba(142, 38, 38, 0.80)");
       g.beginPath();
       g.roundRect(layout.close_button.x, layout.close_button.y,
@@ -7467,6 +8748,47 @@ struct WebShooterApp {
         derived_cells.push_back(shooter::render::HudInventoryCell{
             q.title, "binoculars", static_cast<std::uint16_t>(q.current_count),
             q.reward_credits, static_cast<std::uint8_t>(q.status), 0u, true});
+      }
+      active_cells_ptr = &derived_cells;
+    } else if (hud_state.inventory_tab == 5) {
+      // Step 13 HIDEOUT tab: module cards with level pips and upgrade pricing.
+      derived_cells.clear();
+      std::size_t mod_index = 0u;
+      for (const auto& mod : hideout_econ.modules()) {
+        const bool maxed = mod.level >= mod.max_level;
+        derived_cells.push_back(shooter::render::HudInventoryCell{
+            std::string(mod.name) + " LV" + std::to_string(mod.level),
+            hideoutModuleIconKey(mod.kind),
+            1u,
+            maxed ? 0u : mod.next_credits_cost,
+            3u,
+            static_cast<std::uint16_t>(mod_index),
+            maxed});
+        ++mod_index;
+      }
+      active_cells_ptr = &derived_cells;
+    } else if (hud_state.inventory_tab == 6) {
+      // Step 13 CRAFT/MKT tab: workbench recipes then live Flea Market listings.
+      derived_cells.clear();
+      for (const auto& recipe : hideout_econ.recipes()) {
+        derived_cells.push_back(shooter::render::HudInventoryCell{
+            recipe.label,
+            recipe.icon_key,
+            recipe.output_qty,
+            recipe.credits_fee,
+            0u,
+            static_cast<std::uint16_t>(recipe.recipe_id),
+            false});
+      }
+      for (const auto& listing : hideout_econ.market()) {
+        derived_cells.push_back(shooter::render::HudInventoryCell{
+            listing.item_name,
+            listing.icon_key,
+            listing.stock,
+            listing.current_price,
+            4u,
+            static_cast<std::uint16_t>(listing.listing_id),
+            listing.stock == 0u});
       }
       active_cells_ptr = &derived_cells;
     } else {
@@ -7616,11 +8938,15 @@ struct WebShooterApp {
                                       ? "  |  LMB: CLAIM PARCEL"
                                       : ((hud_state.inventory_tab == 4)
                                              ? "  |  LMB: ACCEPT / CLAIM QUEST"
-                                             : "  |  LMB: USE/EQUIP/BANK  |  RMB: DROP"));
+                                             : ((hud_state.inventory_tab == 5)
+                                                    ? "  |  LMB: UPGRADE MODULE"
+                                                    : ((hud_state.inventory_tab == 6)
+                                                           ? "  |  LMB: CRAFT / BUY"
+                                                           : "  |  LMB: USE/EQUIP/BANK  |  RMB: DROP"))));
       g.fillText(hovered_text + action, mx + mw * 0.5, foot_y);
     } else {
-      g.fillText("TAB: BACKPACK / STASH / TRADER / MAIL / QUESTS  |  LMB: USE / BUY / CLAIM  |  ESC: CLOSE",
-                 mx + mw * 0.5, foot_y);
+      g.fillText("TAB: BACKPACK/STASH/TRADER/MAIL/QUESTS/HIDEOUT/CRAFT-MKT  |  LMB: USE / BUY / CLAIM  |  ESC: CLOSE",
+                 mx + mw * 0.5, foot_y, mw - 20.0);
     }
     g.textAlign("left");
   }
@@ -8545,10 +9871,619 @@ struct WebShooterApp {
     }
   }
 
+  /**
+   * Step 13 HUD pass: FPV drone downlink, binocular rangefinder, thermal vision,
+   * the DriveSim-inspired 3D replay transport bar, the 5-sector Commo-Rose order
+   * wheel, the Contract / Killhouse objective badge, the ALPHA-2 ally pill and
+   * the 7-tab modal HIDEOUT / CRAFT-MKT pages.
+   */
+  void drawStep13Hud(fs::Ctx2D& g, int w, int h) {
+    const double fw = static_cast<double>(w);
+    const double fh = static_cast<double>(h);
+    const bool narrow = (w < 920);
+    const bool compact = (w < 1020 || h < 560);
+
+    auto drawChip = [&](double x,
+                        double y,
+                        const std::string& label,
+                        int r,
+                        int gr,
+                        int b,
+                        bool filled,
+                        double max_w = 1.0e9) {
+      g.font("700 8.5px ui-monospace, monospace");
+      const double tw = g.measureText(label).width;
+      const double chip_w = std::min(max_w, tw + 14.0);
+      const double chip_h = 16.0;
+      g.fillStyle(filled ? rgbaCss(r, gr, b, 0.30) : "rgba(12, 17, 14, 0.86)");
+      g.beginPath();
+      g.roundRect(x, y, chip_w, chip_h, 3.5);
+      g.fill();
+      g.strokeStyle(rgbaCss(r, gr, b, 0.90));
+      g.lineWidth(1.0);
+      g.beginPath();
+      g.roundRect(x, y, chip_w, chip_h, 3.5);
+      g.stroke();
+      g.textAlign("left");
+      g.textBaseline("middle");
+      g.fillStyle(rgbaCss(r, gr, b, 0.98));
+      g.fillText(fitTextLabel(label, static_cast<std::size_t>(chip_w / 4.6)),
+                 x + 7.0, y + chip_h * 0.5 + 0.5);
+      return chip_w;
+    };
+
+    // 1) Thermal Vision white-hot / black-cold grade over the whole viewport.
+    if (gadgets.binoculars().thermal_active) {
+      g.fillStyle("rgba(16, 30, 44, 0.30)");
+      g.fillRect(0.0, 0.0, fw, fh);
+      const double cx = fw * 0.5;
+      const double cy = fh * 0.5;
+      const double outer_r = std::hypot(cx, cy);
+      const fs::CanvasGradient thermal = g.createRadialGradient(
+          cx, cy, outer_r * 0.24, cx, cy, outer_r);
+      thermal.addColorStop(0.0, rgbaCss(248, 226, 132, 0.13));
+      thermal.addColorStop(0.55, rgbaCss(120, 66, 148, 0.22));
+      thermal.addColorStop(1.0, rgbaCss(8, 12, 26, 0.72));
+      g.fillStyle(thermal);
+      g.fillRect(0.0, 0.0, fw, fh);
+
+      char th_buf[96];
+      std::snprintf(th_buf,
+                    sizeof(th_buf),
+                    "THERMAL WHITE-HOT | %s",
+                    gadgets.binoculars().target_label.empty()
+                        ? "SCANNING"
+                        : gadgets.binoculars().target_label.c_str());
+      g.font("700 9.5px ui-monospace, monospace");
+      const double th_w = g.measureText(th_buf).width + 20.0;
+      g.fillStyle("rgba(24, 12, 34, 0.88)");
+      g.beginPath();
+      g.roundRect((fw - th_w) * 0.5, 24.0, th_w, 20.0, 4.0);
+      g.fill();
+      g.strokeStyle("rgba(248, 196, 96, 0.94)");
+      g.lineWidth(1.2);
+      g.beginPath();
+      g.roundRect((fw - th_w) * 0.5, 24.0, th_w, 20.0, 4.0);
+      g.stroke();
+      g.textAlign("center");
+      g.textBaseline("middle");
+      g.fillStyle("rgba(252, 234, 172, 0.98)");
+      g.fillText(th_buf, fw * 0.5, 34.5, th_w - 10.0);
+      g.textAlign("left");
+    }
+
+    // 2) Binoculars rangefinder overlay (dual lenses, reticle, laser readout).
+    if (gadgets.binoculars().active) {
+      const double cx = fw * 0.5;
+      const double cy = fh * 0.5;
+      const double radius = std::min(fw * 0.19, fh * 0.30);
+      const double half = radius * 0.86;
+
+      // Black masks outside the twin lens ports.
+      g.fillStyle("rgba(4, 7, 6, 0.90)");
+      g.beginPath();
+      g.rect(0.0, 0.0, fw, fh);
+      const double theta = std::acos(std::clamp(half / std::max(1e-3, radius),
+                                                -1.0, 1.0));
+      const double ax = cx - half;
+      const double bx = cx + half;
+      g.moveTo(ax + radius * std::cos(theta), cy + radius * std::sin(theta));
+      g.arc(ax, cy, radius, theta, 2.0 * kPi - theta, false);
+      g.arc(bx, cy, radius, kPi + theta, 3.0 * kPi - theta, false);
+      g.closePath();
+      g.fill();
+
+      g.strokeStyle("rgba(150, 214, 160, 0.72)");
+      g.lineWidth(1.4);
+      for (int side = -1; side <= 1; side += 2) {
+        g.beginPath();
+        g.arc(cx + static_cast<double>(side) * half, cy, radius, 0.0, kPi * 2.0,
+              false);
+        g.stroke();
+      }
+
+      // Mil-dot reticle + laser rangefinder readout.
+      const auto& binos = gadgets.binoculars();
+      g.strokeStyle("rgba(126, 244, 176, 0.90)");
+      g.lineWidth(1.2);
+      g.beginPath();
+      g.moveTo(cx - radius * 0.62, cy);
+      g.lineTo(cx - half * 0.22, cy);
+      g.moveTo(cx + half * 0.22, cy);
+      g.lineTo(cx + radius * 0.62, cy);
+      g.moveTo(cx, cy - radius * 0.62);
+      g.lineTo(cx, cy - half * 0.22);
+      g.moveTo(cx, cy + half * 0.22);
+      g.lineTo(cx, cy + radius * 0.62);
+      g.stroke();
+      for (int i = 1; i <= 3; ++i) {
+        const double dy = static_cast<double>(i) * 11.0;
+        g.beginPath();
+        g.moveTo(cx - 4.0, cy + dy);
+        g.lineTo(cx + 4.0, cy + dy);
+        g.moveTo(cx - 4.0, cy - dy);
+        g.lineTo(cx + 4.0, cy - dy);
+        g.stroke();
+      }
+
+      char range_buf[128];
+      if (binos.measured_distance_m > 0.0) {
+        std::snprintf(range_buf,
+                      sizeof(range_buf),
+                      "%s %dM | ZERO %dM | %.0fX",
+                      binos.target_label.empty() ? "TARGET" : binos.target_label.c_str(),
+                      static_cast<int>(std::lround(binos.measured_distance_m)),
+                      static_cast<int>(std::lround(binos.recommended_zeroing_m)),
+                      binos.zoom_level);
+      } else {
+        std::snprintf(range_buf,
+                      sizeof(range_buf),
+                      "LASER RANGEFINDER | NO RETURN | %.0fX",
+                      binos.zoom_level);
+      }
+      g.font("700 10px ui-monospace, monospace");
+      const double rb_w = std::min(fw - 40.0, g.measureText(range_buf).width + 24.0);
+      const double rb_x = (fw - rb_w) * 0.5;
+      const double rb_y = std::min(fh - 120.0, cy + radius + 12.0);
+      g.fillStyle("rgba(8, 16, 12, 0.90)");
+      g.beginPath();
+      g.roundRect(rb_x, rb_y, rb_w, 22.0, 4.0);
+      g.fill();
+      g.strokeStyle("rgba(126, 244, 176, 0.90)");
+      g.lineWidth(1.2);
+      g.beginPath();
+      g.roundRect(rb_x, rb_y, rb_w, 22.0, 4.0);
+      g.stroke();
+      g.textAlign("center");
+      g.textBaseline("middle");
+      g.fillStyle("rgba(196, 252, 214, 0.98)");
+      g.fillText(range_buf, fw * 0.5, rb_y + 11.5, rb_w - 12.0);
+      g.textAlign("left");
+    }
+
+    // 3) FPV drone downlink framing: cyan brackets, scan cross and battery bar.
+    if (gadgets.drone().active) {
+      const double cx = fw * 0.5;
+      const double cy = fh * 0.5;
+      const double bw = std::min(fw * 0.62, 460.0);
+      const double bh = std::min(fh * 0.46, 300.0);
+      const double x0 = cx - bw * 0.5;
+      const double y0 = cy - bh * 0.5;
+      const double arm = std::min(26.0, std::min(bw, bh) * 0.16);
+
+      g.strokeStyle("rgba(96, 224, 244, 0.96)");
+      g.lineWidth(2.2);
+      g.beginPath();
+      g.moveTo(x0, y0 + arm);
+      g.lineTo(x0, y0);
+      g.lineTo(x0 + arm, y0);
+      g.moveTo(x0 + bw - arm, y0);
+      g.lineTo(x0 + bw, y0);
+      g.lineTo(x0 + bw, y0 + arm);
+      g.moveTo(x0, y0 + bh - arm);
+      g.lineTo(x0, y0 + bh);
+      g.lineTo(x0 + arm, y0 + bh);
+      g.moveTo(x0 + bw - arm, y0 + bh);
+      g.lineTo(x0 + bw, y0 + bh);
+      g.lineTo(x0 + bw, y0 + bh - arm);
+      g.stroke();
+
+      g.strokeStyle("rgba(96, 224, 244, 0.90)");
+      g.lineWidth(1.4);
+      g.beginPath();
+      g.moveTo(cx - 26.0, cy);
+      g.lineTo(cx - 7.0, cy);
+      g.moveTo(cx + 7.0, cy);
+      g.lineTo(cx + 26.0, cy);
+      g.moveTo(cx, cy - 26.0);
+      g.lineTo(cx, cy - 7.0);
+      g.moveTo(cx, cy + 7.0);
+      g.lineTo(cx, cy + 26.0);
+      g.stroke();
+      g.beginPath();
+      g.roundRect(cx - 4.0, cy - 4.0, 8.0, 8.0, 1.5);
+      g.stroke();
+
+      const auto& drone = gadgets.drone();
+      const double battery = std::clamp(drone.battery_ratio, 0.0, 1.0);
+      const double bx0 = x0 + 14.0;
+      const double by0 = y0 + bh - 30.0;
+      const double bar_w = std::min(180.0, bw * 0.46);
+      g.fillStyle("rgba(6, 16, 20, 0.86)");
+      g.beginPath();
+      g.roundRect(bx0, by0, bar_w, 16.0, 3.5);
+      g.fill();
+      g.fillStyle("rgba(255, 255, 255, 0.12)");
+      g.beginPath();
+      g.roundRect(bx0 + 4.0, by0 + 10.0, bar_w - 8.0, 4.0, 2.0);
+      g.fill();
+      g.fillStyle(battery > 0.3 ? "rgba(126, 244, 176, 0.96)"
+                                : "rgba(248, 128, 96, 0.96)");
+      g.beginPath();
+      g.roundRect(bx0 + 4.0, by0 + 10.0, std::max(2.0, (bar_w - 8.0) * battery), 4.0,
+                  2.0);
+      g.fill();
+      char drone_buf[96];
+      std::snprintf(drone_buf,
+                    sizeof(drone_buf),
+                    "FPV DRONE %d%% | %dM | %zu SPOTTED",
+                    static_cast<int>(std::lround(battery * 100.0)),
+                    static_cast<int>(std::lround(
+                        shooter::distance(drone.position, currentLocalPlayerPos()))),
+                    drone.spotted_entities.size());
+      g.font("700 8px ui-monospace, monospace");
+      g.textAlign("left");
+      g.textBaseline("middle");
+      g.fillStyle("rgba(176, 244, 252, 0.98)");
+      g.fillText(drone_buf, bx0 + 4.0, by0 + 5.0, bar_w - 10.0);
+      g.font("600 8px ui-monospace, monospace");
+      g.textAlign("right");
+      g.fillStyle("rgba(140, 210, 226, 0.94)");
+      g.fillText("WASD + SPACE / CTRL TO FLY | [0] RECALL", x0 + bw - 14.0, by0 + 5.0,
+                 bw * 0.56);
+      g.textAlign("left");
+    }
+
+    // 4) Contract / Killhouse objective badge docked under the objective bar.
+    {
+      const auto& contract = squad_contracts.contract();
+      const auto& killhouse = squad_contracts.killhouse();
+      const bool contract_live =
+          contract.stage != shooter::gameplay::RaidContractStage::Inactive;
+      const bool killhouse_live = killhouse.active || killhouse.finished;
+      if (contract_live || killhouse_live) {
+        const double badge_w = narrow ? 246.0 : 300.0;
+        const double badge_h = 40.0;
+        const double bx = 12.0;
+        const double by = std::max(120.0, narrow ? 208.0 : 122.0);
+        g.fillStyle("rgba(14, 20, 16, 0.88)");
+        g.beginPath();
+        g.roundRect(bx, by, badge_w, badge_h, 5.0);
+        g.fill();
+        g.strokeStyle(killhouse_live ? "rgba(96, 224, 244, 0.86)"
+                                     : "rgba(232, 176, 84, 0.90)");
+        g.lineWidth(1.3);
+        g.beginPath();
+        g.roundRect(bx, by, badge_w, badge_h, 5.0);
+        g.stroke();
+
+        g.font("700 8px ui-monospace, monospace");
+        g.textAlign("left");
+        g.textBaseline("middle");
+        g.fillStyle(killhouse_live ? "rgba(168, 240, 252, 0.98)"
+                                   : "rgba(250, 228, 172, 0.98)");
+        g.fillText(killhouse_live ? "KILLHOUSE TIME-TRIAL" : "RAID CONTRACT",
+                   bx + 9.0, by + 10.0, badge_w - 18.0);
+
+        if (killhouse_live) {
+          char kh_buf[96];
+          std::snprintf(kh_buf,
+                        sizeof(kh_buf),
+                        "%.2fS | %zu HOSTILES LEFT | %u NO-SHOOT HIT",
+                        killhouse.finished ? (killhouse.elapsed_s + killhouse.penalty_s)
+                                           : killhouse.elapsed_s,
+                        squad_contracts.remainingKillhouseHostiles(),
+                        static_cast<unsigned>(killhouse.no_shoot_hits));
+          g.font("600 8.5px ui-monospace, monospace");
+          g.fillStyle("rgba(206, 234, 240, 0.96)");
+          g.fillText(fitTextLabel(kh_buf, narrow ? 30u : 40u), bx + 9.0, by + 24.0,
+                     badge_w - 18.0);
+        } else {
+          g.font("600 8.5px ui-monospace, monospace");
+          g.fillStyle("rgba(226, 232, 216, 0.94)");
+          g.fillText(fitTextLabel(squad_contracts.contractObjectiveLabel(),
+                                  narrow ? 30u : 40u),
+                     bx + 9.0, by + 24.0, badge_w - 18.0);
+          const double prog = std::clamp(squad_contracts.contractProgressRatio(), 0.0,
+                                         1.0);
+          g.fillStyle("rgba(255, 255, 255, 0.12)");
+          g.beginPath();
+          g.roundRect(bx + 9.0, by + badge_h - 8.0, badge_w - 18.0, 4.0, 2.0);
+          g.fill();
+          g.fillStyle("rgba(232, 176, 84, 0.96)");
+          g.beginPath();
+          g.roundRect(bx + 9.0, by + badge_h - 8.0,
+                      std::max(2.0, (badge_w - 18.0) * prog), 4.0, 2.0);
+          g.fill();
+        }
+      }
+    }
+
+    // 5) ALPHA-2 allied pill on the right edge with live HP and current order.
+    {
+      const auto& ally = squad_contracts.squadmate();
+      if (ally.active) {
+        const double pw = narrow ? 152.0 : 176.0;
+        const double ph = 32.0;
+        const double px = fw - pw - 14.0;
+        const double py = std::max(96.0, fh * 0.5 - 96.0);
+        g.fillStyle("rgba(12, 20, 24, 0.88)");
+        g.beginPath();
+        g.roundRect(px, py, pw, ph, 5.0);
+        g.fill();
+        g.strokeStyle(ally.alive ? "rgba(104, 214, 248, 0.88)"
+                                 : "rgba(240, 96, 92, 0.90)");
+        g.lineWidth(1.2);
+        g.beginPath();
+        g.roundRect(px, py, pw, ph, 5.0);
+        g.stroke();
+
+        g.font("700 8.5px ui-monospace, monospace");
+        g.textAlign("left");
+        g.textBaseline("middle");
+        g.fillStyle("rgba(196, 240, 252, 0.98)");
+        g.fillText(ally.alive ? ally.callsign : (ally.callsign + " DOWN"), px + 8.0,
+                   py + 10.0, pw - 16.0);
+
+        const double hp = std::clamp(
+            static_cast<double>(ally.health) / std::max(1.0, static_cast<double>(ally.max_health)),
+            0.0, 1.0);
+        g.fillStyle("rgba(255, 255, 255, 0.12)");
+        g.beginPath();
+        g.roundRect(px + 8.0, py + 17.0, pw - 16.0, 5.0, 2.5);
+        g.fill();
+        g.fillStyle(hp > 0.5 ? "rgba(126, 244, 176, 0.96)"
+                             : (hp > 0.2 ? "rgba(248, 208, 112, 0.96)"
+                                         : "rgba(248, 112, 96, 0.96)"));
+        g.beginPath();
+        g.roundRect(px + 8.0, py + 17.0, std::max(2.0, (pw - 16.0) * hp), 5.0, 2.5);
+        g.fill();
+
+        g.font("600 8px ui-monospace, monospace");
+        g.fillStyle("rgba(160, 208, 222, 0.94)");
+        g.fillText(fitTextLabel(std::string("ORDER: ") +
+                                    shooter::gameplay::squadOrderName(ally.order),
+                                narrow ? 21u : 25u),
+                   px + 8.0, py + 27.0, pw - 16.0);
+      }
+    }
+
+    // 6) 3D Replay / Killcam bottom transport bar with markers and camera state.
+    if (replay_open && replay_playback.active()) {
+      const double bar_w = std::min(fw - 28.0, 880.0);
+      const double bar_h = 74.0;
+      const double bx = (fw - bar_w) * 0.5;
+      const double by = std::max(24.0, fh - bar_h - 16.0);
+
+      g.fillStyle("rgba(10, 14, 18, 0.94)");
+      g.beginPath();
+      g.roundRect(bx, by, bar_w, bar_h, 6.0);
+      g.fill();
+      g.strokeStyle("rgba(96, 224, 244, 0.76)");
+      g.lineWidth(1.4);
+      g.beginPath();
+      g.roundRect(bx, by, bar_w, bar_h, 6.0);
+      g.stroke();
+
+      g.font("700 10px ui-monospace, monospace");
+      g.textAlign("left");
+      g.textBaseline("middle");
+      g.fillStyle("rgba(168, 240, 252, 0.98)");
+      g.fillText(replay_playback.playing() ? "3D REPLAY / KILLCAM  [>] PLAYING"
+                                           : "3D REPLAY / KILLCAM  [||] PAUSED",
+                 bx + 12.0, by + 13.0);
+
+      char speed_buf[64];
+      std::snprintf(speed_buf,
+                    sizeof(speed_buf),
+                    "%s  %.2fx",
+                    fs::replay::replayCameraModeName(replay_playback.cameraMode()),
+                    replay_playback.speed());
+      g.textAlign("right");
+      g.fillStyle("rgba(226, 232, 216, 0.96)");
+      g.fillText(speed_buf, bx + bar_w - 12.0, by + 13.0, bar_w * 0.44);
+
+      const double rel_t = std::max(0.0, replay_playback.currentTime() -
+                                             replay_timeline.start());
+      char time_buf[64];
+      std::snprintf(time_buf,
+                    sizeof(time_buf),
+                    "%02d:%05.2f / %02d:%05.2f",
+                    static_cast<int>(rel_t) / 60,
+                    std::fmod(rel_t, 60.0),
+                    static_cast<int>(replay_timeline.duration()) / 60,
+                    std::fmod(replay_timeline.duration(), 60.0));
+      g.font("700 9.5px ui-monospace, monospace");
+      g.textAlign("left");
+      g.fillStyle("rgba(158, 176, 166, 0.96)");
+      g.fillText(time_buf, bx + 12.0, by + 32.0);
+
+      const double track_x = bx + 12.0;
+      const double track_w = bar_w - 24.0;
+      const double track_y = by + 41.0;
+      g.fillStyle("rgba(255, 255, 255, 0.12)");
+      g.beginPath();
+      g.roundRect(track_x, track_y, track_w, 7.0, 3.5);
+      g.fill();
+      const double prog = std::clamp(replay_playback.normalizedProgress(), 0.0, 1.0);
+      g.fillStyle("rgba(96, 224, 244, 0.96)");
+      g.beginPath();
+      g.roundRect(track_x, track_y, std::max(2.0, track_w * prog), 7.0, 3.5);
+      g.fill();
+
+      // Marker notches positioned by their real timeline time.
+      const double span = std::max(1e-3, replay_timeline.duration());
+      for (const auto& marker : replay_timeline.markers()) {
+        const double frac =
+            std::clamp((marker.t - replay_timeline.start()) / span, 0.0, 1.0);
+        const int sr = (marker.category == "kill" || marker.category == "headshot")
+                           ? 248
+                           : 216;
+        const int sg = (marker.category == "kill" || marker.category == "headshot")
+                           ? 128
+                           : 169;
+        const int sb = (marker.category == "kill" || marker.category == "headshot")
+                           ? 96
+                           : 72;
+        g.fillStyle(rgbaCss(sr, sg, sb, 0.92));
+        g.fillRect(track_x + track_w * frac - 0.6, track_y - 3.0, 1.2, 13.0);
+      }
+
+      const double head_x = track_x + track_w * prog;
+      g.fillStyle("rgba(248, 240, 196, 0.98)");
+      g.beginPath();
+      g.arc(head_x, track_y + 3.5, 4.2, 0.0, kPi * 2.0, false);
+      g.fill();
+
+      g.font("700 9px ui-monospace, monospace");
+      g.textAlign("left");
+      const fs::replay::ReplayMarker* recent =
+          replay_timeline.recentMarkerAt(replay_playback.currentTime(), 6.0);
+      if (recent != nullptr) {
+        g.fillStyle("rgba(252, 232, 178, 0.98)");
+        g.fillText("MARKER: " + recent->label, bx + 12.0, by + 58.0, bar_w * 0.42);
+      } else {
+        g.fillStyle("rgba(150, 166, 158, 0.90)");
+        g.fillText("NO MARKER IN WINDOW", bx + 12.0, by + 58.0, bar_w * 0.36);
+      }
+      g.font("600 8.5px ui-monospace, monospace");
+      g.textAlign("right");
+      g.fillStyle("rgba(150, 166, 158, 0.94)");
+      g.fillText("[SPACE] Play | [ / ] Scrub | [V] Cam | [B] Speed | [F10] Exit",
+                 bx + bar_w - 12.0, by + 58.0, bar_w * 0.58);
+      g.textAlign("left");
+    }
+
+    // 7) Commo-Rose: five 72-degree order sectors around a radio dial.
+    if (commo_rose_open) {
+      const double cx = fw * 0.5;
+      const double cy = fh * 0.5;
+      const double outer_r = std::min(std::min(fw, fh) * 0.27, 190.0);
+      const double inner_r = outer_r * 0.52;
+
+      g.fillStyle("rgba(6, 9, 8, 0.44)");
+      g.fillRect(0.0, 0.0, fw, fh);
+
+      static const char* const kOrderHotkey[5] = {"1", "2", "3", "4", "5"};
+      static const char* const kOrderLabel[5] = {
+          "FOLLOW", "HOLD", "ASSAULT", "COVER", "REVIVE"};
+      static const shooter::gameplay::SquadOrderKind kRoseOrder[5] = {
+          shooter::gameplay::SquadOrderKind::Follow,
+          shooter::gameplay::SquadOrderKind::HoldPosition,
+          shooter::gameplay::SquadOrderKind::Assault,
+          shooter::gameplay::SquadOrderKind::CoverSector,
+          shooter::gameplay::SquadOrderKind::RevivePlayer};
+      const auto& ally = squad_contracts.squadmate();
+
+      for (int i = 0; i < 5; ++i) {
+        const double a0 = -kPi * 0.5 + static_cast<double>(i) * (2.0 * kPi / 5.0);
+        const double a1 = a0 + (2.0 * kPi / 5.0);
+        const bool active = (ally.order == kRoseOrder[i]);
+        const int sr = active ? 126 : 96;
+        const int sg = active ? 244 : 224;
+        const int sb = active ? 176 : 244;
+
+        g.fillStyle(rgbaCss(sr, sg, sb, active ? 0.30 : 0.16));
+        g.beginPath();
+        g.moveTo(cx + inner_r * std::cos(a0), cy + inner_r * std::sin(a0));
+        g.arc(cx, cy, outer_r, a0, a1, false);
+        g.lineTo(cx + inner_r * std::cos(a1), cy + inner_r * std::sin(a1));
+        g.arc(cx, cy, inner_r, a1, a0, true);
+        g.closePath();
+        g.fill();
+        g.strokeStyle(rgbaCss(sr, sg, sb, active ? 0.98 : 0.62));
+        g.lineWidth(active ? 1.8 : 1.1);
+        g.stroke();
+
+        const double mid_a = 0.5 * (a0 + a1);
+        const double label_r = inner_r + (outer_r - inner_r) * 0.56;
+        const double lx = cx + label_r * std::cos(mid_a);
+        const double ly = cy + label_r * std::sin(mid_a);
+
+        g.font("700 10px ui-monospace, monospace");
+        g.textAlign("center");
+        g.textBaseline("middle");
+        g.fillStyle(rgbaCss(sr, sg, sb, 0.98));
+        g.fillText(kOrderHotkey[i], lx, ly - 7.0);
+        g.font("600 8px ui-monospace, monospace");
+        g.fillStyle("rgba(226, 236, 216, 0.94)");
+        g.fillText(kOrderLabel[i], lx, ly + 6.0);
+      }
+
+      g.fillStyle("rgba(12, 20, 18, 0.94)");
+      g.beginPath();
+      g.arc(cx, cy, inner_r * 0.86, 0.0, kPi * 2.0, false);
+      g.fill();
+      g.strokeStyle("rgba(176, 240, 208, 0.86)");
+      g.lineWidth(1.3);
+      g.beginPath();
+      g.arc(cx, cy, inner_r * 0.86, 0.0, kPi * 2.0, false);
+      g.stroke();
+      g.font("700 9px ui-monospace, monospace");
+      g.textAlign("center");
+      g.textBaseline("middle");
+      g.fillStyle("rgba(196, 248, 216, 0.98)");
+      g.fillText("COMMO-ROSE", cx, cy - 8.0);
+      g.font("600 7.5px ui-monospace, monospace");
+      g.fillStyle("rgba(160, 190, 174, 0.94)");
+      g.fillText("1..5 ORDER | [/] CLOSE", cx, cy + 6.0);
+      g.textAlign("left");
+    }
+
+    // 8) Bottom-left Step-13 gadget / career telemetry strip.
+    {
+      const auto& prof = hideout_econ.profile();
+      char strip[224];
+      std::snprintf(strip,
+                    sizeof(strip),
+                    "LV%u %.0f%% | K %u | SCRAP %u ELEC %u | TW %d C4 %d | LOD %zu/%zu",
+                    static_cast<unsigned>(prof.level),
+                    prof.levelProgressRatio() * 100.0,
+                    static_cast<unsigned>(prof.kills_total),
+                    static_cast<unsigned>(prof.scrap_parts),
+                    static_cast<unsigned>(prof.electronics_parts),
+                    gadgets.tripwireAmmo(),
+                    gadgets.c4Ammo(),
+                    lod_visible_chunks,
+                    lod_loaded_chunks);
+      g.font("700 8px ui-monospace, monospace");
+      const double tw = g.measureText(strip).width;
+      const double pw = std::min(fw - 24.0, tw + 16.0);
+      const double ph = 15.0;
+      const double px = compact ? 12.0 : std::max(12.0, (fw - pw) * 0.5);
+      const double py = std::max(12.0, fh - 34.0);
+      g.fillStyle("rgba(10, 16, 13, 0.82)");
+      g.beginPath();
+      g.roundRect(px, py, pw, ph, 3.0);
+      g.fill();
+      g.strokeStyle("rgba(116, 176, 140, 0.58)");
+      g.lineWidth(1.0);
+      g.beginPath();
+      g.roundRect(px, py, pw, ph, 3.0);
+      g.stroke();
+      g.textAlign("left");
+      g.textBaseline("middle");
+      g.fillStyle("rgba(188, 232, 202, 0.94)");
+      g.fillText(fitTextLabel(strip, compact ? 46u : 74u), px + 8.0, py + 8.0);
+    }
+
+    // 9) Active body-state chips (thermal / drone / binos / C4 armed).
+    {
+      double bx = 14.0;
+      const double by = narrow ? 268.0 : 264.0;
+      if (gadgets.binoculars().thermal_active) {
+        bx += drawChip(bx, by, "[THERMAL F9]", 248, 196, 96, true) + 5.0;
+      }
+      if (gadgets.drone().active) {
+        bx += drawChip(bx, by, "[DRONE 0]", 96, 224, 244, true) + 5.0;
+      }
+      if (gadgets.binoculars().active) {
+        bx += drawChip(bx, by, "[BINOS 9]", 126, 244, 176, true) + 5.0;
+      }
+      if (gadgets.hasArmedC4()) {
+        bx += drawChip(bx, by, "[C4 ARMED =]", 248, 140, 96, true) + 5.0;
+      }
+      if (squad_contracts.killhouse().active) {
+        (void)drawChip(bx, by, "[KILLHOUSE]", 96, 224, 244, true);
+      }
+    }
+  }
+
   void drawCustomHud(fs::Ctx2D& g, int w, int h) {
     drawDevEspMarkers(g, w, h);
     drawStep11Hud(g, w, h);
     drawStep12Hud(g, w, h);
+    drawStep13Hud(g, w, h);
     drawDevSandboxOverlay(g, w, h);
   }
 
@@ -8573,7 +10508,9 @@ struct WebShooterApp {
     drawTacticalRadar(hud_ctx, w, h);
     if (!hud_state.scope_4x_overlay &&
         !(dev_state.third_person && dev_state.free_orbit_cam) &&
-        !gunsmith_inspect.active && !map_editor.isEnabled()) {
+        !gunsmith_inspect.active && !map_editor.isEnabled() &&
+        !gadgets.binoculars().active && !gadgets.drone().active &&
+        !replay_open && !commo_rose_open) {
       drawCrosshair(hud_ctx, w, h);
     }
     drawHitMarker(hud_ctx, w, h);
@@ -8874,6 +10811,24 @@ struct WebShooterApp {
         mate_dist,
         squadmate_state.alive,
         false});
+    // Step 13: the allied AI squadmate ALPHA-2 joins the party frame.
+    {
+      const auto& ally = squad_contracts.squadmate();
+      if (ally.active) {
+        hud_state.squad_members.push_back(shooter::render::HudSquadMember{
+            ally.alive ? ally.callsign
+                       : (ally.callsign + " (DOWN)"),
+            static_cast<float>(hud_state.squadmate_hp_ratio),
+            static_cast<float>(std::clamp(
+                static_cast<double>(ally.health) /
+                    std::max(1.0, static_cast<double>(ally.max_health)),
+                0.0,
+                1.0)),
+            shooter::distance(local_pos, ally.position),
+            ally.alive,
+            false});
+      }
+    }
 
     // Radar blips centered on player, rotated into player yaw frame.
     hud_state.radar_blips.clear();
@@ -8891,6 +10846,34 @@ struct WebShooterApp {
           shooter::render::HudRadarBlip{rel_right, rel_fwd, kind, tag});
     };
     pushRadarBlip(squadmate_state.position, shooter::render::RadarBlipKind::Friendly, "MATE");
+    // Step 13: ALPHA-2 and the Contract objective anchors join the radar.
+    {
+      const auto& ally = squad_contracts.squadmate();
+      if (ally.active) {
+        pushRadarBlip(ally.position, shooter::render::RadarBlipKind::Friendly, "ALPHA-2");
+      }
+      const auto& contract = squad_contracts.contract();
+      switch (contract.stage) {
+        case shooter::gameplay::RaidContractStage::FindKeycard:
+          pushRadarBlip(contract.keycard_pos,
+                        shooter::render::RadarBlipKind::Objective,
+                        "KEYCARD");
+          break;
+        case shooter::gameplay::RaidContractStage::HackTerminal:
+          pushRadarBlip(contract.terminal_pos,
+                        shooter::render::RadarBlipKind::Objective,
+                        "TERMINAL");
+          break;
+        case shooter::gameplay::RaidContractStage::ExtractRooftop:
+          pushRadarBlip(contract.extract_pos,
+                        shooter::render::RadarBlipKind::Extraction,
+                        "EXTRACT");
+          break;
+        case shooter::gameplay::RaidContractStage::Inactive:
+        case shooter::gameplay::RaidContractStage::Completed:
+          break;
+      }
+    }
     for (const auto& zone : game_modes.captureZones()) {
       pushRadarBlip(zone.position, shooter::render::RadarBlipKind::Objective, zone.label);
     }
@@ -8996,6 +10979,82 @@ struct WebShooterApp {
     }
     if (raid_banner_timer_s > 0.0) {
       raid_banner_timer_s = std::max(0.0, raid_banner_timer_s - dt_s);
+    }
+
+    // Step 13: gadgets, replay/killcam, hideout economy, ALPHA-2 orders,
+    // Raid Contract objectives, Killhouse trial and LOD chunk streaming.
+    {
+      const auto& binos = gadgets.binoculars();
+      const auto& drone = gadgets.drone();
+      const auto& ally = squad_contracts.squadmate();
+      const auto& contract = squad_contracts.contract();
+      const auto& killhouse = squad_contracts.killhouse();
+      const auto& prof = hideout_econ.profile();
+
+      hud_state.drone_active = drone.active;
+      hud_state.drone_battery = std::clamp(drone.battery_ratio, 0.0, 1.0);
+      hud_state.binoculars_active = binos.active;
+      hud_state.binoculars_zoom = binos.zoom_level;
+      hud_state.rangefinder_m = binos.measured_distance_m;
+      hud_state.rangefinder_tag = binos.target_label;
+      hud_state.thermal_active = binos.thermal_active;
+      hud_state.tripwire_ammo = gadgets.tripwireAmmo();
+      hud_state.c4_ammo = gadgets.c4Ammo();
+      hud_state.c4_armed = gadgets.hasArmedC4();
+
+      hud_state.replay_active = replay_open && replay_playback.active();
+      hud_state.replay_playing = replay_playback.playing();
+      hud_state.replay_speed = replay_playback.speed();
+      hud_state.replay_progress =
+          std::clamp(replay_playback.normalizedProgress(), 0.0, 1.0);
+      hud_state.replay_cam_label =
+          fs::replay::replayCameraModeName(replay_playback.cameraMode());
+      if (hud_state.replay_active) {
+        const double rel_t =
+            std::max(0.0, replay_playback.currentTime() - replay_timeline.start());
+        char time_buf[48];
+        std::snprintf(time_buf,
+                      sizeof(time_buf),
+                      "%02d:%05.2f / %02d:%05.2f",
+                      static_cast<int>(rel_t) / 60,
+                      std::fmod(rel_t, 60.0),
+                      static_cast<int>(replay_timeline.duration()) / 60,
+                      std::fmod(replay_timeline.duration(), 60.0));
+        hud_state.replay_time_label = time_buf;
+        const fs::replay::ReplayMarker* recent =
+            replay_timeline.recentMarkerAt(replay_playback.currentTime(), 6.0);
+        hud_state.replay_marker_label =
+            (recent != nullptr) ? recent->label : std::string();
+      } else {
+        hud_state.replay_time_label.clear();
+        hud_state.replay_marker_label.clear();
+      }
+
+      hud_state.commo_rose_open = commo_rose_open;
+      hud_state.squadmate_order_label = shooter::gameplay::squadOrderName(ally.order);
+      hud_state.squadmate_hp_ratio = static_cast<float>(std::clamp(
+          static_cast<double>(ally.health) /
+              std::max(1.0, static_cast<double>(ally.max_health)),
+          0.0,
+          1.0));
+      hud_state.contract_objective =
+          (contract.stage == shooter::gameplay::RaidContractStage::Inactive)
+              ? std::string()
+              : squad_contracts.contractObjectiveLabel();
+      hud_state.contract_progress =
+          std::clamp(squad_contracts.contractProgressRatio(), 0.0, 1.0);
+      hud_state.killhouse_active = killhouse.active;
+      hud_state.killhouse_timer_s = killhouse.elapsed_s + killhouse.penalty_s;
+      hud_state.killhouse_targets_left =
+          squad_contracts.remainingKillhouseHostiles();
+
+      hud_state.fighter_level = prof.level;
+      hud_state.fighter_xp_ratio = prof.levelProgressRatio();
+      hud_state.clan_tag = prof.clan_tag;
+      hud_state.scrap_parts = prof.scrap_parts;
+      hud_state.electronics_parts = prof.electronics_parts;
+      hud_state.lod_loaded_chunks = lod_loaded_chunks;
+      hud_state.lod_visible_chunks = lod_visible_chunks;
     }
 
     hud_state.step(dt_s);
@@ -9238,7 +11297,14 @@ struct WebShooterApp {
       vm.inspect_pitch_rad = gunsmith_inspect.orbit_pitch_rad;
       vm.inspect_zoom = gunsmith_inspect.zoom;
       vm.floor_y_m = active_ch.position.y;
-      vm.hide_for_scope_overlay = scope_active || (!gunsmith_inspect.active && dev_state.third_person);
+      vm.hide_for_scope_overlay =
+          scope_active || replay_open ||
+          (!gunsmith_inspect.active && dev_state.third_person);
+      // Step 13: the FPV drone and the binocular rangefinder take over the view,
+      // so the hip weapon drops out of frame while either is live.
+      vm.hide_for_scope_overlay =
+          vm.hide_for_scope_overlay || gadgets.drone().active ||
+          gadgets.binoculars().active;
 
       if (pe_scene.camera) {
         if (gunsmith_inspect.active) {
@@ -9331,6 +11397,34 @@ struct WebShooterApp {
       }
     }
 
+    // Step 13: an airborne FPV drone or raised binoculars take the live camera so
+    // the pilot / spotter actually sees from the gadget instead of the operator.
+    if (pe_scene.camera && !replay_open) {
+      if (gadgets.drone().active) {
+        const auto& drone = gadgets.drone();
+        pe_scene.camera->position.set(drone.position.x, drone.position.y, drone.position.z);
+        pe_scene.camera->rotation.order(fs::Euler::YXZ);
+        pe_scene.camera->rotation.set(
+            std::clamp(drone.pitch_rad, -1.45, 1.45), drone.yaw_rad, 0.0);
+        pe_scene.camera->updateMatrixWorld(true);
+      } else if (gadgets.binoculars().active) {
+        const auto& binos = gadgets.binoculars();
+        const double zoom = std::clamp(binos.zoom_level, 1.0, 8.0);
+        constexpr double kBaseFovDeg = 75.0;
+        const double bin_fov = std::clamp(kBaseFovDeg / zoom, 6.0, 75.0);
+        if (std::abs(pe_scene.camera->fov - bin_fov) > 1e-4) {
+          pe_scene.camera->fov = bin_fov;
+          pe_scene.camera->updateProjectionMatrix();
+        }
+        pe_scene.camera->rotation.order(fs::Euler::YXZ);
+        pe_scene.camera->rotation.set(
+            static_cast<double>(pitch_rad) + zeroing_pitch_offset_rad,
+            static_cast<double>(yaw_rad),
+            0.0);
+        pe_scene.camera->updateMatrixWorld(true);
+      }
+    }
+
     // Step 8/11: Day/Night Sky Dome, Dynamic Weather, Portal Culling, Interactive World & Flashlight.
     if (pe_scene.camera && pe_scene.scene) {
       const shooter::CharacterProxyState& latest_ch = active_pred.localPredictedState();
@@ -9393,6 +11487,42 @@ struct WebShooterApp {
     pe_scene.syncInteractiveWorld(interactive_world, sim_time_s);
     // Step 12: power-linked CCTV cameras, auto turrets, airdrop and boss raid events.
     stepSecurityAndEvents(dt_s);
+
+    // Step 13: 3D FPV drone, tripwires, C4 packs and shootable ceiling lights.
+    pe_scene.syncGadgetsAndLights(gadgets, sim_time_s);
+    // Step 13: 3D ALPHA-2 rig, hackable terminal and Killhouse plate course.
+    pe_scene.syncSquadAndContracts(squad_contracts, sim_time_s, dt_s);
+
+    // Step 13: distance-hysteresis LOD streaming around the live viewer.
+    {
+      const shooter::Vec3 lod_viewer =
+          isWsLive() ? ws_client->predicted().localPredictedState().position
+                     : currentLocalPlayerPos();
+      const fs::spatial::LodStreamStepResult lod_step =
+          pe_scene.updateLodStreaming(lod_viewer, sim_time_s);
+      lod_loaded_chunks = lod_step.loaded_count;
+      lod_visible_chunks = lod_step.high_count + lod_step.med_count +
+                           lod_step.low_count;
+    }
+
+    // Step 13: an open replay owns the camera, entities and replay tracers.
+    if (replay_open && replay_playback.active()) {
+      replay_playback.advance(scaled_dt);
+      if (replay_playback.cameraMode() == fs::replay::ReplayCameraMode::FreeCam) {
+        const double fwd_axis = action_map.isDown("move_forward") ? 1.0 : 0.0;
+        const double back_axis = action_map.isDown("move_back") ? 1.0 : 0.0;
+        const double right_axis = action_map.isDown("move_right") ? 1.0 : 0.0;
+        const double left_axis = action_map.isDown("move_left") ? 1.0 : 0.0;
+        const double up_axis = (action_map.isDown("jump") ? 1.0 : 0.0) -
+                               (action_map.isDown("crouch") ? 1.0 : 0.0);
+        replay_playback.moveFreeCam(fwd_axis - back_axis,
+                                    right_axis - left_axis,
+                                    up_axis,
+                                    scaled_dt,
+                                    12.0);
+      }
+      pe_scene.syncFromReplayPlayback(replay_playback, dt_s);
+    }
 
     // Smooth squadmate patrol and squad coordinator member sync.
     squadmate_patrol_phase += dt_s * 0.65;
@@ -9648,6 +11778,11 @@ struct WebShooterApp {
     setupStep11World(spawn_pos);
     // Step 12: PBR wetness, power-linked cameras/turrets, Post-FX and acoustics.
     setupStep12Systems(spawn_pos);
+    // Step 13: ceiling lights, ALPHA-2, Raid Contract anchors and LOD streaming.
+    setupStep13Systems(spawn_pos);
+    // Step 13: restore the persistent Fighter Profile (level, XP, kills, stash
+    // credits, hideout upgrades and the Killhouse record) after a page refresh.
+    restoreFighterProfileFromStorage();
     quest_journal.loadDefaultContracts();
     faction_rep.reset();
     syncStep9UiLists();
@@ -9797,6 +11932,83 @@ SH_WASM_EXPORT int sh_postfx_preset_index() {
     return 0;
   }
   return g_web_app->postFxPresetIndex();
+}
+
+// ---------------------------------------------------------------------------
+// Step-13 WebAssembly bridge: replay/killcam, drone, thermal, contracts,
+// Killhouse, Commo-Rose and the persistent Fighter Profile.
+// ---------------------------------------------------------------------------
+
+/** `F10`: toggles the 3D replay / killcam viewer. Returns 1 while it is open. */
+SH_WASM_EXPORT int sh_toggle_replay() {
+  if (g_web_app == nullptr) {
+    return 0;
+  }
+  g_web_app->toggleReplayViewer();
+  return g_web_app->replayViewerOpen() ? 1 : 0;
+}
+
+/** `Digit0`: launches or recalls the FPV recon drone. Returns 1 when airborne. */
+SH_WASM_EXPORT int sh_toggle_drone() {
+  if (g_web_app == nullptr) {
+    return 0;
+  }
+  g_web_app->toggleDrone();
+  return g_web_app->droneActive() ? 1 : 0;
+}
+
+/** `F9`: toggles the thermal vision overlay. Returns 1 when thermal is on. */
+SH_WASM_EXPORT int sh_toggle_thermal() {
+  if (g_web_app == nullptr) {
+    return 0;
+  }
+  g_web_app->toggleThermalVision();
+  return g_web_app->thermalActive() ? 1 : 0;
+}
+
+/** `F11`: starts the 3-stage Raid Contract. Returns the live stage index. */
+SH_WASM_EXPORT int sh_start_contract() {
+  if (g_web_app == nullptr) {
+    return 0;
+  }
+  g_web_app->startRaidContract();
+  return g_web_app->contractStageIndex();
+}
+
+/** `Shift+F11`: starts the Killhouse time trial. Returns 1 when it is running. */
+SH_WASM_EXPORT int sh_start_killhouse() {
+  if (g_web_app == nullptr) {
+    return 0;
+  }
+  g_web_app->startKillhouseTrial();
+  return g_web_app->killhouseActive() ? 1 : 0;
+}
+
+/** `Backslash` / `Slash`: toggles the Commo-Rose radial squad orders. */
+SH_WASM_EXPORT int sh_toggle_commo_rose() {
+  if (g_web_app == nullptr) {
+    return 0;
+  }
+  g_web_app->toggleCommoRose();
+  return g_web_app->commoRoseOpen() ? 1 : 0;
+}
+
+/** Restores the persistent Fighter Profile JSON produced by the web frontend. */
+SH_WASM_EXPORT int sh_load_fighter_profile(const char* json_str) {
+  if (g_web_app == nullptr || json_str == nullptr) {
+    return 0;
+  }
+  return g_web_app->loadFighterProfileJson(std::string(json_str)) ? 1 : 0;
+}
+
+/** Exports the Fighter Profile JSON so the page can persist it explicitly. */
+SH_WASM_EXPORT const char* sh_export_fighter_profile() {
+  static std::string exported;
+  if (g_web_app == nullptr) {
+    return "";
+  }
+  exported = g_web_app->fighterProfileJson();
+  return exported.c_str();
 }
 
 #else

@@ -204,6 +204,8 @@ struct InventoryModalLayout {
   HudRect tab_trader{};
   HudRect tab_mail{};
   HudRect tab_quests{};
+  HudRect tab_hideout{};
+  HudRect tab_market{};
   HudRect close_button{};
   HudRect btn_clean_weapon{};
   HudRect btn_repair_weapon{};
@@ -351,6 +353,42 @@ struct CombatHudState {
   std::size_t active_cameras = 0;
   std::size_t active_turrets = 0;
   std::string custom_glb_name;
+
+  // Step 13: Gadgets (Drone, Binos/Thermal, Tripwire, C4), Replay/Killcam, Hideout/Craft/Market, Ally/Contract/Killhouse.
+  bool drone_active = false;
+  double drone_battery = 1.0;         // [0..1]
+  bool binoculars_active = false;
+  double binoculars_zoom = 4.0;
+  double rangefinder_m = 0.0;
+  std::string rangefinder_tag;
+  bool thermal_active = false;
+  int tripwire_ammo = 2;
+  int c4_ammo = 2;
+  bool c4_armed = false;
+  bool replay_active = false;
+  bool replay_playing = false;
+  double replay_speed = 1.0;
+  double replay_progress = 0.0;       // [0..1]
+  std::string replay_time_label;
+  std::string replay_cam_label = "FOLLOW";
+  std::string replay_marker_label;
+  bool commo_rose_open = false;
+  std::string squadmate_order_label = "FOLLOW";
+  float squadmate_hp_ratio = 1.0f;
+  std::string contract_objective;
+  double contract_progress = 0.0;     // [0..1]
+  bool killhouse_active = false;
+  double killhouse_timer_s = 0.0;
+  std::size_t killhouse_targets_left = 0;
+  std::uint32_t fighter_level = 1;
+  double fighter_xp_ratio = 0.0;
+  std::string clan_tag = "PE-LAB";
+  std::uint32_t scrap_parts = 0;
+  std::uint32_t electronics_parts = 0;
+  std::size_t lod_loaded_chunks = 0;
+  std::size_t lod_visible_chunks = 0;
+  std::vector<HudTraderOffer> hideout_offers;
+  std::vector<HudTraderOffer> craft_market_offers;
 
   HitMarkerKind hit_marker = HitMarkerKind::None;
   double hit_marker_timer_s = 0.0;
