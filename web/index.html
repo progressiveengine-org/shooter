@@ -657,6 +657,7 @@
     <button id="map-editor-btn" class="util-btn" type="button" aria-label="Toggle Scenario Map Editor">Editor [F3]</button>
     <button id="weather-btn" class="util-btn" type="button" aria-label="Cycle Dynamic Weather">Weather [F6]</button>
     <button id="gas-mask-btn" class="util-btn" type="button" aria-label="Toggle Wearable Gas Mask">Mask [F7]</button>
+    <button id="step15-lobby" class="util-btn" type="button" aria-label="Open Squad Lobby and Scoreboard">Lobby / Score</button>
   </div>
 
   <div id="chat-bar" aria-label="Live chat">
@@ -720,6 +721,12 @@
       <span><strong>Replay: Space / [ ] </strong> Play-Pause / Scrub +/-3s</span>
       <span><strong>Replay: V / B / WASD</strong> Cam Mode / Speed / FreeCam</span>
       <span><strong>Step 13</strong> 9 Binos | 0 Drone | - Tripwire | = C4 | F9 Thermal | F10 Replay | F11 Contract | / Squad Orders</span>
+      <span><strong>Wheel (ADS)</strong> LPVO 1x-6x Variable Scope Zoom</span>
+      <span><strong>T (ADS)</strong> 45 deg Canted Backup Red-Dot Sight</span>
+      <span><strong>U</strong> Optiwand Snake Cam (Under Door / Corner)</span>
+      <span><strong>Shift+E</strong> Door Kick Breach (Stagger Hostiles)</span>
+      <span><strong>E (Ladder / Zip)</strong> Climb Ladder / Ride Zipline</span>
+      <span><strong>' (Quote)</strong> Squad Lobby &amp; Live Scoreboard</span>
       <span><strong>RMB in Cover</strong> Auto-Peek Window Sill / Corner + Brace (-60% Recoil)</span>
       <span><strong>Alt + LMB in Cover</strong> Head-Sheltered Blind-Fire Over Sill / Around Corner</span>
     </div>
@@ -1323,6 +1330,20 @@
         pillCommo.addEventListener('click', function () {
           const open = callExport('_sh_toggle_commo_rose');
           flashPill(pillCommo, open === 1);
+        });
+      }
+
+      // Step 15: Squad Lobby & Scoreboard pill (single JS click owner; no C++ onclick).
+      const step15LobbyBtn = document.getElementById('step15-lobby');
+      if (step15LobbyBtn) {
+        step15LobbyBtn.addEventListener('click', function () {
+          let result = null;
+          if (typeof Module !== 'undefined' && Module && typeof Module._sh_toggle_lobby_scoreboard === 'function') {
+            result = Module._sh_toggle_lobby_scoreboard();
+          } else {
+            result = callExport('_sh_toggle_lobby_scoreboard');
+          }
+          flashPill(step15LobbyBtn, result === 1);
         });
       }
     })();

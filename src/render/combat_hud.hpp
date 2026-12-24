@@ -151,6 +151,51 @@ struct HudEspMarker {
   bool hostile = true;
 };
 
+struct HudBallisticDropTick {
+  double distance_m = 100.0;
+  double drop_mrad = 0.0;
+  bool is_zero_mark = false;
+};
+
+struct HudScoreboardRow {
+  std::string callsign;
+  std::uint8_t team_id = 0;
+  std::string role_tag;
+  std::uint32_t kills = 0;
+  std::uint32_t deaths = 0;
+  std::uint32_t headshots = 0;
+  int ping_ms = 0;
+  bool alive = true;
+  bool is_local = false;
+};
+
+struct HudOptiwandTag {
+  double screen_x = 0.0;
+  double screen_y = 0.0;
+  std::string label;
+  double distance_m = 0.0;
+  bool is_gadget = false;
+};
+
+struct HudRadioPingMarker {
+  double screen_x = 0.0;
+  double screen_y = 0.0;
+  std::string label;
+  std::string sender;
+  double distance_m = 0.0;
+  int kind = 0;  // 0=Enemy, 1=Sniper, 2=Breach, 3=Extract, 4=NeedHelp
+};
+
+struct LobbyScoreboardLayout {
+  HudRect panel{};
+  HudRect btn_close{};
+  HudRect btn_mode[4]{};
+  HudRect btn_ping[5]{};
+};
+
+/** Computes exact pixel-aligned hit rects for the Step-15 Lobby & Scoreboard overlay (`F12`). */
+[[nodiscard]] LobbyScoreboardLayout computeLobbyScoreboardLayout(int view_w, int view_h) noexcept;
+
 struct DevPanelLayout {
   HudRect panel{};
   HudRect btn_close{};
@@ -401,6 +446,24 @@ struct CombatHudState {
   double bore_block_screen_x = 0.0;
   double bore_block_screen_y = 0.0;
   double weapon_tuck_alpha = 0.0;
+
+  // Step 15: Optics 2.0 (LPVO 1x-6x, Canted 45 deg, BDC/Mil-Dot, Barrel Heat), Verticality, Optiwand, Squad AI 2.0 & Lobby/Scoreboard.
+  double lpvo_zoom = 4.0;
+  bool canted_sight_active = false;
+  double barrel_heat = 0.0;
+  bool subsonic_ammo = false;
+  std::vector<HudBallisticDropTick> reticle_drops;
+  int vertical_mode = 0;  // 0=None, 1=Ladder, 2=Zipline
+  bool one_handed_zipline = false;
+  bool optiwand_active = false;
+  std::string optiwand_status;
+  std::vector<HudOptiwandTag> optiwand_tags;
+  std::string ai_radio_callout;
+  bool lobby_scoreboard_open = false;
+  int selected_online_mode = 1;  // 0=Coop, 1=Extraction, 2=Domination, 3=SniperDuel
+  std::string lobby_room_code = "PE-4812";
+  std::vector<HudScoreboardRow> scoreboard_rows;
+  std::vector<HudRadioPingMarker> radio_ping_markers;
 
   HitMarkerKind hit_marker = HitMarkerKind::None;
   double hit_marker_timer_s = 0.0;

@@ -435,6 +435,9 @@ void ThirdPersonCharacterRig::init(const std::shared_ptr<fs::Scene>& scene) {
   world_props_root_.reset();
   ground_weapon_groups_.clear();
   fence_groups_.clear();
+  tactical_flashlight_cone_.reset();
+  tactical_laser_beam_.reset();
+  scope_glint_star_.reset();
 
   if (!scene_) {
     return;
@@ -620,6 +623,114 @@ void ThirdPersonCharacterRig::init(const std::shared_ptr<fs::Scene>& scene) {
   hand_weapon_socket_->position.set(0.0, -0.29, 0.0);
   forearm_r_->add(hand_weapon_socket_);
 
+  // ---------------------------------------------------------------------------
+  // Step 15: 3P tactical gear visuals. Three additional child meshes ride the grip socket
+  // (the flashlight cone and the laser beam follow the muzzle) and the optic position (the
+  // scope glint star). They are all emissive-only meshes created once here and started
+  // hidden, so an operator without kit costs exactly zero draw calls and - importantly -
+  // no `fs::Light` is ever created, parented or toggled at runtime: the WebGL 2 light count
+  // never changes, so no shader is ever recompiled on a kit change.
+  // ---------------------------------------------------------------------------
+
+  // Warm-white flashlight cone: an open-ended cone whose apex sits on the lens and whose
+  // mouth opens forward (-Z). A +pi/2 turn about X lays the cone's +Y axis onto +Z, and the
+  // following shift puts the apex on the local origin with the base 2.6 m downrange.
+  {
+    constexpr double kConeLength = 2.6;
+    auto cone_geo = fs::coneGeometry(0.30, kConeLength, 10, 1, true);
+    cone_geo->rotateX(kHalfPi);
+    cone_geo->translate(0.0, 0.0, -kConeLength * 0.5);
+    auto cone_mat = fs::phong({
+        .color = fs::Color(0x2a2620),
+        .transparent = true,
+        .opacity = 0.22,
+        .side = fs::Side::Double,
+        .depthWrite = false,
+        .fog = false,
+        .emissive = fs::Color(0xffe6b8),
+        .emissiveIntensity = 0.95,
+        .specular = fs::Color(0x000000),
+        .shininess = 2.0,
+        .name = "tp_tactical_flashlight_cone_mat",
+    });
+    tactical_flashlight_cone_ = fs::make<fs::Mesh>(cone_geo, cone_mat);
+    tactical_flashlight_cone_->name = "tp_tactical_flashlight_cone";
+    tactical_flashlight_cone_->position.set(0.0, 0.024, -0.42);
+    tactical_flashlight_cone_->castShadow = false;
+    tactical_flashlight_cone_->receiveShadow = false;
+    tactical_flashlight_cone_->renderOrder = 3;
+    tactical_flashlight_cone_->visible = false;
+    hand_weapon_socket_->add(tactical_flashlight_cone_);
+  }
+
+  // Thin bright-green aiming laser: a taut 8 m box beam running forward from the muzzle.
+  {
+    constexpr double kBeamLength = 8.0;
+    auto beam_geo = fs::boxGeometry(0.007, 0.007, kBeamLength);
+    beam_geo->translate(0.0, 0.0, -kBeamLength * 0.5);
+    auto beam_mat = fs::phong({
+        .color = fs::Color(0x0b1a0f),
+        .transparent = true,
+        .opacity = 0.80,
+        .depthWrite = false,
+        .fog = false,
+        .blending = fs::Blending::Additive,
+        .emissive = fs::Color(0x22ff55),
+        .emissiveIntensity = 1.35,
+        .specular = fs::Color(0x000000),
+        .shininess = 2.0,
+        .name = "tp_tactical_laser_beam_mat",
+    });
+    tactical_laser_beam_ = fs::make<fs::Mesh>(beam_geo, beam_mat);
+    tactical_laser_beam_->name = "tp_tactical_laser_beam";
+    tactical_laser_beam_->position.set(0.0, 0.050, -0.10);
+    tactical_laser_beam_->castShadow = false;
+    tactical_laser_beam_->receiveShadow = false;
+    tactical_laser_beam_->renderOrder = 3;
+    tactical_laser_beam_->visible = false;
+    hand_weapon_socket_->add(tactical_laser_beam_);
+  }
+
+  // Pale-gold optic glint star: two four-sided pyramids joined base to base read as the
+  // diamond flare a hostile optic throws when the sun catches its objective lens. Both cones
+  // are slid along Z so their base rims meet at the local origin and the two apexes point
+  // straight down the optical axis.
+  {
+    constexpr double kGlintConeLength = 0.115;
+    auto glint_front = fs::coneGeometry(0.062, kGlintConeLength, 4, 1, false);
+    glint_front->rotateX(-kHalfPi);
+    glint_front->translate(0.0, 0.0, -kGlintConeLength * 0.5);
+    auto glint_back = fs::coneGeometry(0.062, kGlintConeLength, 4, 1, false);
+    glint_back->rotateX(kHalfPi);
+    glint_back->translate(0.0, 0.0, kGlintConeLength * 0.5);
+    fs::GeometryPtr glint_geo =
+        fs::mergeGeometries(std::vector<fs::GeometryPtr>{glint_front, glint_back}, false);
+    if (!glint_geo) {
+      glint_geo = glint_front;
+    }
+    auto glint_mat = fs::phong({
+        .color = fs::Color(0x2a2822),
+        .transparent = true,
+        .opacity = 0.90,
+        .depthWrite = false,
+        .fog = false,
+        .blending = fs::Blending::Additive,
+        .emissive = fs::Color(0xfff3cc),
+        .emissiveIntensity = 1.60,
+        .specular = fs::Color(0x000000),
+        .shininess = 2.0,
+        .name = "tp_scope_glint_star_mat",
+    });
+    scope_glint_star_ = fs::make<fs::Mesh>(glint_geo, glint_mat);
+    scope_glint_star_->name = "tp_scope_glint_star";
+    scope_glint_star_->position.set(0.0, 0.085, -0.14);
+    scope_glint_star_->castShadow = false;
+    scope_glint_star_->receiveShadow = false;
+    scope_glint_star_->renderOrder = 3;
+    scope_glint_star_->visible = false;
+    hand_weapon_socket_->add(scope_glint_star_);
+  }
+
   // Left leg (at -X).
   leg_l_ = fs::make<fs::Group>();
   leg_l_->name = "tp_leg_l";
@@ -667,7 +778,6 @@ void ThirdPersonCharacterRig::init(const std::shared_ptr<fs::Scene>& scene) {
 }
 
 void ThirdPersonCharacterRig::update(const ThirdPersonPoseInput& pose, double dt_s) {
-  (void)dt_s;
   if (!root_ || !pelvis_ || !torso_ || !head_ || !backpack_ ||
       !arm_l_ || !forearm_l_ || !arm_r_ || !forearm_r_ || !hand_weapon_socket_ ||
       !leg_l_ || !shin_l_ || !leg_r_ || !shin_r_) {
@@ -692,6 +802,11 @@ void ThirdPersonCharacterRig::update(const ThirdPersonPoseInput& pose, double dt
                             : ((pose.stance == Stance::Prone) ? 0.65 : 0.0);
   const double ads = pose.aiming_ads ? 1.0 : 0.0;
   const double airborne = pose.grounded ? 0.0 : 1.0;
+
+  // Step 15: one glint/flicker clock, carried on the root so each rig instance keeps its own
+  // phase without touching the header.
+  double& gear_clock = root_->userData["step15_gear_clock_s"];
+  gear_clock += std::clamp(dt_s, 0.0, 0.05);
 
   // Step 12 tactical modifiers: lateral lean, prone, sprint-slide and weapon mount.
   const bool prone = (pose.stance == Stance::Prone);
@@ -929,6 +1044,89 @@ void ThirdPersonCharacterRig::update(const ThirdPersonPoseInput& pose, double dt
     }
   }
 
+  // ---------------------------------------------------------------------------
+  // Step 15: vertical traversal postures. These are full-body poses, so they run after the
+  // locomotion, action-animation, prone/slide/mount and blind-fire passes and simply replace
+  // the limbs the traversal dictates instead of layering on top of a walk cycle.
+  // ---------------------------------------------------------------------------
+
+  if (pose.on_ladder) {
+    // Ladder climb: torso stays upright and square to the rungs, both hands reach overhead
+    // alternately, and the knees cycle rhythmically to catch the next rung. The rig's pivot
+    // convention reads a rotation near pi as "straight up", so the reaching arms sit just
+    // under that while the opposite knee drives forward and folds.
+    const double crank = pose.walk_phase_rad;
+    const double reach_l = std::sin(crank);
+    const double reach_r = std::sin(crank + kPi);
+
+    pelvis_y += 0.04 * std::sin(crank * 2.0);
+    pelvis_rot_x = -0.10;
+    pelvis_rot_z = 0.05 * reach_l;
+    torso_rot_x = -0.06;
+    torso_rot_y = 0.10 * reach_l;
+    torso_rot_z = -0.04 * reach_l;
+    head_rot_x = 0.28;
+    head_rot_y = -0.12 * reach_l;
+    head_rot_z = 0.0;
+
+    // Alternating overhead hand-over-hand pull on the rungs.
+    arm_l_x = 2.42 + 0.34 * reach_l;
+    arm_l_y = 0.0;
+    arm_l_z = 0.16;
+    forearm_l_x = 0.86 - 0.30 * reach_l;
+
+    arm_r_x = 2.42 + 0.34 * reach_r;
+    arm_r_y = 0.0;
+    arm_r_z = -0.16;
+    forearm_r_x = 0.86 - 0.30 * reach_r;
+
+    // Knees cycle in counter-phase to the hands, toes pushing off each rung.
+    leg_l_x = 0.92 + 0.42 * reach_r;
+    shin_l_x = -1.42 - 0.26 * reach_r;
+    leg_r_x = 0.92 + 0.42 * reach_l;
+    shin_r_x = -1.42 - 0.26 * reach_l;
+
+    weapon_roll += 0.28;
+    weapon_pitch_add += 0.34;
+  } else if (pose.on_zipline) {
+    // Zipline ride: the left arm is thrown overhead onto the trolley handle and carries the
+    // body weight, the right arm hangs lower with the pistol/SMG aiming forward, and both
+    // legs trail behind along the cable's slipstream.
+    const double sway = std::sin(gear_clock * 2.3);
+    const double cable_jitter = std::sin(gear_clock * 17.0);
+
+    pelvis_y += 0.06 + 0.014 * sway;
+    pelvis_rot_x = 0.16 + 0.02 * cable_jitter;
+    pelvis_rot_z = 0.10 + 0.03 * sway;
+    torso_rot_x = 0.10 + 0.015 * cable_jitter;
+    torso_rot_y = -0.22;
+    torso_rot_z = -0.14 - 0.03 * sway;
+    head_rot_x = -0.08;
+    head_rot_y = 0.16;
+    head_rot_z = 0.06;
+
+    // Left arm clamped overhead on the handle bar.
+    arm_l_x = 2.74 + 0.05 * sway;
+    arm_l_y = 0.0;
+    arm_l_z = 0.28;
+    forearm_l_x = 0.34;
+
+    // Right arm lowered and extended: one-handed firing posture.
+    arm_r_x = 1.32 + 0.03 * cable_jitter;
+    arm_r_y = 0.0;
+    arm_r_z = -0.20;
+    forearm_r_x = 0.30;
+
+    // Legs trail slightly backward behind the harness.
+    leg_l_x = -0.30 + 0.05 * sway;
+    shin_l_x = -0.22;
+    leg_r_x = -0.44 + 0.05 * sway;
+    shin_r_x = -0.14;
+
+    weapon_roll += 0.18;
+    weapon_pitch_add += 0.06 + 0.02 * cable_jitter;
+  }
+
   // Apply articulated joint transforms.
   torso_->position.set(lean_offset_x, 0.10, 0.0);
   pelvis_->position.set(pelvis_x, pelvis_y, 0.0);
@@ -947,7 +1145,41 @@ void ThirdPersonCharacterRig::update(const ThirdPersonPoseInput& pose, double dt
   const double socket_pitch = -(torso_rot_x + arm_r_x + forearm_r_x) +
                               std::clamp(pose.pitch_rad * 0.45, -0.45, 0.45) +
                               weapon_pitch_add;
-  hand_weapon_socket_->rotation.set(socket_pitch, 0.0, weapon_roll);
+  // Step 15: a canted backup sight rolls the whole grip socket ~0.75 rad (~43 degrees) so the
+  // 45-degree micro red-dot stands upright in the optical plane once the cheek weld is made.
+  const double canted_socket_roll =
+      (pose.canted_sight && pose.aiming_ads) ? 0.75 : 0.0;
+  hand_weapon_socket_->rotation.set(socket_pitch, 0.0, weapon_roll + canted_socket_roll);
+
+  // Step 15: 3P tactical gear toggles. Emissive meshes only - no `fs::Light` is created,
+  // parented, or flipped at runtime, so the shader light count never changes and no program
+  // is recompiled. Everything is gated on `pose.visible` so an off-screen operator draws
+  // nothing at all.
+  const bool gear_visible = pose.visible;
+  if (tactical_flashlight_cone_) {
+    tactical_flashlight_cone_->visible = gear_visible && pose.flashlight_on;
+    if (tactical_flashlight_cone_->visible) {
+      // A slow lumen breathing plus a hair of hand tremor keeps the cone alive.
+      const double breathe = 1.0 + 0.05 * std::sin(gear_clock * 4.1);
+      tactical_flashlight_cone_->scale.set(breathe, breathe, 1.0);
+      if (tactical_flashlight_cone_->material) {
+        tactical_flashlight_cone_->material->opacity =
+            0.20 + 0.035 * std::sin(gear_clock * 6.7) + 0.012 * std::sin(gear_clock * 31.0);
+      }
+    }
+  }
+  if (tactical_laser_beam_) {
+    tactical_laser_beam_->visible = gear_visible && pose.laser_on;
+  }
+  if (scope_glint_star_) {
+    scope_glint_star_->visible = gear_visible && pose.scoping_glint;
+    if (scope_glint_star_->visible) {
+      // Squash and stretch the diamond so it reads as a live specular flare.
+      const double flare = 1.0 + 0.22 * std::sin(gear_clock * 7.3);
+      scope_glint_star_->scale.set(flare, 1.0 / flare, flare);
+      scope_glint_star_->rotation.set(0.0, 0.0, gear_clock * 1.6);
+    }
+  }
 
   leg_l_->rotation.set(leg_l_x, 0.0, 0.0);
   shin_l_->rotation.set(shin_l_x, 0.0, 0.0);

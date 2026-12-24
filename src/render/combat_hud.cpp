@@ -290,6 +290,45 @@ void drawTopTacticalTelemetry(fs::Ctx2D& g, const CombatHudState& s, int w) {
     step14_badge += "[BORE BLOCKED]";
   }
 
+  // Step 15: optics / verticality / recon posture flags.
+  std::string step15_badge;
+  if (s.scope_4x_overlay || s.lpvo_zoom > 0.0) {
+    char lz[24];
+    std::snprintf(lz, sizeof(lz), "[LPVO %.1fx]",
+                  std::clamp(s.lpvo_zoom <= 0.0 ? 4.0 : s.lpvo_zoom, 1.0, 6.0));
+    step15_badge = lz;
+  }
+  if (s.canted_sight_active) {
+    if (!step15_badge.empty()) {
+      step15_badge += " ";
+    }
+    step15_badge += "[CANTED]";
+  }
+  if (s.subsonic_ammo) {
+    if (!step15_badge.empty()) {
+      step15_badge += " ";
+    }
+    step15_badge += "[SUBSONIC]";
+  }
+  if (s.optiwand_active) {
+    if (!step15_badge.empty()) {
+      step15_badge += " ";
+    }
+    step15_badge += "[OPTIWAND]";
+  }
+  if (s.vertical_mode != 0) {
+    if (!step15_badge.empty()) {
+      step15_badge += " ";
+    }
+    step15_badge += s.vertical_mode == 1 ? "[LADDER]" : "[ZIPLINE]";
+  }
+  if (s.lobby_scoreboard_open) {
+    if (!step15_badge.empty()) {
+      step15_badge += " ";
+    }
+    step15_badge += "[LOBBY]";
+  }
+
   // Step 12: compact environment badge (post-FX preset, acoustic zone, wetness
   // sheen, and live powered security hardware) folded into the top status strip.
   std::string env_badge;
@@ -332,6 +371,9 @@ void drawTopTacticalTelemetry(fs::Ctx2D& g, const CombatHudState& s, int w) {
   }
   if (!step14_badge.empty()) {
     line += " | " + step14_badge;
+  }
+  if (!step15_badge.empty()) {
+    line += " | " + step15_badge;
   }
   if (!nvg_badge.empty()) {
     line += " | " + nvg_badge;
@@ -556,7 +598,8 @@ void drawScreenEffects(fs::Ctx2D& g, const CombatHudState& s, int w, int h) {
 
 void drawCrosshair(fs::Ctx2D& g, const CombatHudState& s, int w, int h) {
   if (s.scope_4x_overlay || s.player_dead || s.gunsmith_inspect_open ||
-      s.binoculars_active || s.drone_active || s.replay_active) {
+      s.binoculars_active || s.drone_active || s.replay_active ||
+      s.optiwand_active) {
     return;
   }
   const double cx = static_cast<double>(w) * 0.5;
@@ -750,6 +793,111 @@ void drawScope4xOverlay(fs::Ctx2D& g, const CombatHudState& s, int w, int h) {
     g.fill();
   }
 
+  // Step 15: calibrated MIL-DOT / BDC stadia ladder from the live ballistic solve.
+  // Every tick is placed vertically in proportion to its exact `drop_mrad` and the
+  // active LPVO magnification, so the hold-over marks read like a real etched glass
+  // reticle: the stronger the zoom, the wider the milliradian spacing on screen.
+  // The tick carrying `is_zero_mark` burns in emerald so the zeroed range is
+  // unmistakable at a glance.
+  {
+    const double zoom = std::clamp(s.lpvo_zoom <= 0.0 ? 4.0 : s.lpvo_zoom, 1.0, 6.0);
+
+    // The physically solved hold-overs for a supersonic rifle only span a couple of
+    // milliradians, so the etched ladder is normalized to the largest hold in the
+    // set and then spread by a zoom-dependent span. Every tick therefore keeps its
+    // exact proportional distance to the others (`drop_mrad`), while the total
+    // ladder width grows with magnification exactly like a first-focal-plane LPVO.
+    double max_drop_mrad = 0.0;
+    for (const HudBallisticDropTick& tick : s.reticle_drops) {
+      max_drop_mrad = std::max(max_drop_mrad, std::max(0.0, tick.drop_mrad));
+    }
+    const double ladder_span = aperture_r * (0.30 + 0.090 * zoom);
+    const double shift = 6.0;
+    double ladder_cursor = shift;
+
+    g.textBaseline("middle");
+    for (const HudBallisticDropTick& tick : s.reticle_drops) {
+      const double ratio =
+          max_drop_mrad > 1e-6 ? std::clamp(std::max(0.0, tick.drop_mrad) / max_drop_mrad,
+                                            0.0, 1.0)
+                               : 0.0;
+      double ty = 0.0;
+      if (tick.is_zero_mark) {
+        // The zeroed range always burns in emerald at the center crosshair.
+        ty = cy;
+      } else {
+        // Non-zero ticks cascade down the lower stadia; each one is nudged past the
+        // previous so two near-identical holds never stamp on top of each other.
+        ty = cy + std::max(ratio * ladder_span, ladder_cursor);
+        ladder_cursor = ty - cy + 7.0;
+        if (ty > cy + aperture_r * 0.92) {
+          continue;
+        }
+      }
+      const int zero_m = static_cast<int>(std::lround(std::max(0.0, tick.distance_m)));
+
+      // Near ranges get shorter bars, far holds get wider bars (classic BDC look).
+      const double half_w = aperture_r * (0.10 + 0.0016 * std::min(400.0, tick.distance_m));
+      const int br = tick.is_zero_mark ? kGreenR : kAmberR;
+      const int bg = tick.is_zero_mark ? kGreenG : kAmberG;
+      const int bb = tick.is_zero_mark ? kGreenB : kAmberB;
+      const double ba = tick.is_zero_mark ? 0.98 : 0.78;
+
+      // Dark underlay keeps the stadia legible against sky and concrete.
+      g.strokeStyle("rgba(4, 6, 5, 0.86)");
+      g.lineWidth(tick.is_zero_mark ? 3.6 : 2.6);
+      g.beginPath();
+      g.moveTo(cx - half_w, ty);
+      g.lineTo(cx + half_w, ty);
+      g.moveTo(cx, ty - 3.0);
+      g.lineTo(cx, ty + 3.0);
+      g.stroke();
+
+      g.strokeStyle(rgbaCss(br, bg, bb, ba));
+      g.lineWidth(tick.is_zero_mark ? 1.9 : 1.2);
+      g.beginPath();
+      g.moveTo(cx - half_w, ty);
+      g.lineTo(cx + half_w, ty);
+      g.moveTo(cx, ty - 3.0);
+      g.lineTo(cx, ty + 3.0);
+      g.stroke();
+
+      // Small hold-over pip on each shoulder of the stadia.
+      g.fillStyle(rgbaCss(br, bg, bb, ba));
+      for (int side = -1; side <= 1; side += 2) {
+        g.beginPath();
+        g.arc(cx + static_cast<double>(side) * half_w, ty, 1.5, 0.0, kPi * 2.0,
+              false);
+        g.fill();
+      }
+
+      char dist_buf[16];
+      std::snprintf(dist_buf, sizeof(dist_buf), "%dM", zero_m);
+      g.font(tick.is_zero_mark ? "700 8px ui-monospace, monospace"
+                               : "600 7.5px ui-monospace, monospace");
+      g.textAlign("left");
+      g.fillStyle("rgba(8, 12, 10, 0.78)");
+      g.fillText(dist_buf, cx + half_w + 5.0, ty + 1.0);
+      g.fillStyle(tick.is_zero_mark ? rgbaCss(186, 252, 216, 0.99)
+                                    : rgbaCss(br, bg, bb, 0.92));
+      g.fillText(dist_buf, cx + half_w + 4.0, ty);
+
+      if (tick.is_zero_mark) {
+        // Bright emerald ring around the zeroed stadia and a tiny ZERO caption.
+        g.strokeStyle(rgbaCss(kGreenR, kGreenG, kGreenB, 0.42));
+        g.lineWidth(1.0);
+        g.beginPath();
+        g.arc(cx, ty, half_w + 3.0, 0.0, kPi * 2.0, false);
+        g.stroke();
+        g.font("700 7px ui-monospace, monospace");
+        g.textAlign("right");
+        g.fillStyle(rgbaCss(190, 252, 220, 0.96));
+        g.fillText("ZERO", cx - half_w - 4.0, ty);
+      }
+    }
+    g.textAlign("center");
+  }
+
   // Center illuminated dot + fine ring.
   g.fillStyle(rgbaCss(kCrimsonR, kCrimsonG, kCrimsonB, 0.96));
   g.beginPath();
@@ -793,59 +941,121 @@ void drawScope4xOverlay(fs::Ctx2D& g, const CombatHudState& s, int w, int h) {
     g.fillText(std::to_string(k * 2), lx, ly);
   }
 
-  // Corner ballistics readout inside the scope reticle: ZERO distance + ammo type.
+  const double zoom = std::clamp(s.lpvo_zoom <= 0.0 ? 4.0 : s.lpvo_zoom, 1.0, 6.0);
+
+  // Step 15: live LPVO magnification badge + variable-zoom rail (1.0x .. 6.0x).
   {
-    const int zero_m = static_cast<int>(std::lround(std::max(0.0, s.zeroing_m)));
-    const std::string ammo_lbl = s.ammo_type_label.empty() ? "FMJ" : s.ammo_type_label;
-    char corner_buf[48];
-    std::snprintf(corner_buf, sizeof(corner_buf), "ZERO %dM", zero_m);
-    const double rx = cx + aperture_r * 0.34;
-    const double ry1 = cy + aperture_r * 0.50;
-    const double ry2 = cy + aperture_r * 0.64;
+    const double lbl_w = 142.0;
+    const double lbl_h = 18.0;
+    const double lbl_x = cx - lbl_w * 0.5;
+    const double lbl_y = std::max(8.0, cy - aperture_r * 0.78);
+    g.fillStyle("rgba(10, 14, 12, 0.86)");
+    g.beginPath();
+    g.roundRect(lbl_x, lbl_y, lbl_w, lbl_h, 3.0);
+    g.fill();
+    g.strokeStyle(s.holding_breath
+                      ? "rgba(84, 204, 138, 0.92)"
+                      : rgbaCss(kAmberR, kAmberG, kAmberB, 0.76));
+    g.lineWidth(1.1);
+    g.beginPath();
+    g.roundRect(lbl_x, lbl_y, lbl_w, lbl_h, 3.0);
+    g.stroke();
+
+    char zoom_buf[40];
+    std::snprintf(zoom_buf, sizeof(zoom_buf), "LPVO %.1fX", zoom);
     g.font("700 9px ui-monospace, monospace");
     g.textAlign("left");
     g.textBaseline("middle");
-    g.fillStyle("rgba(8, 12, 10, 0.78)");
-    g.fillText(corner_buf, rx + 1.0, ry1 + 1.0);
-    g.fillText(ammo_lbl, rx + 1.0, ry2 + 1.0);
-    g.fillStyle(rgbaCss(kAmberR, kAmberG, kAmberB, 0.96));
-    g.fillText(corner_buf, rx, ry1);
-    g.fillStyle("rgba(168, 244, 192, 0.96)");
-    g.fillText(ammo_lbl, rx, ry2);
+    g.fillStyle(s.holding_breath ? rgbaCss(168, 240, 198, 0.98)
+                                 : rgbaCss(kAmberR, kAmberG, kAmberB, 0.98));
+    g.fillText(zoom_buf, lbl_x + 7.0, lbl_y + lbl_h * 0.5 + 0.5);
+
+    g.font("700 8px ui-monospace, monospace");
+    g.textAlign("right");
+    g.fillStyle(s.holding_breath ? rgbaCss(176, 244, 204, 0.96)
+                                 : rgbaCss(kGreenR, kGreenG, kGreenB, 0.96));
+    g.fillText(s.holding_breath ? "BREATH" : "HOLD", lbl_x + lbl_w - 7.0,
+               lbl_y + lbl_h * 0.5 + 0.5);
+
+    // Variable-zoom rail: 1.0x on the left, 6.0x on the right, live fill in amber.
+    const double rail_w = 118.0;
+    const double rail_x = cx - rail_w * 0.5;
+    const double rail_y = lbl_y + lbl_h + 4.0;
+    drawBar(g, rail_x, rail_y, rail_w, 3.5, (zoom - 1.0) / 5.0, kAmberR, kAmberG,
+            kAmberB, 0.96);
+    g.font("600 6.5px ui-monospace, monospace");
+    g.textAlign("left");
+    g.fillStyle(rgbaCss(kMutedR, kMutedG, kMutedB, 0.92));
+    g.fillText("1.0x", rail_x, rail_y + 9.0);
+    g.textAlign("right");
+    g.fillText("6.0x", rail_x + rail_w, rail_y + 9.0);
   }
 
-  // 4.0X | BREATH indicator bar inside upper aperture + top label.
-  const std::string scope_label = "4.0X | BREATH";
-  const double lbl_w = 134.0;
-  const double lbl_h = 18.0;
-  const double lbl_x = cx - lbl_w * 0.5;
-  const double lbl_y = std::max(8.0, cy - aperture_r * 0.78);
-  g.fillStyle("rgba(10, 14, 12, 0.84)");
-  g.beginPath();
-  g.roundRect(lbl_x, lbl_y, lbl_w, lbl_h, 3.0);
-  g.fill();
-  g.strokeStyle(s.holding_breath
-                    ? "rgba(84, 204, 138, 0.92)"
-                    : rgbaCss(kAmberR, kAmberG, kAmberB, 0.76));
-  g.lineWidth(1.1);
-  g.beginPath();
-  g.roundRect(lbl_x, lbl_y, lbl_w, lbl_h, 3.0);
-  g.stroke();
+  // Step 15: ammunition code + zeroing range strip + thermal barrel heat bar,
+  // stacked inside the left of the lens so the sight picture stays unobstructed.
+  {
+    const std::string ammo_lbl =
+        s.ammo_type_label.empty() ? (s.subsonic_ammo ? "SUBSONIC" : "FMJ")
+                                  : s.ammo_type_label;
+    const bool is_subsonic = s.subsonic_ammo || ammo_lbl == "SUBSONIC";
+    const int ar = is_subsonic ? kCyanR : kAmberR;
+    const int ag = is_subsonic ? kCyanG : kAmberG;
+    const int ab = is_subsonic ? kCyanB : kAmberB;
 
-  g.font("700 9px ui-monospace, monospace");
-  g.textAlign("center");
-  g.textBaseline("middle");
-  g.fillStyle(s.holding_breath ? rgbaCss(168, 240, 198, 0.98)
-                               : rgbaCss(kAmberR, kAmberG, kAmberB, 0.98));
-  g.fillText(scope_label, cx, lbl_y + lbl_h * 0.5 + 0.5);
+    const double bx = cx - aperture_r * 0.74;
+    double by = cy - aperture_r * 0.30;
 
-  // Breath meter bar below label.
-  const double bm_w = 66.0;
-  const double bm_x = cx - bm_w * 0.5;
-  const double bm_y = lbl_y + lbl_h + 4.0;
-  drawBar(g, bm_x, bm_y, bm_w, 4.0, s.holding_breath ? 1.0 : 0.72,
-          s.holding_breath ? 84 : kAmberR, s.holding_breath ? 198 : kAmberG,
-          s.holding_breath ? 130 : kAmberB, 0.94);
+    g.font("700 8px ui-monospace, monospace");
+    g.textAlign("left");
+    g.textBaseline("middle");
+    g.fillStyle("rgba(8, 12, 10, 0.70)");
+    g.fillText(ammo_lbl, bx + 1.0, by + 1.0);
+    g.fillStyle(rgbaCss(ar, ag, ab, 0.98));
+    g.fillText(ammo_lbl, bx, by);
+    by += 12.0;
+
+    // Zeroing range ladder: 50 / 100 / 200 / 300 m with the active step lit.
+    static constexpr double kZeroSteps[4] = {50.0, 100.0, 200.0, 300.0};
+    double zx = bx;
+    for (double step : kZeroSteps) {
+      const bool active = std::abs(s.zeroing_m - step) < 1.0;
+      char zb[12];
+      std::snprintf(zb, sizeof(zb), "%d", static_cast<int>(step));
+      g.font(active ? "700 8px ui-monospace, monospace"
+                    : "600 7px ui-monospace, monospace");
+      g.fillStyle(active ? rgbaCss(190, 252, 220, 0.99)
+                         : rgbaCss(kMutedR, kMutedG, kMutedB, 0.86));
+      g.fillText(zb, zx, by);
+      if (active) {
+        g.strokeStyle(rgbaCss(kGreenR, kGreenG, kGreenB, 0.86));
+        g.lineWidth(1.0);
+        g.beginPath();
+        g.moveTo(zx, by + 5.0);
+        g.lineTo(zx + g.measureText(zb).width, by + 5.0);
+        g.stroke();
+      }
+      zx += 24.0;
+    }
+    g.font("700 7px ui-monospace, monospace");
+    g.fillStyle(rgbaCss(kMutedR, kMutedG, kMutedB, 0.92));
+    g.fillText("M ZERO", zx + 1.0, by);
+    by += 12.0;
+
+    // Thermal barrel / suppressor heat bar, hot enough to glow above 25%.
+    if (s.barrel_heat > 0.02) {
+      const double heat = std::clamp(s.barrel_heat, 0.0, 1.0);
+      const int hr = static_cast<int>(std::lround(kAmberR + (kCrimsonR - kAmberR) * heat));
+      const int hg = static_cast<int>(std::lround(kAmberG + (kCrimsonG - kAmberG) * heat));
+      const int hb = static_cast<int>(std::lround(kAmberB + (kCrimsonB - kAmberB) * heat));
+      char heat_buf[24];
+      std::snprintf(heat_buf, sizeof(heat_buf), "HEAT %d%%",
+                    static_cast<int>(std::lround(heat * 100.0)));
+      g.font("700 7px ui-monospace, monospace");
+      g.fillStyle(rgbaCss(hr, hg, hb, 0.96));
+      g.fillText(heat_buf, bx, by);
+      drawBar(g, bx + 40.0, by - 2.5, 52.0, 5.0, heat, hr, hg, hb, 0.96);
+    }
+  }
 
   g.textAlign("left");
   g.lineCap("round");
@@ -4618,7 +4828,586 @@ void drawReplayBar(fs::Ctx2D& g, const CombatHudState& s, int w, int h) {
   g.textAlign("left");
 }
 
-/** Centered 5-segment commo-rose ring issuing squad orders to ALPHA-2. */
+/** Step-15 tactical radio ping colour triplet (Enemy/Sniper/Breach/Extract/NeedHelp). */
+void radioPingColor(int kind, int& r, int& gr, int& b) noexcept {
+  switch (kind) {
+    case 1:  // SNIPER
+      r = 196;
+      gr = 106;
+      b = 236;
+      break;
+    case 2:  // BREACH
+      r = 246;
+      gr = 148;
+      b = 54;
+      break;
+    case 3:  // EXTRACT
+      r = kGreenR;
+      gr = kGreenG;
+      b = kGreenB;
+      break;
+    case 4:  // NEED HELP
+      r = kCyanR;
+      gr = kCyanG;
+      b = kCyanB;
+      break;
+    case 0:
+    default:  // ENEMY
+      r = 232;
+      gr = 72;
+      b = 62;
+      break;
+  }
+}
+
+/**
+ * Step 15: crisp 45-degree canted micro red-dot reticle plus the `[45 DEG RDS]`
+ * badge. Drawn whenever the backup sight is rolled into the sight picture and the
+ * primary magnified lens is not already owning the viewport.
+ */
+void drawCantedSightReticle(fs::Ctx2D& g, const CombatHudState& s, int w, int h) {
+  if (!s.canted_sight_active || s.scope_4x_overlay || s.player_dead ||
+      s.binoculars_active || s.drone_active || s.replay_active ||
+      s.gunsmith_inspect_open || s.optiwand_active) {
+    return;
+  }
+  const double cx = static_cast<double>(w) * 0.5;
+  const double cy = static_cast<double>(h) * 0.5;
+
+  // Tilted lens housing: the whole micro optic rolls 45 degrees with the rifle.
+  g.save();
+  g.translate(cx, cy);
+  g.rotate(-kPi * 0.25);
+
+  // Dark optic body with a thin machined bezel.
+  g.fillStyle("rgba(12, 16, 14, 0.72)");
+  g.beginPath();
+  g.arc(0.0, 0.0, 15.0, 0.0, kPi * 2.0, false);
+  g.fill();
+  g.strokeStyle("rgba(150, 168, 140, 0.68)");
+  g.lineWidth(1.3);
+  g.beginPath();
+  g.arc(0.0, 0.0, 15.0, 0.0, kPi * 2.0, false);
+  g.stroke();
+
+  // Soft crimson glass tint inside the tube.
+  const fs::CanvasGradient tube =
+      g.createRadialGradient(0.0, 0.0, 2.0, 0.0, 0.0, 14.0);
+  tube.addColorStop(0.0, "rgba(96, 14, 12, 0.42)");
+  tube.addColorStop(1.0, "rgba(28, 4, 4, 0.10)");
+  g.fillStyle(tube);
+  g.beginPath();
+  g.arc(0.0, 0.0, 14.0, 0.0, kPi * 2.0, false);
+  g.fill();
+
+  // Crisp micro red-dot: bright core with a faint bloom ring.
+  g.fillStyle("rgba(255, 78, 62, 0.28)");
+  g.beginPath();
+  g.arc(0.0, 0.0, 5.4, 0.0, kPi * 2.0, false);
+  g.fill();
+  g.fillStyle("rgba(255, 96, 76, 0.99)");
+  g.beginPath();
+  g.arc(0.0, 0.0, 2.1, 0.0, kPi * 2.0, false);
+  g.fill();
+  g.fillStyle("rgba(255, 232, 226, 0.99)");
+  g.beginPath();
+  g.arc(0.0, 0.0, 0.9, 0.0, kPi * 2.0, false);
+  g.fill();
+
+  // Four short ticks at 45-degree cardinals around the tube rim.
+  g.strokeStyle("rgba(212, 226, 204, 0.86)");
+  g.lineWidth(1.2);
+  g.beginPath();
+  for (int i = 0; i < 4; ++i) {
+    const double ang = kPi * 0.25 + static_cast<double>(i) * (kPi * 0.5);
+    const double c = std::cos(ang);
+    const double sn = std::sin(ang);
+    g.moveTo(c * 9.0, sn * 9.0);
+    g.lineTo(c * 14.5, sn * 14.5);
+  }
+  g.stroke();
+  g.restore();
+
+  // `[45 DEG RDS]` badge tucked below the tilted tube.
+  const std::string badge = "[45 DEG RDS]";
+  g.font("700 9px ui-monospace, monospace");
+  const double tw = g.measureText(badge).width;
+  const double bw = tw + 16.0;
+  const double bh = 17.0;
+  const double bx = cx - bw * 0.5;
+  const double by = cy + 34.0;
+
+  g.fillStyle("rgba(26, 10, 8, 0.90)");
+  g.beginPath();
+  g.roundRect(bx, by, bw, bh, 3.5);
+  g.fill();
+  g.strokeStyle(rgbaCss(kCrimsonR, kCrimsonG, kCrimsonB, 0.92));
+  g.lineWidth(1.2);
+  g.beginPath();
+  g.roundRect(bx, by, bw, bh, 3.5);
+  g.stroke();
+
+  g.textAlign("center");
+  g.textBaseline("middle");
+  g.fillStyle(rgbaCss(252, 202, 194, 0.99));
+  g.fillText(badge, cx, by + bh * 0.5 + 0.5, bw - 6.0);
+  g.textAlign("left");
+}
+
+/**
+ * Step 15: Optiwand / snake-cam viewfinder.
+ *
+ * The fiber-optic aperture is a dark circular vignette with faint horizontal
+ * scanlines and a live `OPTIWAND // <status>` caption. Every tagged hostile or
+ * gadget latching onto the probe renders a projected diamond and label, and the
+ * diamonds keep glowing for their full linger window even after the wand is
+ * retracted so tagged contacts are never lost.
+ */
+void drawOptiwandViewfinder(fs::Ctx2D& g, const CombatHudState& s, int w, int h) {
+  const bool wand_up = s.optiwand_active;
+  if (!wand_up && s.optiwand_tags.empty()) {
+    return;
+  }
+  const double fw = static_cast<double>(w);
+  const double fh = static_cast<double>(h);
+  const double cx = fw * 0.5;
+  const double cy = fh * 0.5;
+
+  if (wand_up) {
+    const double aperture_r = std::max(70.0, std::min(fw, fh) * 0.34);
+
+    // Opaque fiber-optic housing with a circular aperture cut out (even-odd).
+    g.fillStyle("rgba(2, 4, 3, 0.96)");
+    g.beginPath();
+    g.rect(0.0, 0.0, fw, fh);
+    constexpr int kSegs = 64;
+    g.moveTo(cx + aperture_r, cy);
+    for (int i = 1; i < kSegs; ++i) {
+      const double ang = (2.0 * kPi * static_cast<double>(i)) /
+                         static_cast<double>(kSegs);
+      g.lineTo(cx + std::cos(ang) * aperture_r, cy + std::sin(ang) * aperture_r);
+    }
+    g.closePath();
+    g.fillEvenOdd();
+
+    // Heavy rubber eyepiece rim + a thin machined steel inner ring.
+    g.strokeStyle("rgba(6, 9, 8, 0.99)");
+    g.lineWidth(9.0);
+    g.beginPath();
+    g.arc(cx, cy, aperture_r + 2.0, 0.0, kPi * 2.0, false);
+    g.stroke();
+    g.strokeStyle("rgba(104, 122, 96, 0.72)");
+    g.lineWidth(1.8);
+    g.beginPath();
+    g.arc(cx, cy, aperture_r - 1.0, 0.0, kPi * 2.0, false);
+    g.stroke();
+
+    // Warm fiber-bundle phosphor tint and rolling lens vignette inside the tube.
+    const fs::CanvasGradient phosphor = g.createRadialGradient(
+        cx, cy, aperture_r * 0.12, cx, cy, aperture_r);
+    phosphor.addColorStop(0.0, "rgba(58, 128, 74, 0.16)");
+    phosphor.addColorStop(0.62, "rgba(24, 62, 34, 0.24)");
+    phosphor.addColorStop(1.0, "rgba(1, 6, 3, 0.92)");
+    g.fillStyle(phosphor);
+    g.beginPath();
+    g.arc(cx, cy, aperture_r, 0.0, kPi * 2.0, false);
+    g.fill();
+
+    // Faint horizontal fiber scanlines every 4 px, clipped to the aperture.
+    g.save();
+    g.beginPath();
+    g.arc(cx, cy, aperture_r - 1.5, 0.0, kPi * 2.0, false);
+    g.clip();
+    g.fillStyle("rgba(6, 30, 16, 0.20)");
+    for (double y = cy - aperture_r; y < cy + aperture_r; y += 4.0) {
+      g.fillRect(cx - aperture_r, y, aperture_r * 2.0, 1.4);
+    }
+    // Rolling brightness band drifting down the fiber bundle.
+    static double wand_scan_phase = 0.0;
+    wand_scan_phase = std::fmod(wand_scan_phase + 0.012, 1.0);
+    const double band_y = cy - aperture_r + wand_scan_phase * aperture_r * 2.0;
+    const fs::CanvasGradient band = g.createLinearGradient(
+        cx, band_y - 22.0, cx, band_y + 22.0);
+    band.addColorStop(0.0, "rgba(150, 240, 178, 0.0)");
+    band.addColorStop(0.5, "rgba(150, 240, 178, 0.12)");
+    band.addColorStop(1.0, "rgba(150, 240, 178, 0.0)");
+    g.fillStyle(band);
+    g.fillRect(cx - aperture_r, band_y - 22.0, aperture_r * 2.0, 44.0);
+    g.restore();
+
+    // Center witness cross on the probe boresight.
+    g.strokeStyle("rgba(196, 246, 210, 0.42)");
+    g.lineWidth(1.0);
+    g.beginPath();
+    g.moveTo(cx - 11.0, cy);
+    g.lineTo(cx - 4.0, cy);
+    g.moveTo(cx + 4.0, cy);
+    g.lineTo(cx + 11.0, cy);
+    g.moveTo(cx, cy - 11.0);
+    g.lineTo(cx, cy - 4.0);
+    g.moveTo(cx, cy + 4.0);
+    g.lineTo(cx, cy + 11.0);
+    g.stroke();
+
+    // `OPTIWAND // <status>` caption above the aperture with a live REC pip.
+    const std::string status =
+        s.optiwand_status.empty() ? std::string("FIBER LINK ACTIVE") : s.optiwand_status;
+    const std::string caption = "OPTIWAND // " + status;
+    g.font("700 10px ui-monospace, monospace");
+    const double cw = std::min(fw - 24.0, g.measureText(caption).width + 30.0);
+    const double chh = 20.0;
+    const double cxp = cx - cw * 0.5;
+    const double cyp = std::max(8.0, cy - aperture_r - chh - 10.0);
+    g.fillStyle("rgba(8, 16, 11, 0.92)");
+    g.beginPath();
+    g.roundRect(cxp, cyp, cw, chh, 4.0);
+    g.fill();
+    g.strokeStyle(rgbaCss(kGreenR, kGreenG, kGreenB, 0.78));
+    g.lineWidth(1.2);
+    g.beginPath();
+    g.roundRect(cxp, cyp, cw, chh, 4.0);
+    g.stroke();
+
+    static double wand_rec_clock = 0.0;
+    wand_rec_clock += 0.2;
+    const double rec = 0.5 + 0.5 * std::sin(wand_rec_clock);
+    g.fillStyle(rgbaCss(kCrimsonR, kCrimsonG, kCrimsonB, 0.55 + 0.42 * rec));
+    g.beginPath();
+    g.arc(cxp + 11.0, cyp + chh * 0.5, 3.2, 0.0, kPi * 2.0, false);
+    g.fill();
+
+    g.textAlign("left");
+    g.textBaseline("middle");
+    g.fillStyle(rgbaCss(196, 250, 214, 0.98));
+    g.fillText(caption, cxp + 20.0, cyp + chh * 0.5 + 0.5, cw - 26.0);
+
+    g.font("600 8px ui-monospace, monospace");
+    g.fillStyle(rgbaCss(kMutedR, kMutedG, kMutedB, 0.92));
+    g.textAlign("center");
+    g.fillText("[U] RETRACT WAND | TAGS PERSIST 12S", cx,
+               std::min(fh - 12.0, cy + aperture_r + 18.0), fw - 30.0);
+    g.textAlign("left");
+  }
+
+  // Projected tag diamonds. They survive the wand retraction for their linger
+  // window, so a tagged contact never disappears the instant the probe pulls out.
+  for (const HudOptiwandTag& tag : s.optiwand_tags) {
+    const double tx = tag.screen_x;
+    const double ty = tag.screen_y;
+    if (!(tx >= -16.0 && tx <= fw + 16.0 && ty >= -16.0 && ty <= fh + 16.0)) {
+      continue;
+    }
+    const int tr = tag.is_gadget ? kCyanR : 248;
+    const int tg = tag.is_gadget ? kCyanG : 122;
+    const int tb = tag.is_gadget ? kCyanB : 108;
+    const double d = tag.is_gadget ? 6.5 : 7.5;
+
+    g.strokeStyle("rgba(4, 8, 6, 0.88)");
+    g.lineWidth(3.4);
+    g.beginPath();
+    g.moveTo(tx, ty - d);
+    g.lineTo(tx + d, ty);
+    g.lineTo(tx, ty + d);
+    g.lineTo(tx - d, ty);
+    g.closePath();
+    g.stroke();
+
+    g.strokeStyle(rgbaCss(tr, tg, tb, wand_up ? 0.98 : 0.62));
+    g.lineWidth(1.6);
+    g.beginPath();
+    g.moveTo(tx, ty - d);
+    g.lineTo(tx + d, ty);
+    g.lineTo(tx, ty + d);
+    g.lineTo(tx - d, ty);
+    g.closePath();
+    g.stroke();
+
+    g.fillStyle(rgbaCss(tr, tg, tb, wand_up ? 0.34 : 0.16));
+    g.beginPath();
+    g.moveTo(tx, ty - d);
+    g.lineTo(tx + d, ty);
+    g.lineTo(tx, ty + d);
+    g.lineTo(tx - d, ty);
+    g.closePath();
+    g.fill();
+
+    char tag_buf[64];
+    std::snprintf(tag_buf, sizeof(tag_buf), "%s %.0fM",
+                  tag.label.empty() ? "CONTACT" : tag.label.c_str(),
+                  std::max(0.0, tag.distance_m));
+    g.font("700 7.5px ui-monospace, monospace");
+    g.textAlign("left");
+    g.textBaseline("middle");
+    g.fillStyle("rgba(4, 8, 6, 0.86)");
+    g.fillText(tag_buf, tx + d + 5.0, ty + 1.0, 96.0);
+    g.fillStyle(rgbaCss(tr, tg, tb, wand_up ? 0.98 : 0.72));
+    g.fillText(tag_buf, tx + d + 4.0, ty, 96.0);
+  }
+  g.textAlign("left");
+}
+
+/**
+ * Step 15: color-coded 3D tactical radio ping markers projected into the viewport.
+ * Each ping is a small diamond with a tag pill carrying the short label and range.
+ */
+void drawRadioPingMarkers(fs::Ctx2D& g, const CombatHudState& s, int w, int h) {
+  if (s.radio_ping_markers.empty()) {
+    return;
+  }
+  const double fw = static_cast<double>(w);
+  const double fh = static_cast<double>(h);
+
+  for (const HudRadioPingMarker& ping : s.radio_ping_markers) {
+    const double px = ping.screen_x;
+    const double py = ping.screen_y;
+    if (!(px >= -24.0 && px <= fw + 24.0 && py >= -24.0 && py <= fh + 24.0)) {
+      continue;
+    }
+    int pr = 0;
+    int pg = 0;
+    int pb = 0;
+    radioPingColor(ping.kind, pr, pg, pb);
+
+    const double d = 8.0;
+    g.fillStyle(rgbaCss(pr, pg, pb, 0.30));
+    g.beginPath();
+    g.moveTo(px, py - d);
+    g.lineTo(px + d, py);
+    g.lineTo(px, py + d);
+    g.lineTo(px - d, py);
+    g.closePath();
+    g.fill();
+    g.strokeStyle("rgba(4, 6, 5, 0.86)");
+    g.lineWidth(3.0);
+    g.beginPath();
+    g.moveTo(px, py - d);
+    g.lineTo(px + d, py);
+    g.lineTo(px, py + d);
+    g.lineTo(px - d, py);
+    g.closePath();
+    g.stroke();
+    g.strokeStyle(rgbaCss(pr, pg, pb, 0.98));
+    g.lineWidth(1.6);
+    g.beginPath();
+    g.moveTo(px, py - d);
+    g.lineTo(px + d, py);
+    g.lineTo(px, py + d);
+    g.lineTo(px - d, py);
+    g.closePath();
+    g.stroke();
+
+    // Short mast tying the diamond to its world anchor pixel.
+    g.strokeStyle(rgbaCss(pr, pg, pb, 0.72));
+    g.lineWidth(1.2);
+    g.beginPath();
+    g.moveTo(px, py + d);
+    g.lineTo(px, py + d + 7.0);
+    g.stroke();
+
+    g.font("700 8px ui-monospace, monospace");
+    const std::string label = ping.label.empty() ? std::string("PING") : ping.label;
+    char range_buf[32];
+    std::snprintf(range_buf, sizeof(range_buf), "%.0fM",
+                  std::max(0.0, ping.distance_m));
+    const double lw = g.measureText(label).width + 12.0;
+    const double rw = g.measureText(range_buf).width + 10.0;
+    const double pill_w = lw + rw;
+    const double pill_h = 16.0;
+    const double pill_x = std::clamp(px - pill_w * 0.5, 2.0,
+                                     std::max(2.0, fw - pill_w - 2.0));
+    const double pill_y = py + d + 9.0;
+
+    g.fillStyle("rgba(10, 14, 12, 0.90)");
+    g.beginPath();
+    g.roundRect(pill_x, pill_y, pill_w, pill_h, 3.0);
+    g.fill();
+    g.strokeStyle(rgbaCss(pr, pg, pb, 0.86));
+    g.lineWidth(1.1);
+    g.beginPath();
+    g.roundRect(pill_x, pill_y, pill_w, pill_h, 3.0);
+    g.stroke();
+
+    g.textAlign("left");
+    g.textBaseline("middle");
+    g.fillStyle(rgbaCss(pr, pg, pb, 0.99));
+    g.fillText(label, pill_x + 6.0, pill_y + pill_h * 0.5 + 0.5, lw - 2.0);
+    g.fillStyle(rgbaCss(kTextR, kTextG, kTextB, 0.94));
+    g.fillText(range_buf, pill_x + lw + 1.0, pill_y + pill_h * 0.5 + 0.5,
+               rw - 2.0);
+  }
+  g.textAlign("left");
+}
+
+/**
+ * Step 15: Squad AI 2.0 hostile radio callout banner.
+ *
+ * Hostile squad chatter is deliberately adversarial intel: it renders ember-red
+ * and hangs top-center-low, just under the compass cluster, so the operator reads
+ * what the opposing squad is coordinating without it being confused for squad comms.
+ */
+void drawAiRadioCallout(fs::Ctx2D& g, const CombatHudState& s, int w) {
+  if (s.ai_radio_callout.empty() || s.lobby_scoreboard_open) {
+    return;
+  }
+  const double fw = static_cast<double>(w);
+  g.font("700 10px ui-monospace, monospace");
+  const std::string text = "[AI RADIO] " + s.ai_radio_callout;
+  const double tw = g.measureText(text).width;
+  const double bw = std::min(fw - 24.0, std::max(200.0, tw + 26.0));
+  const double bh = 20.0;
+  const double bx = (fw - bw) * 0.5;
+
+  // Top-center-low: clear of the compass, objective card, and safe-zone chip.
+  const double raid_offset = s.raid_event_banner.empty() ? 0.0 : 28.0;
+  const double by = 186.0 + raid_offset;
+
+  static double callout_clock = 0.0;
+  callout_clock += 0.2;
+  const double pulse = 0.5 + 0.5 * std::sin(callout_clock);
+
+  g.fillStyle("rgba(30, 12, 10, 0.92)");
+  g.beginPath();
+  g.roundRect(bx, by, bw, bh, 4.0);
+  g.fill();
+  g.strokeStyle(rgbaCss(kCrimsonR, kCrimsonG, kCrimsonB, 0.62 + 0.30 * pulse));
+  g.lineWidth(1.3);
+  g.beginPath();
+  g.roundRect(bx, by, bw, bh, 4.0);
+  g.stroke();
+
+  // Left speaker tick in the same crimson language as hostile markers.
+  g.fillStyle(rgbaCss(kCrimsonR, kCrimsonG, kCrimsonB, 0.92));
+  g.beginPath();
+  g.roundRect(bx + 6.0, by + 4.5, 2.8, bh - 9.0, 1.3);
+  g.fill();
+
+  g.textAlign("center");
+  g.textBaseline("middle");
+  g.fillStyle(rgbaCss(252, 214, 204, 0.99));
+  g.fillText(text, bx + bw * 0.5 + 2.0, by + bh * 0.5 + 0.5, bw - 18.0);
+  g.textAlign("left");
+}
+
+/**
+ * Step 15: vertical traversal posture badge.
+ *
+ * `[LADDER CLIMB]` while scaling a steel ladder, `[ZIPLINE]` while riding a
+ * catenary descent, upgraded to `[ZIPLINE - 1H FIRE]` when the sidearm or SMG
+ * lets the operator fire one-handed mid-ride.
+ */
+void drawVerticalTraversalBadge(fs::Ctx2D& g, const CombatHudState& s, int w,
+                                int h) {
+  if (s.vertical_mode == 0) {
+    return;
+  }
+  const double fw = static_cast<double>(w);
+  const double fh = static_cast<double>(h);
+
+  std::string label;
+  int br = kAmberR;
+  int bg = kAmberG;
+  int bb = kAmberB;
+  if (s.vertical_mode == 1) {
+    label = "[LADDER CLIMB]";
+    br = kCyanR;
+    bg = kCyanG;
+    bb = kCyanB;
+  } else if (s.one_handed_zipline) {
+    label = "[ZIPLINE - 1H FIRE]";
+    br = kGreenR;
+    bg = kGreenG;
+    bb = kGreenB;
+  } else {
+    label = "[ZIPLINE]";
+  }
+
+  static double vert_clock = 0.0;
+  vert_clock += 0.2;
+  const double pulse = 0.5 + 0.5 * std::sin(vert_clock);
+
+  g.font("700 11px ui-monospace, monospace");
+  const double tw = g.measureText(label).width;
+  const double bw = std::min(fw - 24.0, tw + 30.0);
+  const double bh = 24.0;
+  const double bx = (fw - bw) * 0.5;
+  const double by = std::min(std::max(120.0, fh * 0.5 + 74.0), fh - bh - 96.0);
+
+  g.fillStyle(rgbaCss(10, 18, 14, 0.92));
+  g.beginPath();
+  g.roundRect(bx, by, bw, bh, 4.5);
+  g.fill();
+  g.strokeStyle(rgbaCss(br, bg, bb, 0.72 + 0.26 * pulse));
+  g.lineWidth(1.5);
+  g.beginPath();
+  g.roundRect(bx, by, bw, bh, 4.5);
+  g.stroke();
+
+  // Directional chevrons flanking the label reinforce the vertical motion.
+  g.strokeStyle(rgbaCss(br, bg, bb, 0.92));
+  g.lineWidth(1.6);
+  g.lineCap("round");
+  g.beginPath();
+  g.moveTo(bx + 8.0, by + bh * 0.5 - 4.0);
+  g.lineTo(bx + 12.5, by + bh * 0.5);
+  g.lineTo(bx + 8.0, by + bh * 0.5 + 4.0);
+  g.moveTo(bx + bw - 8.0, by + bh * 0.5 - 4.0);
+  g.lineTo(bx + bw - 12.5, by + bh * 0.5);
+  g.lineTo(bx + bw - 8.0, by + bh * 0.5 + 4.0);
+  g.stroke();
+  g.lineCap("butt");
+
+  g.textAlign("center");
+  g.textBaseline("middle");
+  g.fillStyle(rgbaCss(238, 252, 240, 0.99));
+  g.fillText(label, bx + bw * 0.5, by + bh * 0.5 + 0.5, bw - 34.0);
+  g.textAlign("left");
+}
+
+/**
+ * Step 15: compact standalone barrel-heat gauge shown whenever the barrel or
+ * suppressor is hot enough to matter (`> 0.25`). Docks above the weapon panel.
+ */
+void drawBarrelHeatGauge(fs::Ctx2D& g, const CombatHudState& s, int w, int h) {
+  if (!(s.barrel_heat > 0.25) || s.scope_4x_overlay) {
+    return;
+  }
+  const double heat = std::clamp(s.barrel_heat, 0.0, 1.0);
+  const int hr = static_cast<int>(std::lround(kAmberR + (kCrimsonR - kAmberR) * heat));
+  const int hg = static_cast<int>(std::lround(kAmberG + (kCrimsonG - kAmberG) * heat));
+  const int hb = static_cast<int>(std::lround(kAmberB + (kCrimsonB - kAmberB) * heat));
+
+  const double bw = 148.0;
+  const double bh = 18.0;
+  const double bx = std::max(8.0, static_cast<double>(w) - bw - 16.0);
+  const double by = std::max(16.0, static_cast<double>(h) - 92.0 - bh - 8.0);
+
+  char buf[32];
+  std::snprintf(buf, sizeof(buf), "BARREL %d%%",
+                static_cast<int>(std::lround(heat * 100.0)));
+
+  g.fillStyle("rgba(14, 18, 15, 0.88)");
+  g.beginPath();
+  g.roundRect(bx, by, bw, bh, 4.0);
+  g.fill();
+  g.strokeStyle(rgbaCss(hr, hg, hb, 0.82));
+  g.lineWidth(1.2);
+  g.beginPath();
+  g.roundRect(bx, by, bw, bh, 4.0);
+  g.stroke();
+
+  g.font("700 8px ui-monospace, monospace");
+  g.textAlign("left");
+  g.textBaseline("middle");
+  g.fillStyle(rgbaCss(hr, hg, hb, 0.98));
+  g.fillText(buf, bx + 7.0, by + bh * 0.5 + 0.5);
+  drawBar(g, bx + 74.0, by + 6.0, bw - 82.0, 6.0, heat, hr, hg, hb, 0.98);
+  g.textAlign("left");
+}
+
+/**
+ * Centered 6-segment commo-rose ring issuing squad orders to ALPHA-2.
+ * Step 15 adds the sixth `BREACH & FLASH` wedge beside the five original orders.
+ */
 void drawCommoRose(fs::Ctx2D& g, const CombatHudState& s, int w, int h) {
   if (!s.commo_rose_open) {
     return;
@@ -4634,17 +5423,27 @@ void drawCommoRose(fs::Ctx2D& g, const CombatHudState& s, int w, int h) {
   g.fillStyle("rgba(6, 9, 8, 0.42)");
   g.fillRect(0.0, 0.0, fw, fh);
 
-  static const char* const kOrder[5] = {"FOLLOW", "HOLD", "ASSAULT", "COVER", "REVIVE"};
+  // Step 15: six wedges - the five original orders plus BREACH & FLASH on [6].
+  static const char* const kOrder[6] = {"FOLLOW",        "HOLD",      "ASSAULT",
+                                        "COVER",         "REVIVE",    "BREACH & FLASH"};
   const std::string active = s.squadmate_order_label;
+  constexpr double kWedgeSweep = 2.0 * kPi / 6.0;
 
-  for (int i = 0; i < 5; ++i) {
-    // Sector i spans from -90 deg onward, five equal 72-degree slices.
-    const double a0 = -kPi * 0.5 + static_cast<double>(i) * (2.0 * kPi / 5.0);
-    const double a1 = a0 + (2.0 * kPi / 5.0);
+  for (int i = 0; i < 6; ++i) {
+    // Sector i spans from -90 deg onward, six equal 60-degree slices.
+    const double a0 = -kPi * 0.5 + static_cast<double>(i) * kWedgeSweep;
+    const double a1 = a0 + kWedgeSweep;
     const bool is_active = (active == kOrder[i]);
-    const int ar = is_active ? kGreenR : kCyanR;
-    const int ag = is_active ? kGreenG : kCyanG;
-    const int ab = is_active ? kGreenB : kCyanB;
+    // The breach wedge reads hotter: amber instead of recon cyan.
+    const bool is_breach = (i == 5);
+    int ar = is_breach ? kAmberR : kCyanR;
+    int ag = is_breach ? kAmberG : kCyanG;
+    int ab = is_breach ? kAmberB : kCyanB;
+    if (is_active) {
+      ar = kGreenR;
+      ag = kGreenG;
+      ab = kGreenB;
+    }
 
     g.fillStyle(rgbaCss(ar, ag, ab, is_active ? 0.34 : 0.14));
     g.beginPath();
@@ -4680,9 +5479,10 @@ void drawCommoRose(fs::Ctx2D& g, const CombatHudState& s, int w, int h) {
     g.fillStyle(rgbaCss(250, 250, 240, 0.98));
     g.fillText(key_buf, lx, ly - 8.0);
 
-    g.font("700 9px ui-monospace, monospace");
+    g.font(is_breach ? "700 8px ui-monospace, monospace"
+                     : "700 9px ui-monospace, monospace");
     g.fillStyle(is_active ? rgbaCss(196, 252, 220, 0.99)
-                         : rgbaCss(kTextR, kTextG, kTextB, 0.94));
+                          : rgbaCss(kTextR, kTextG, kTextB, 0.94));
     g.fillText(kOrder[i], lx, ly + 7.0, outer_r * 0.62);
   }
 
@@ -4708,8 +5508,291 @@ void drawCommoRose(fs::Ctx2D& g, const CombatHudState& s, int w, int h) {
 
   g.font("600 8.5px ui-monospace, monospace");
   g.fillStyle(rgbaCss(kMutedR, kMutedG, kMutedB, 0.94));
-  g.fillText("[1-5] ISSUE ORDER  |  [\\] / [/] CLOSE", cx,
+  g.fillText("[1-6] ISSUE ORDER  |  [\\] / [/] CLOSE", cx,
              cy + outer_r + 20.0, std::min(fw - 30.0, 420.0));
+  g.textAlign("left");
+}
+
+/**
+ * Step 15: Squad Lobby & Live Scoreboard overlay (`F12`).
+ *
+ * Centered panel computed by `computeLobbyScoreboardLayout`: four mode selector
+ * buttons on a single tiling strip, the Room Code badge, a sorted K/D/HS/Ping/Role
+ * scoreboard table, and five clickable quick-ping buttons on the footer.
+ */
+void drawLobbyScoreboardOverlay(fs::Ctx2D& g, const CombatHudState& s, int w,
+                                int h) {
+  if (!s.lobby_scoreboard_open) {
+    return;
+  }
+  const double fw = static_cast<double>(w);
+  const double fh = static_cast<double>(h);
+  const LobbyScoreboardLayout layout = computeLobbyScoreboardLayout(w, h);
+
+  // Dim the live world so the roster reads cleanly.
+  g.fillStyle("rgba(5, 8, 7, 0.74)");
+  g.fillRect(0.0, 0.0, fw, fh);
+
+  const double px = layout.panel.x;
+  const double py = layout.panel.y;
+  const double pw = layout.panel.w;
+  const double ph = layout.panel.h;
+
+  drawTacticalFrame(g, px, py, pw, ph, 7.0, true);
+
+  // Header strip: title on the left, connection mode + room code summary right.
+  const double header_h = 30.0;
+  g.fillStyle(rgbaCss(kAmberR, kAmberG, kAmberB, 0.14));
+  g.beginPath();
+  g.roundRect(px + 3.0, py + 3.0, pw - 6.0, header_h, 5.0);
+  g.fill();
+  g.fillStyle(rgbaCss(kAmberR, kAmberG, kAmberB, 0.96));
+  g.beginPath();
+  g.roundRect(px + 11.0, py + header_h * 0.5 - 4.0, 4.0, 11.0, 1.5);
+  g.fill();
+
+  g.font("700 12px ui-monospace, monospace");
+  g.textAlign("left");
+  g.textBaseline("middle");
+  g.fillStyle(rgbaCss(kTextR, kTextG, kTextB, 0.98));
+  g.fillText("SQUAD LOBBY // LIVE SCOREBOARD [F12]", px + 21.0,
+             py + header_h * 0.5 + 2.0, std::max(80.0, pw - 220.0));
+
+  // Clickable `[X]` close chip.
+  const HudRect& close = layout.btn_close;
+  g.fillStyle("rgba(40, 22, 20, 0.90)");
+  g.beginPath();
+  g.roundRect(close.x, close.y, close.w, close.h, 3.5);
+  g.fill();
+  g.strokeStyle(rgbaCss(kCrimsonR, kCrimsonG, kCrimsonB, 0.90));
+  g.lineWidth(1.2);
+  g.beginPath();
+  g.roundRect(close.x, close.y, close.w, close.h, 3.5);
+  g.stroke();
+  g.font("700 9px ui-monospace, monospace");
+  g.textAlign("center");
+  g.fillStyle(rgbaCss(246, 214, 208, 0.98));
+  g.fillText("[X] CLOSE", close.x + close.w * 0.5, close.y + close.h * 0.5 + 0.5,
+             close.w - 4.0);
+
+  // Room Code badge: inline in the header strip, between the title and `[X] CLOSE`.
+  {
+    const std::string code =
+        s.lobby_room_code.empty() ? std::string("PE-4812") : s.lobby_room_code;
+    const std::string room_text = "ROOM " + code;
+    g.font("700 9px ui-monospace, monospace");
+    const double rw = g.measureText(room_text).width + 16.0;
+    const double rh = 18.0;
+    const double rx = close.x - rw - 8.0;
+    const double ry = py + header_h * 0.5 - rh * 0.5 + 1.0;
+    g.fillStyle("rgba(12, 26, 20, 0.92)");
+    g.beginPath();
+    g.roundRect(rx, ry, rw, rh, 3.5);
+    g.fill();
+    g.strokeStyle(rgbaCss(kGreenR, kGreenG, kGreenB, 0.86));
+    g.lineWidth(1.2);
+    g.beginPath();
+    g.roundRect(rx, ry, rw, rh, 3.5);
+    g.stroke();
+    g.textAlign("center");
+    g.fillStyle(rgbaCss(196, 250, 214, 0.99));
+    g.fillText(room_text, rx + rw * 0.5, ry + rh * 0.5 + 0.5, rw - 6.0);
+    g.textAlign("left");
+  }
+
+  // Four mode selector buttons: the selected mode reads bright amber, others muted.
+  static const char* const kModeLabel[4] = {"CO-OP RAID", "PvPvE EXTRACTION",
+                                            "4v4 DOMINATION", "SNIPER DUEL"};
+  for (int i = 0; i < 4; ++i) {
+    const HudRect& btn = layout.btn_mode[i];
+    const bool active = (s.selected_online_mode == i);
+    g.fillStyle(active ? rgbaCss(kAmberR, kAmberG, kAmberB, 0.28)
+                       : "rgba(20, 27, 23, 0.88)");
+    g.beginPath();
+    g.roundRect(btn.x, btn.y, btn.w, btn.h, 4.0);
+    g.fill();
+    g.strokeStyle(active ? rgbaCss(kAmberR, kAmberG, kAmberB, 0.98)
+                         : kBorderOliveSoft);
+    g.lineWidth(active ? 1.7 : 1.0);
+    g.beginPath();
+    g.roundRect(btn.x, btn.y, btn.w, btn.h, 4.0);
+    g.stroke();
+
+    g.font(active ? "700 9px ui-monospace, monospace"
+                  : "600 9px ui-monospace, monospace");
+    g.textAlign("center");
+    g.textBaseline("middle");
+    g.fillStyle(active ? rgbaCss(250, 228, 164, 0.99)
+                       : rgbaCss(kMutedR, kMutedG, kMutedB, 0.94));
+    g.fillText(kModeLabel[i], btn.x + btn.w * 0.5, btn.y + btn.h * 0.5 + 0.5,
+               btn.w - 8.0);
+  }
+
+  // Sorted scoreboard table: rank / callsign / role / K / D / HS / PING.
+  {
+    const double table_x = px + 12.0;
+    const double table_w = std::max(60.0, pw - 24.0);
+    const double head_y = layout.btn_mode[0].y + layout.btn_mode[0].h + 12.0;
+    const double head_h = 16.0;
+    const double row_h = 18.0;
+    const double row_gap = 2.0;
+    const double footer_top = layout.btn_ping[0].y - 10.0;
+
+    // Column anchors keep the numbers aligned to the pixel across every row.
+    const double col_rank = table_x + 6.0;
+    const double col_name = table_x + 26.0;
+    const double col_role = table_x + table_w * 0.50;
+    const double col_k = table_x + table_w * 0.70;
+    const double col_d = table_x + table_w * 0.78;
+    const double col_hs = table_x + table_w * 0.86;
+    const double col_ping = table_x + table_w - 6.0;
+
+    g.fillStyle("rgba(12, 18, 15, 0.94)");
+    g.beginPath();
+    g.roundRect(table_x, head_y, table_w, head_h, 3.0);
+    g.fill();
+
+    g.font("700 8px ui-monospace, monospace");
+    g.textBaseline("middle");
+    g.textAlign("left");
+    g.fillStyle(rgbaCss(kAmberR, kAmberG, kAmberB, 0.94));
+    g.fillText("#", col_rank, head_y + head_h * 0.5 + 0.5);
+    g.fillText("OPERATOR", col_name, head_y + head_h * 0.5 + 0.5);
+    g.fillText("ROLE", col_role, head_y + head_h * 0.5 + 0.5);
+    g.textAlign("center");
+    g.fillText("K", col_k, head_y + head_h * 0.5 + 0.5);
+    g.fillText("D", col_d, head_y + head_h * 0.5 + 0.5);
+    g.fillText("HS", col_hs, head_y + head_h * 0.5 + 0.5);
+    g.textAlign("right");
+    g.fillText("PING", col_ping, head_y + head_h * 0.5 + 0.5);
+    g.textAlign("left");
+
+    double ry = head_y + head_h + 4.0;
+    const std::size_t max_rows = static_cast<std::size_t>(
+        std::max(0.0, std::floor((footer_top - ry) / (row_h + row_gap))));
+    const std::size_t rows = std::min(max_rows, s.scoreboard_rows.size());
+
+    if (rows == 0u) {
+      g.font("600 9px ui-monospace, monospace");
+      g.textAlign("center");
+      g.fillStyle(rgbaCss(kMutedR, kMutedG, kMutedB, 0.92));
+      g.fillText("AWAITING ROSTER SYNC...", table_x + table_w * 0.5,
+                 ry + row_h * 0.5);
+      g.textAlign("left");
+    }
+
+    for (std::size_t i = 0; i < rows; ++i) {
+      const HudScoreboardRow& row = s.scoreboard_rows[i];
+      const bool is_blue = (row.team_id == 0u);
+      const int tr = row.is_local ? kAmberR : (is_blue ? kBlueR : kCrimsonR);
+      const int tg = row.is_local ? kAmberG : (is_blue ? kBlueG : kCrimsonG);
+      const int tb = row.is_local ? kAmberB : (is_blue ? kBlueB : kCrimsonB);
+
+      g.fillStyle(row.is_local ? rgbaCss(kAmberR, kAmberG, kAmberB, 0.16)
+                               : "rgba(18, 24, 20, 0.86)");
+      g.beginPath();
+      g.roundRect(table_x, ry, table_w, row_h, 3.0);
+      g.fill();
+      if (row.is_local) {
+        g.strokeStyle(rgbaCss(kAmberR, kAmberG, kAmberB, 0.72));
+        g.lineWidth(1.1);
+        g.beginPath();
+        g.roundRect(table_x, ry, table_w, row_h, 3.0);
+        g.stroke();
+      }
+
+      // Team colour tick so BLU / RED sides are readable at a glance.
+      g.fillStyle(rgbaCss(tr, tg, tb, 0.90));
+      g.beginPath();
+      g.roundRect(table_x + 2.0, ry + 3.0, 2.4, row_h - 6.0, 1.2);
+      g.fill();
+
+      char rank_buf[16];
+      std::snprintf(rank_buf, sizeof(rank_buf), "%u",
+                    static_cast<unsigned>(i + 1u));
+      g.font("700 8px ui-monospace, monospace");
+      g.textBaseline("middle");
+      g.textAlign("left");
+      g.fillStyle(rgbaCss(kMutedR, kMutedG, kMutedB, 0.94));
+      g.fillText(rank_buf, col_rank, ry + row_h * 0.5 + 0.5);
+
+      g.font(row.is_local ? "700 9px ui-monospace, monospace"
+                          : "600 9px ui-monospace, monospace");
+      g.fillStyle(row.alive ? rgbaCss(tr, tg, tb, 0.99)
+                            : rgbaCss(kMutedR, kMutedG, kMutedB, 0.72));
+      std::string name = row.callsign.empty() ? std::string("OPERATOR") : row.callsign;
+      if (!row.alive) {
+        name = "[DOWN] " + name;
+      }
+      g.fillText(name, col_name, ry + row_h * 0.5 + 0.5, col_role - col_name - 6.0);
+
+      g.font("600 8px ui-monospace, monospace");
+      g.fillStyle(rgbaCss(kCyanR, kCyanG, kCyanB, 0.92));
+      g.fillText(row.role_tag.empty() ? "ALLY" : row.role_tag, col_role,
+                 ry + row_h * 0.5 + 0.5, col_k - col_role - 6.0);
+
+      g.font("700 9px ui-monospace, monospace");
+      g.textAlign("center");
+      g.fillStyle(rgbaCss(kTextR, kTextG, kTextB, 0.96));
+      g.fillText(std::to_string(row.kills), col_k, ry + row_h * 0.5 + 0.5);
+      g.fillStyle(rgbaCss(kMutedR, kMutedG, kMutedB, 0.94));
+      g.fillText(std::to_string(row.deaths), col_d, ry + row_h * 0.5 + 0.5);
+      g.fillStyle(rgbaCss(kAmberR, kAmberG, kAmberB, 0.96));
+      g.fillText(std::to_string(row.headshots), col_hs, ry + row_h * 0.5 + 0.5);
+
+      const int ping = std::max(0, row.ping_ms);
+      const int pr2 = ping <= 60 ? kGreenR : (ping <= 140 ? kAmberR : kCrimsonR);
+      const int pg2 = ping <= 60 ? kGreenG : (ping <= 140 ? kAmberG : kCrimsonG);
+      const int pb2 = ping <= 60 ? kGreenB : (ping <= 140 ? kAmberB : kCrimsonB);
+      g.textAlign("right");
+      g.fillStyle(rgbaCss(pr2, pg2, pb2, 0.96));
+      g.fillText(std::to_string(ping) + "ms", col_ping, ry + row_h * 0.5 + 0.5);
+      g.textAlign("left");
+
+      ry += row_h + row_gap;
+    }
+  }
+
+  // Five clickable quick-ping buttons on the footer strip.
+  static const char* const kPingLabel[5] = {"ENEMY", "SNIPER", "BREACH", "EXTRACT",
+                                            "NEED HELP"};
+  for (int i = 0; i < 5; ++i) {
+    const HudRect& btn = layout.btn_ping[i];
+    const int pr = i == 0 ? 232 : (i == 1 ? 196 : (i == 2 ? 246 : (i == 3 ? kGreenR : kCyanR)));
+    const int pg = i == 0 ? 72 : (i == 1 ? 106 : (i == 2 ? 148 : (i == 3 ? kGreenG : kCyanG)));
+    const int pb = i == 0 ? 62 : (i == 1 ? 236 : (i == 2 ? 54 : (i == 3 ? kGreenB : kCyanB)));
+
+    g.fillStyle(rgbaCss(pr, pg, pb, 0.18));
+    g.beginPath();
+    g.roundRect(btn.x, btn.y, btn.w, btn.h, 4.0);
+    g.fill();
+    g.strokeStyle(rgbaCss(pr, pg, pb, 0.86));
+    g.lineWidth(1.2);
+    g.beginPath();
+    g.roundRect(btn.x, btn.y, btn.w, btn.h, 4.0);
+    g.stroke();
+
+    g.font("700 8.5px ui-monospace, monospace");
+    g.textAlign("center");
+    g.textBaseline("middle");
+    g.fillStyle(rgbaCss(240, 250, 240, 0.98));
+    g.fillText(kPingLabel[i], btn.x + btn.w * 0.5, btn.y + btn.h * 0.5 + 0.5,
+               btn.w - 8.0);
+
+    // Numeric hotkey pip in the top-left corner of each ping chip.
+    char key_buf[8];
+    std::snprintf(key_buf, sizeof(key_buf), "%d", i + 1);
+    g.font("700 7px ui-monospace, monospace");
+    g.textAlign("left");
+    g.fillStyle(rgbaCss(pr, pg, pb, 0.92));
+    g.fillText(key_buf, btn.x + 4.0, btn.y + 7.0);
+  }
+
+  g.font("600 8px ui-monospace, monospace");
+  g.textAlign("center");
+  g.fillStyle(rgbaCss(kMutedR, kMutedG, kMutedB, 0.92));
+  g.fillText("CLICK A MODE OR PING  |  [F12] CLOSE", px + pw * 0.5,
+             ph > 340.0 ? py + ph - 5.0 : py + ph - 4.0, pw - 24.0);
   g.textAlign("left");
 }
 
@@ -4978,14 +6061,24 @@ void CombatHudRenderer::paint(const CombatHudState& state) {
   if (state.scope_4x_overlay) {
     drawScope4xOverlay(g, state, width_, height_);
   } else {
+    // Step 15: the 45-degree canted micro red-dot takes the sight picture when
+    // the primary magnified lens is stowed.
+    drawCantedSightReticle(g, state, width_, height_);
     drawCrosshair(g, state, width_, height_);
   }
+  // Step 15: Optiwand / snake-cam fiber-optic viewfinder (and lingering tags).
+  drawOptiwandViewfinder(g, state, width_, height_);
+  // Step 15: projected 3D tactical radio ping markers.
+  drawRadioPingMarkers(g, state, width_, height_);
   drawHitMarker(g, state, width_, height_);
   drawDamageIndicators(g, state, width_, height_);
   // Step 14: Height-over-Bore clearance marker and the tactical cover/aperture
   // chip stack sit directly beside the sight picture, above the lower panels.
   drawBoreBlockMarker(g, state, width_, height_);
   drawCoverApertureIndicator(g, state, width_, height_);
+  // Step 15: vertical traversal badge and the standalone barrel heat gauge.
+  drawVerticalTraversalBadge(g, state, width_, height_);
+  drawBarrelHeatGauge(g, state, width_, height_);
   drawConsumableProgressBar(g, state, width_, height_);
   drawHazardWarningPill(g, state, width_, height_);
   drawInteractPrompt(g, state, width_, height_);
@@ -5001,6 +6094,8 @@ void CombatHudRenderer::paint(const CombatHudState& state) {
   }
   drawMinimapRadar(g, state, width_);
   drawSquadFrame(g, state);
+  // Step 15: hostile Squad AI 2.0 radio callout banner (top-center-low).
+  drawAiRadioCallout(g, state, width_);
   drawVitalsAndLog(g, state, height_);
   // Step 12: stance / movement pills beside the vitals stack.
   drawTacticalMovementPills(g, state, width_, height_);
@@ -5042,6 +6137,10 @@ void CombatHudRenderer::paint(const CombatHudState& state) {
   if (state.player_dead && !state.replay_active) {
     drawEliminatedOverlay(g, state, width_, height_);
   }
+
+  // Step 15: Squad Lobby & live Scoreboard overlay (`F12`) is painted last, so it is
+  // the topmost HUD layer and its clickable buttons always win pointer priority.
+  drawLobbyScoreboardOverlay(g, state, width_, height_);
 
   const int handle = canvas_.el().handle();
   if (handle != 0) {
@@ -5153,6 +6252,62 @@ void CombatHudRenderer::loadIconsFromDirectory(const std::string& icons_dir) {
 void CombatHudRenderer::loadIconsFromDirectory(const std::string& /*icons_dir*/) {}
 #endif
 #endif
+
+LobbyScoreboardLayout computeLobbyScoreboardLayout(int view_w, int view_h) noexcept {
+  LobbyScoreboardLayout layout{};
+  const double fw = static_cast<double>(std::max(0, view_w));
+  const double fh = static_cast<double>(std::max(0, view_h));
+  const bool narrow = (fw < 820.0);
+
+  // Centered squad-lobby / live scoreboard panel: wide enough for the five
+  // scoreboard columns plus the role tag, short enough to leave the world visible
+  // above and below on every sane viewport.
+  const double pw = std::min(std::max(320.0, fw - 24.0),
+                             std::max(360.0, fw * (narrow ? 0.94 : 0.74)));
+  const double ph = std::min(std::max(300.0, fh - 24.0),
+                             std::max(340.0, fh * (narrow ? 0.88 : 0.82)));
+  const double px = (fw - pw) * 0.5;
+  const double py = (fh - ph) * 0.5;
+  layout.panel = HudRect{px, py, pw, ph};
+
+  // Header `[X] CLOSE` chip in the top-right corner of the title strip.
+  const double close_w = 62.0;
+  const double close_h = 20.0;
+  layout.btn_close = HudRect{px + pw - close_w - 10.0, py + 7.0, close_w, close_h};
+
+  const double pad_x = 12.0;
+  const double inner_w = std::max(60.0, pw - pad_x * 2.0);
+
+  // Four equal-width mode selector buttons tiling the strip exactly.
+  const double mode_y = py + 40.0;
+  const double mode_h = 24.0;
+  const double mode_gap = std::clamp(inner_w * 0.010, 4.0, 7.0);
+  const double mode_w = std::max(1.0, (inner_w - mode_gap * 3.0) / 4.0);
+  for (int i = 0; i < 4; ++i) {
+    layout.btn_mode[i] = HudRect{
+        px + pad_x + static_cast<double>(i) * (mode_w + mode_gap),
+        mode_y,
+        mode_w,
+        mode_h,
+    };
+  }
+
+  // Five equal-width quick-ping buttons along the footer strip.
+  const double ping_h = 26.0;
+  const double ping_y = py + ph - ping_h - 12.0;
+  const double ping_gap = std::clamp(inner_w * 0.010, 4.0, 7.0);
+  const double ping_w = std::max(1.0, (inner_w - ping_gap * 4.0) / 5.0);
+  for (int i = 0; i < 5; ++i) {
+    layout.btn_ping[i] = HudRect{
+        px + pad_x + static_cast<double>(i) * (ping_w + ping_gap),
+        ping_y,
+        ping_w,
+        ping_h,
+    };
+  }
+
+  return layout;
+}
 
 InventoryModalLayout computeInventoryModalLayout(int view_w, int view_h) noexcept {
   InventoryModalLayout layout{};

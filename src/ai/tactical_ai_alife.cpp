@@ -1228,4 +1228,516 @@ void ALifeWorldSimulator::step(double dt_s,
   }
 }
 
+// ---------------------------------------------------------------------------
+// Step 15: Squad Tactics AI 2.0 (Squad Blackboard, Roles, Suppression &
+// Light/Sound Hunting)
+// ---------------------------------------------------------------------------
+
+namespace {
+
+constexpr std::size_t kMaxActiveStimuli = 32;
+constexpr std::size_t kMaxRadioCallouts = 24;
+constexpr double kSquadSightRangeM = 80.0;
+constexpr double kSharedTargetTimeoutS = 8.0;
+constexpr double kCalloutCooldownS = 1.0;
+constexpr double kCalloutLifetimeS = 5.0;
+constexpr double kStaggerExpireEps = 1e-6;
+constexpr double kSuppressionMax = 0.85;
+constexpr double kSuppressionMinImpulse = 0.32;
+constexpr double kSuppressionDecayRate = 0.45;
+constexpr double kFlankLateralOffsetM = 8.5;
+constexpr double kSniperPreferredDistM = 14.0;
+constexpr double kSniperElevationMarginM = 1.5;
+constexpr double kSniperHoldDistM = 18.0;
+constexpr double kLightDetectBaseRangeM = 35.0;
+constexpr double kLightDetectMaxRangeM = 48.0;
+constexpr double kLightAimDotThreshold = 0.45;
+constexpr double kSquadBotEyeY = 1.45;
+constexpr double kSquadPlayerEyeY = 1.4;
+
+[[nodiscard]] double defaultStimulusLifetime(AiSensoryStimulusKind kind) noexcept {
+  switch (kind) {
+    case AiSensoryStimulusKind::Gunshot:
+      return 4.0;
+    case AiSensoryStimulusKind::LightBeam:
+      return 3.0;
+    case AiSensoryStimulusKind::LaserDot:
+      return 4.0;
+    case AiSensoryStimulusKind::GlassShatter:
+      return 5.0;
+    case AiSensoryStimulusKind::Blackout:
+      return 12.0;
+    case AiSensoryStimulusKind::DoorBreach:
+      return 5.0;
+  }
+  return 6.0;
+}
+
+[[nodiscard]] BotTacticalRole assignSquadRole(std::size_t index,
+                                              std::size_t count) noexcept {
+  if (count >= 2 && index == 0) {
+    return BotTacticalRole::Suppressor;
+  }
+  if (count >= 2 && index == 1) {
+    return BotTacticalRole::Flanker;
+  }
+  if (count >= 3 && index == 2) {
+    return BotTacticalRole::Sniper;
+  }
+  const std::size_t rem = (index >= 3) ? (index - 3) : index;
+  switch (rem % 3) {
+    case 0:
+      return BotTacticalRole::Rifleman;
+    case 1:
+      return BotTacticalRole::Flanker;
+    default:
+      return BotTacticalRole::Suppressor;
+  }
+}
+
+[[nodiscard]] bool hasRecentCalloutText(
+    const std::vector<AiRadioCallout>& callouts,
+    const std::string& text,
+    double window_s) noexcept {
+  for (const auto& callout : callouts) {
+    if (callout.text == text && callout.age_s < window_s) {
+      return true;
+    }
+  }
+  return false;
+}
+
+}  // namespace
+
+const char* botTacticalRoleName(BotTacticalRole role) noexcept {
+  switch (role) {
+    case BotTacticalRole::Rifleman:
+      return "RIFLEMAN";
+    case BotTacticalRole::Suppressor:
+      return "SUPPRESSOR";
+    case BotTacticalRole::Flanker:
+      return "FLANKER";
+    case BotTacticalRole::Sniper:
+      return "SNIPER";
+  }
+  return "RIFLEMAN";
+}
+
+void SquadTacticsCoordinator::clear() {
+  board_ = SquadBlackboard{};
+  stimuli_.clear();
+  directives_.clear();
+  callouts_.clear();
+  stagger_timers_.clear();
+  callout_cooldown_s_ = 0.0;
+  callout_seq_ = 0;
+}
+
+void SquadTacticsCoordinator::pushStimulus(AiSensoryStimulusKind kind,
+                                           const Vec3& world_pos,
+                                           double radius_m) {
+  if (stimuli_.size() >= kMaxActiveStimuli) {
+    stimuli_.erase(stimuli_.begin());
+  }
+  AiSensoryStimulus stim{};
+  stim.kind = kind;
+  stim.position = world_pos;
+  stim.radius_m = std::max(1.0, radius_m);
+  stim.age_s = 0.0;
+  stim.lifetime_s = defaultStimulusLifetime(kind);
+  stimuli_.push_back(stim);
+}
+
+void SquadTacticsCoordinator::staggerEntity(EntityId entity_id, double duration_s) {
+  if (entity_id == kInvalidEntityId || duration_s <= 0.0) {
+    return;
+  }
+  double& remaining = stagger_timers_[entity_id];
+  remaining = std::max(remaining, duration_s);
+}
+
+void SquadTacticsCoordinator::emitCallout(EntityId speaker_id,
+                                          BotTacticalRole role,
+                                          std::string text) {
+  if (text.empty()) {
+    return;
+  }
+  if (hasRecentCalloutText(callouts_, text, kCalloutCooldownS)) {
+    return;
+  }
+  if (callouts_.size() >= kMaxRadioCallouts) {
+    callouts_.erase(callouts_.begin());
+  }
+  AiRadioCallout callout{};
+  callout.speaker_id = speaker_id;
+  callout.speaker_role = role;
+  callout.text = std::move(text);
+  callout.age_s = 0.0;
+  callout.lifetime_s = kCalloutLifetimeS;
+  callouts_.push_back(std::move(callout));
+  callout_cooldown_s_ = kCalloutCooldownS;
+  ++callout_seq_;
+}
+
+const SquadBotDirective* SquadTacticsCoordinator::findDirective(
+    EntityId id) const noexcept {
+  for (const auto& directive : directives_) {
+    if (directive.entity_id == id) {
+      return &directive;
+    }
+  }
+  return nullptr;
+}
+
+std::string SquadTacticsCoordinator::latestCalloutText() const {
+  if (callouts_.empty()) {
+    return {};
+  }
+  return callouts_.back().text;
+}
+
+void SquadTacticsCoordinator::step(double dt_s,
+                                   const Vec3& player_pos,
+                                   const Vec3& player_look_dir,
+                                   bool player_alive,
+                                   bool player_in_cover,
+                                   bool player_in_safe_zone,
+                                   bool player_flashlight_on,
+                                   bool player_laser_on,
+                                   bool dark_environment,
+                                   const std::vector<CharacterProxyState>& combatants,
+                                   const spatial::Bvh3D& world,
+                                   EntityId local_player_id) {
+  const double dt = std::max(0.0, dt_s);
+
+  // 1) Age and prune transient stimuli, callouts, stagger timers, and cooldown.
+  for (auto& stimulus : stimuli_) {
+    stimulus.age_s += dt;
+  }
+  stimuli_.erase(
+      std::remove_if(stimuli_.begin(), stimuli_.end(),
+                     [](const AiSensoryStimulus& s) {
+                       return s.age_s >= s.lifetime_s;
+                     }),
+      stimuli_.end());
+
+  for (auto& callout : callouts_) {
+    callout.age_s += dt;
+  }
+  callouts_.erase(
+      std::remove_if(callouts_.begin(), callouts_.end(),
+                     [](const AiRadioCallout& c) {
+                       return c.age_s >= c.lifetime_s;
+                     }),
+      callouts_.end());
+
+  for (auto it = stagger_timers_.begin(); it != stagger_timers_.end();) {
+    it->second -= dt;
+    if (it->second <= kStaggerExpireEps) {
+      it = stagger_timers_.erase(it);
+    } else {
+      ++it;
+    }
+  }
+  callout_cooldown_s_ = std::max(0.0, callout_cooldown_s_ - dt);
+
+  const bool prev_dark = board_.dark_environment;
+  board_.dark_environment = dark_environment;
+
+  bool blackout_active = false;
+  bool blackout_just_arrived = false;
+  for (const auto& stimulus : stimuli_) {
+    if (stimulus.kind == AiSensoryStimulusKind::Blackout) {
+      blackout_active = true;
+      if (stimulus.age_s <= dt + 1e-4) {
+        blackout_just_arrived = true;
+      }
+    }
+  }
+
+  board_.target_freshness_s += dt;
+
+  // 2) Collect alive hostile bots sorted deterministically by entity_id.
+  std::vector<const CharacterProxyState*> bots;
+  bots.reserve(combatants.size());
+  for (const auto& c : combatants) {
+    if (c.alive && c.team_id != 0 && c.entity_id != local_player_id) {
+      bots.push_back(&c);
+    }
+  }
+  std::sort(bots.begin(), bots.end(),
+            [](const CharacterProxyState* a, const CharacterProxyState* b) {
+              return a->entity_id < b->entity_id;
+            });
+
+  if (board_.target_freshness_s > kSharedTargetTimeoutS || bots.empty()) {
+    board_.has_shared_target = false;
+  }
+
+  const EntityId first_speaker_id =
+      bots.empty() ? kInvalidEntityId : bots.front()->entity_id;
+  const BotTacticalRole first_speaker_role =
+      bots.empty() ? BotTacticalRole::Rifleman : assignSquadRole(0, bots.size());
+
+  // 3) Environmental dark/blackout callout (emitted before contact callouts so
+  // chronologically newer sightings take precedence as latestCalloutText).
+  if ((!prev_dark && dark_environment) || blackout_just_arrived) {
+    emitCallout(first_speaker_id, first_speaker_role, "POWER OUT! FLASHLIGHTS ON!");
+  }
+
+  // 4) Target acquisition (strictly disabled in Safe Zone or when player is dead).
+  const bool player_targetable = player_alive && !player_in_safe_zone;
+  if (!player_targetable) {
+    board_.has_shared_target = false;
+    board_.target_in_cover = false;
+    board_.suppression_pressure = 0.0;
+    board_.target_freshness_s = 999.0;
+  } else {
+    const Vec3 player_chest = player_pos + Vec3{0.0, kSquadPlayerEyeY, 0.0};
+    const double effective_sight_range_m =
+        dark_environment ? std::min(kSquadSightRangeM, 18.0) : kSquadSightRangeM;
+    bool detected_by_los = false;
+    for (const CharacterProxyState* bot : bots) {
+      const Vec3 bot_eye = bot->position + Vec3{0.0, kSquadBotEyeY, 0.0};
+      if (distance(bot->position, player_pos) <= effective_sight_range_m &&
+          !segmentBlocked(world, bot_eye, player_chest, kCoverOccMask)) {
+        detected_by_los = true;
+        break;
+      }
+    }
+    if (detected_by_los) {
+      board_.has_shared_target = true;
+      board_.shared_target_pos = player_pos;
+      board_.target_freshness_s = 0.0;
+      board_.target_in_cover = player_in_cover;
+    }
+
+    // Active sensory stimuli alert nearby bots and refresh shared target.
+    for (const auto& stimulus : stimuli_) {
+      bool nearby = bots.empty();
+      for (const CharacterProxyState* bot : bots) {
+        if (distance(bot->position, stimulus.position) <= stimulus.radius_m) {
+          nearby = true;
+          break;
+        }
+      }
+      if (!nearby) {
+        continue;
+      }
+      const bool targets_player_pos =
+          distance(stimulus.position, player_pos) <= 2.5;
+      board_.has_shared_target = true;
+      board_.shared_target_pos = stimulus.position;
+      board_.target_freshness_s = 0.0;
+      board_.target_in_cover = player_in_cover && targets_player_pos;
+
+      const bool fresh_stimulus = stimulus.age_s <= dt + 1e-4;
+      if (fresh_stimulus && callout_cooldown_s_ <= 0.0) {
+        if (stimulus.kind == AiSensoryStimulusKind::GlassShatter) {
+          emitCallout(first_speaker_id, first_speaker_role,
+                      "GLASS SHATTERED! CHECK WINDOWS!");
+        } else if (stimulus.kind == AiSensoryStimulusKind::DoorBreach) {
+          emitCallout(first_speaker_id, first_speaker_role,
+                      "DOOR BREACHED! BREACH AND CLEAR!");
+        } else if (stimulus.kind == AiSensoryStimulusKind::Gunshot) {
+          emitCallout(first_speaker_id, first_speaker_role,
+                      "GUNSHOT! CONTACT!");
+        }
+      }
+    }
+
+    // Player flashlight beam / laser dot detection extends detection range.
+    const Vec3 look = normalized(player_look_dir, {0.0, 0.0, -1.0});
+    bool light_detected = false;
+    if ((player_flashlight_on || player_laser_on) && !bots.empty()) {
+      for (const CharacterProxyState* bot : bots) {
+        const Vec3 to_bot = bot->position - player_pos;
+        const double dist = length(to_bot);
+        if (dist <= 1e-4) {
+          light_detected = true;
+          break;
+        }
+        const Vec3 dir_to_bot = to_bot * (1.0 / dist);
+        const bool aims_toward = dot(look, dir_to_bot) >= kLightAimDotThreshold;
+        const bool in_dark_reach =
+            dark_environment && (aims_toward || dist <= kLightDetectBaseRangeM) &&
+            dist <= kLightDetectMaxRangeM;
+        const bool in_lit_reach =
+            !dark_environment &&
+            (dist <= kLightDetectBaseRangeM ||
+             (aims_toward && dist <= kLightDetectMaxRangeM));
+        if (in_dark_reach || in_lit_reach) {
+          light_detected = true;
+          break;
+        }
+      }
+    }
+    if (light_detected) {
+      board_.has_shared_target = true;
+      board_.shared_target_pos = player_pos;
+      board_.target_freshness_s = 0.0;
+      board_.target_in_cover = player_in_cover;
+
+      bool has_recent_beam = false;
+      bool has_recent_laser = false;
+      for (const auto& s : stimuli_) {
+        if (s.age_s >= 0.2 || distance(s.position, player_pos) > 2.0) {
+          continue;
+        }
+        if (s.kind == AiSensoryStimulusKind::LightBeam) {
+          has_recent_beam = true;
+        } else if (s.kind == AiSensoryStimulusKind::LaserDot) {
+          has_recent_laser = true;
+        }
+      }
+      if (player_flashlight_on && !has_recent_beam) {
+        pushStimulus(AiSensoryStimulusKind::LightBeam, player_pos,
+                     kLightDetectMaxRangeM);
+      }
+      if (player_laser_on && !has_recent_laser) {
+        pushStimulus(AiSensoryStimulusKind::LaserDot, player_pos,
+                     kLightDetectMaxRangeM);
+      }
+
+      emitCallout(first_speaker_id, first_speaker_role,
+                  "LIGHT SPOTTED! CHECK SECTORS!");
+    }
+  }
+
+  // 5) Assign complementary roles and emit per-bot directives.
+  directives_.clear();
+  directives_.reserve(bots.size());
+  board_.suppressor_id = kInvalidEntityId;
+  board_.flanker_id = kInvalidEntityId;
+  board_.sniper_id = kInvalidEntityId;
+
+  const bool flashlights_required = dark_environment || blackout_active;
+  bool any_suppressing = false;
+
+  for (std::size_t i = 0; i < bots.size(); ++i) {
+    const CharacterProxyState& bot = *bots[i];
+    const BotTacticalRole role = assignSquadRole(i, bots.size());
+    if (role == BotTacticalRole::Suppressor &&
+        board_.suppressor_id == kInvalidEntityId) {
+      board_.suppressor_id = bot.entity_id;
+    } else if (role == BotTacticalRole::Flanker &&
+               board_.flanker_id == kInvalidEntityId) {
+      board_.flanker_id = bot.entity_id;
+    } else if (role == BotTacticalRole::Sniper &&
+               board_.sniper_id == kInvalidEntityId) {
+      board_.sniper_id = bot.entity_id;
+    }
+
+    SquadBotDirective dir{};
+    dir.entity_id = bot.entity_id;
+    dir.role = role;
+    dir.look_target = board_.has_shared_target ? board_.shared_target_pos : player_pos;
+    dir.flashlight_on = flashlights_required;
+
+    const auto stagger_it = stagger_timers_.find(bot.entity_id);
+    dir.stagger_remaining_s =
+        (stagger_it != stagger_timers_.end()) ? std::max(0.0, stagger_it->second)
+                                              : 0.0;
+    const bool stunned = dir.stagger_remaining_s > 0.0;
+
+    if (!stunned) {
+      const Vec3 target_pos =
+          board_.has_shared_target ? board_.shared_target_pos : player_pos;
+      switch (role) {
+        case BotTacticalRole::Suppressor: {
+          if (board_.has_shared_target && player_in_cover && player_targetable) {
+            dir.suppress_target = true;
+            dir.look_target = board_.shared_target_pos;
+            if (board_.suppression_pressure < kSuppressionMinImpulse - 0.02) {
+              board_.suppression_pressure = kSuppressionMinImpulse;
+            }
+            const double blend = std::clamp(dt * 5.0, 0.0, 1.0);
+            board_.suppression_pressure +=
+                (kSuppressionMax - board_.suppression_pressure) * blend;
+            board_.suppression_pressure =
+                std::clamp(board_.suppression_pressure, 0.0, kSuppressionMax);
+            any_suppressing = true;
+            emitCallout(bot.entity_id, role, "PINNING COVER! FLANK LEFT!");
+          } else {
+            dir.suppress_target = false;
+          }
+          break;
+        }
+        case BotTacticalRole::Flanker: {
+          if (player_targetable) {
+            Vec3 to_target = target_pos - bot.position;
+            to_target.y = 0.0;
+            const Vec3 aim_dir = normalized(to_target, {0.0, 0.0, -1.0});
+            const Vec3 right =
+                normalized(cross(aim_dir, Vec3{0.0, 1.0, 0.0}), {1.0, 0.0, 0.0});
+            Vec3 waypoint_pos = target_pos + right * kFlankLateralOffsetM;
+            waypoint_pos.y = bot.position.y;
+            Vec3 waypoint_neg = target_pos - right * kFlankLateralOffsetM;
+            waypoint_neg.y = bot.position.y;
+
+            const Vec3 bot_eye = bot.position + Vec3{0.0, kSquadBotEyeY, 0.0};
+            const bool pos_blocked = segmentBlocked(
+                world, bot_eye,
+                waypoint_pos + Vec3{0.0, kSquadBotEyeY, 0.0}, kCoverOccMask);
+            const bool neg_blocked = segmentBlocked(
+                world, bot_eye,
+                waypoint_neg + Vec3{0.0, kSquadBotEyeY, 0.0}, kCoverOccMask);
+            bool choose_pos = true;
+            if (pos_blocked && !neg_blocked) {
+              choose_pos = false;
+            } else if (pos_blocked && neg_blocked) {
+              choose_pos = ((bot.entity_id & 1ULL) == 0ULL);
+            }
+            dir.has_waypoint = true;
+            dir.move_waypoint = choose_pos ? waypoint_pos : waypoint_neg;
+          }
+          break;
+        }
+        case BotTacticalRole::Sniper: {
+          if (board_.has_shared_target) {
+            const Vec3 sniper_eye = bot.position + Vec3{0.0, kSquadBotEyeY, 0.0};
+            const Vec3 target_chest =
+                board_.shared_target_pos + Vec3{0.0, kSquadPlayerEyeY, 0.0};
+            if (!segmentBlocked(world, sniper_eye, target_chest, kCoverOccMask)) {
+              dir.scoping_glint = true;
+              dir.look_target = board_.shared_target_pos;
+            }
+            const double horiz_dist =
+                horizontalDistance(bot.position, board_.shared_target_pos);
+            const bool elevated =
+                bot.position.y >
+                board_.shared_target_pos.y + kSniperElevationMarginM;
+            if (horiz_dist <= kSniperPreferredDistM && !elevated &&
+                player_targetable) {
+              Vec3 away = bot.position - board_.shared_target_pos;
+              away.y = 0.0;
+              away = normalized(away, {0.0, 0.0, 1.0});
+              Vec3 hold_pos =
+                  board_.shared_target_pos + away * kSniperHoldDistM;
+              hold_pos.y = bot.position.y;
+              dir.has_waypoint = true;
+              dir.move_waypoint = hold_pos;
+            }
+          }
+          break;
+        }
+        case BotTacticalRole::Rifleman:
+          break;
+      }
+    } else {
+      // Staggered bots cannot shoot, suppress, scope, or follow flank routes.
+      dir.suppress_target = false;
+      dir.scoping_glint = false;
+      dir.has_waypoint = false;
+    }
+
+    directives_.push_back(dir);
+  }
+
+  if (!any_suppressing) {
+    board_.suppression_pressure =
+        std::max(0.0, board_.suppression_pressure - dt * kSuppressionDecayRate);
+  }
+}
+
 }  // namespace shooter::ai

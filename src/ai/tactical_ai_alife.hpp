@@ -198,4 +198,118 @@ class ALifeWorldSimulator {
                          net::AuthoritativeCellWorld& world);
 };
 
+// ---------------------------------------------------------------------------
+// Step 15: Squad Tactics AI 2.0 (Squad Blackboard, Roles, Suppression & Light/Sound Hunting)
+// ---------------------------------------------------------------------------
+
+enum class BotTacticalRole : std::uint8_t {
+  Rifleman = 0,
+  Suppressor = 1,
+  Flanker = 2,
+  Sniper = 3,
+};
+
+[[nodiscard]] const char* botTacticalRoleName(BotTacticalRole role) noexcept;
+
+enum class AiSensoryStimulusKind : std::uint8_t {
+  Gunshot = 0,
+  LightBeam = 1,
+  LaserDot = 2,
+  GlassShatter = 3,
+  Blackout = 4,
+  DoorBreach = 5,
+};
+
+struct AiSensoryStimulus {
+  AiSensoryStimulusKind kind = AiSensoryStimulusKind::Gunshot;
+  Vec3 position{};
+  double radius_m = 24.0;
+  double age_s = 0.0;
+  double lifetime_s = 6.0;
+};
+
+struct AiRadioCallout {
+  EntityId speaker_id = kInvalidEntityId;
+  BotTacticalRole speaker_role = BotTacticalRole::Rifleman;
+  std::string text;
+  double age_s = 0.0;
+  double lifetime_s = 5.0;
+};
+
+struct SquadBotDirective {
+  EntityId entity_id = kInvalidEntityId;
+  BotTacticalRole role = BotTacticalRole::Rifleman;
+  Vec3 move_waypoint{};
+  bool has_waypoint = false;
+  bool suppress_target = false;
+  bool scoping_glint = false;
+  bool flashlight_on = false;
+  Vec3 look_target{};
+  double stagger_remaining_s = 0.0;
+};
+
+struct SquadBlackboard {
+  std::uint32_t squad_id = 1;
+  bool has_shared_target = false;
+  Vec3 shared_target_pos{};
+  bool target_in_cover = false;
+  double target_freshness_s = 999.0;
+  bool dark_environment = false;
+  double suppression_pressure = 0.0;  // [0..1] pressure exerted onto player cover
+  EntityId suppressor_id = kInvalidEntityId;
+  EntityId flanker_id = kInvalidEntityId;
+  EntityId sniper_id = kInvalidEntityId;
+};
+
+/**
+ * Coordinates hostile squad members via a shared tactical blackboard:
+ * - Assigns complementary roles (`Suppressor` pins cover, `Flanker` routes around,
+ *   `Sniper` holds high vantage with 3D Scope Glint)
+ * - Processes sensory stimuli (flashlight beam, laser dot, shattered glass,
+ *   breaker blackouts, door breaches) and activates bot flashlights in dark zones
+ * - Generates readable tactical radio callouts and suppression pressure on cover
+ */
+class SquadTacticsCoordinator {
+ public:
+  void clear();
+
+  void pushStimulus(AiSensoryStimulusKind kind,
+                    const Vec3& world_pos,
+                    double radius_m = 26.0);
+
+  void staggerEntity(EntityId entity_id, double duration_s);
+
+  void step(double dt_s,
+            const Vec3& player_pos,
+            const Vec3& player_look_dir,
+            bool player_alive,
+            bool player_in_cover,
+            bool player_in_safe_zone,
+            bool player_flashlight_on,
+            bool player_laser_on,
+            bool dark_environment,
+            const std::vector<CharacterProxyState>& combatants,
+            const spatial::Bvh3D& world,
+            EntityId local_player_id = kInvalidEntityId);
+
+  [[nodiscard]] const SquadBlackboard& blackboard() const noexcept { return board_; }
+  [[nodiscard]] const std::vector<SquadBotDirective>& directives() const noexcept {
+    return directives_;
+  }
+  [[nodiscard]] const SquadBotDirective* findDirective(EntityId id) const noexcept;
+  [[nodiscard]] const std::vector<AiRadioCallout>& callouts() const noexcept { return callouts_; }
+  [[nodiscard]] std::string latestCalloutText() const;
+
+ private:
+  SquadBlackboard board_{};
+  std::vector<AiSensoryStimulus> stimuli_;
+  std::vector<SquadBotDirective> directives_;
+  std::vector<AiRadioCallout> callouts_;
+  std::unordered_map<EntityId, double> stagger_timers_;
+  double callout_cooldown_s_ = 0.0;
+  std::uint32_t callout_seq_ = 0;
+
+  void emitCallout(EntityId speaker_id, BotTacticalRole role, std::string text);
+};
+
 }  // namespace shooter::ai

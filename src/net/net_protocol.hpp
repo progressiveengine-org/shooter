@@ -83,6 +83,13 @@ enum class WorldSyncEventKind : std::uint8_t {
   BreakerToggled = 6,
   SquadInvite = 7,
   PlayerTradeOffer = 8,
+  WindowShattered = 9,
+  LightShattered = 10,
+  GadgetPlaced = 11,
+  DoorBreached = 12,
+  TacticalRadioPing = 13,
+  ModeChanged = 14,
+  DroneTelemetry = 15,
 };
 
 struct WorldSyncEvent {

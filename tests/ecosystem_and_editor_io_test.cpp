@@ -39,10 +39,10 @@ bool isFiniteVec(const Vec3& v) {
 }
 
 // ---------------------------------------------------------------------------
-// Scenario map editor: all 11 prop kinds, brush cycling, readable names.
+// Scenario map editor: all 14 prop kinds, brush cycling, readable names.
 // ---------------------------------------------------------------------------
 
-void testAllElevenPropKindsAndBrushCycle() {
+void testAllFourteenPropKindsAndBrushCycle() {
   // Names must cover every enum value with an unambiguous upper-case label.
   assert(std::string(scenarioPropKindName(ScenarioPropKind::ExplosiveBarrel)) ==
          "EXPLOSIVE BARREL");
@@ -59,18 +59,20 @@ void testAllElevenPropKindsAndBrushCycle() {
   assert(std::string(scenarioPropKindName(ScenarioPropKind::AutoTurret)) == "AUTO TURRET");
   assert(std::string(scenarioPropKindName(ScenarioPropKind::AirdropPad)) == "AIRDROP PAD");
   assert(std::string(scenarioPropKindName(ScenarioPropKind::TacticalWindow)) == "WINDOW COVER");
+  assert(std::string(scenarioPropKindName(ScenarioPropKind::Ladder)) == "LADDER");
+  assert(std::string(scenarioPropKindName(ScenarioPropKind::Zipline)) == "ZIPLINE");
 
-  // cycleBrush() must walk 0..11 and wrap back to ExplosiveBarrel after 12 steps.
+  // cycleBrush() must walk 0..13 and wrap back to ExplosiveBarrel after 14 steps.
   ScenarioMapEditor editor;
   assert(editor.activeBrush() == ScenarioPropKind::ExplosiveBarrel);
-  for (int step = 1; step <= 12; ++step) {
+  for (int step = 1; step <= 14; ++step) {
     editor.cycleBrush();
-    assert(static_cast<int>(editor.activeBrush()) == (step % 12));
+    assert(static_cast<int>(editor.activeBrush()) == (step % 14));
   }
   assert(editor.activeBrush() == ScenarioPropKind::ExplosiveBarrel);
 
   // Every brush kind can be selected explicitly and placed.
-  for (int raw_kind = 0; raw_kind <= 11; ++raw_kind) {
+  for (int raw_kind = 0; raw_kind <= 13; ++raw_kind) {
     const auto kind = static_cast<ScenarioPropKind>(static_cast<std::uint8_t>(raw_kind));
     editor.setBrush(kind);
     assert(editor.activeBrush() == kind);
@@ -83,7 +85,7 @@ void testAllElevenPropKindsAndBrushCycle() {
     assert(placed.kind == kind);
     assert(placed.subtype == static_cast<std::uint16_t>(raw_kind));
   }
-  assert(editor.objectCount() == 12u);
+  assert(editor.objectCount() == 14u);
 
   // Step-12 brushes are individually addressable and keep their own labels.
   const PlacedScenarioObject cam =
@@ -102,9 +104,22 @@ void testAllElevenPropKindsAndBrushCycle() {
   assert(turret.label == "turret_roof");
   assert(pad.position.z == -18.0);
   assert(pad.label == "pad_alpha");
-  assert(editor.objectCount() == 15u);
+  assert(editor.objectCount() == 17u);
 
-  std::printf("[PASS] 12 scenario prop kinds, brush cycling, and Step-12/14 brush placement\n");
+  // Step-15 brushes: steel ladders and tactical ziplines.
+  const PlacedScenarioObject ladder =
+      editor.placeAt(ScenarioPropKind::Ladder, {-6.5, 0.0, -9.0}, 0.5, 4, "ladder_west");
+  const PlacedScenarioObject zipline =
+      editor.placeAt(ScenarioPropKind::Zipline, {4.5, 2.4, 3.5}, -0.75, 3, "zip_courtyard");
+  assert(ladder.kind == ScenarioPropKind::Ladder);
+  assert(zipline.kind == ScenarioPropKind::Zipline);
+  assert(ladder.label == "ladder_west");
+  assert(zipline.label == "zip_courtyard");
+  assert(nearlyEqual(ladder.position.y, 0.0, kTolerance));
+  assert(nearlyEqual(zipline.position.y, 2.4, kTolerance));
+  assert(editor.objectCount() == 19u);
+
+  std::printf("[PASS] 14 scenario prop kinds, brush cycling, and Step-12/14/15 brush placement\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -137,6 +152,8 @@ void testCompactJsonExportImportRoundtrip() {
       {ScenarioPropKind::SecurityCamera, {3.25, 3.2, -6.5}, 2.25, 11, "cctv_atrium"},
       {ScenarioPropKind::AutoTurret, {-2.5, 0.0, 12.75}, -0.35, 12, "turret_north"},
       {ScenarioPropKind::AirdropPad, {0.0, 0.0, -18.0}, 0.5, 13, "pad_rooftop"},
+      {ScenarioPropKind::Ladder, {-6.5, 0.0, -9.0}, 0.5, 4, "ladder_west"},
+      {ScenarioPropKind::Zipline, {4.5, 2.4, 3.5}, -0.75, 3, "zip_courtyard"},
   };
 
   for (const Expected& exp : expected) {
@@ -152,6 +169,8 @@ void testCompactJsonExportImportRoundtrip() {
   assert(compact.find("\"security_camera\"") != std::string::npos);
   assert(compact.find("\"auto_turret\"") != std::string::npos);
   assert(compact.find("\"airdrop_pad\"") != std::string::npos);
+  assert(compact.find("\"ladder\"") != std::string::npos);
+  assert(compact.find("\"zipline\"") != std::string::npos);
 
   // Deterministic: two exports of the same editor state are byte-identical.
   assert(source.exportCompactJson("sector_7_arena") == compact);
@@ -242,9 +261,9 @@ void testPrettyAndCompactParsingVariants() {
   assert(from_spaced.objects()[1].yaw_rad == 0.0);
   assert(from_spaced.objects()[1].subtype == 0u);
 
-  // Numeric enum kinds 0..11 are accepted (brush payload index form).
+  // Numeric enum kinds 0..13 are accepted (brush payload index form).
   std::string numeric = "{\"version\":1,\"objects\":[";
-  for (int k = 0; k <= 11; ++k) {
+  for (int k = 0; k <= 13; ++k) {
     if (k != 0) {
       numeric += ",";
     }
@@ -255,8 +274,8 @@ void testPrettyAndCompactParsingVariants() {
   ScenarioMapEditor from_numeric;
   std::size_t numeric_count = 0u;
   assert(from_numeric.importScenarioJson(numeric, &numeric_count));
-  assert(numeric_count == 12u);
-  for (int k = 0; k <= 11; ++k) {
+  assert(numeric_count == 14u);
+  for (int k = 0; k <= 13; ++k) {
     assert(static_cast<int>(from_numeric.objects()[static_cast<std::size_t>(k)].kind) == k);
   }
 
@@ -287,7 +306,7 @@ void testMalformedJsonRejectionKeepsState() {
       "{\"version\":1,\"objects\":{}}",
       "{\"version\":1,\"objects\":[42]}",
       "{\"version\":1,\"objects\":[{\"id\":1,\"kind\":\"not_a_prop\",\"x\":0,\"y\":0,\"z\":0}]}",
-      "{\"version\":1,\"objects\":[{\"id\":1,\"kind\":12,\"x\":0,\"y\":0,\"z\":0}]}",
+      "{\"version\":1,\"objects\":[{\"id\":1,\"kind\":14,\"x\":0,\"y\":0,\"z\":0}]}",
       "{\"version\":1,\"objects\":[{\"id\":1,\"kind\":-1,\"x\":0,\"y\":0,\"z\":0}]}",
       "{\"version\":1,\"objects\":[{\"id\":1,\"kind\":true,\"x\":0,\"y\":0,\"z\":0}]}",
       "{\"version\":1,\"objects\":[{\"id\":1,\"kind\":\"auto_turret\",\"x\":\"bad\",\"y\":0,"
@@ -549,7 +568,7 @@ void testEcosystemLinkStatus() {
 }  // namespace
 
 int main() {
-  testAllElevenPropKindsAndBrushCycle();
+  testAllFourteenPropKindsAndBrushCycle();
   testCompactJsonExportImportRoundtrip();
   testPrettyAndCompactParsingVariants();
   testMalformedJsonRejectionKeepsState();

@@ -70,6 +70,9 @@ if(SH_WASM)
     src/gameplay/hideout_craft_market.cpp
     src/gameplay/squad_ai_and_contracts.cpp
     src/gameplay/cover_and_aperture.cpp
+    src/gameplay/optics_and_ballistics2.cpp
+    src/gameplay/vertical_and_breach.cpp
+    src/gameplay/online_raid_ux.cpp
     src/adapters/ecosystem_bridges.cpp
     src/render/combat_vfx.cpp
     src/render/combat_hud.cpp
@@ -191,6 +194,9 @@ add_library(shooter_core STATIC
   src/gameplay/hideout_craft_market.cpp
   src/gameplay/squad_ai_and_contracts.cpp
   src/gameplay/cover_and_aperture.cpp
+  src/gameplay/optics_and_ballistics2.cpp
+  src/gameplay/vertical_and_breach.cpp
+  src/gameplay/online_raid_ux.cpp
   src/adapters/ecosystem_bridges.cpp
   src/render/combat_vfx.cpp
   src/render/combat_hud.cpp
@@ -299,6 +305,10 @@ if(SH_TESTS)
       step13_replay_lod_scene_test
       cover_and_aperture_test
       step14_cover_render_test
+      optics_and_ballistics2_test
+      vertical_and_breach_test
+      squad_tactics_ai2_test
+      step15_online_raid_test
       respawn_navmesh_stealth_test
       cluster_dashboard_test
       mod_pack_test

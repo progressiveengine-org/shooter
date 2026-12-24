@@ -289,12 +289,12 @@ void testProtocolChatAndWorldSyncExtensions() {
     assert(decoded.events[3].target_id == 504u);
   }
 
-  // Invalid world event kind 9 must still be rejected.
+  // Invalid world event kind 16 must still be rejected.
   {
     BitWriter w;
     w.writeU32(1u);
     w.writeU16(1u);
-    w.writeU8(9u);
+    w.writeU8(16u);
     w.writeU32(1u);
     w.writeU64(1u);
     w.writeU32(0u);

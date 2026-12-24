@@ -76,6 +76,12 @@ struct ArenaBuilder {
       pe_scene->breaker_groups.clear();
       pe_scene->hazard_groups.clear();
       pe_scene->remote_player_rigs.clear();
+      pe_scene->ladder_groups.clear();
+      pe_scene->zipline_groups.clear();
+      pe_scene->scope_glint_meshes.clear();
+      pe_scene->bot_flashlight_groups.clear();
+      pe_scene->optiwand_marker_meshes.clear();
+      pe_scene->radio_ping_groups.clear();
       pe_scene->recent_tracers_.clear();
       pe_scene->last_synced_tick_ = 0xFFFFFFFFu;
       pe_scene->target_geometry = nullptr;
@@ -2917,13 +2923,33 @@ void ShooterPeScene::syncRemotePlayers3P(
     s_last_local_id[this] = local_id;
   }
 
-  auto buildDefaultRemoteLoadout = []() {
+  auto buildRemoteLoadout = [](std::uint8_t active_weapon_id) {
+    const std::uint16_t active_id =
+        (active_weapon_id >= 1u && active_weapon_id <= 7u)
+            ? static_cast<std::uint16_t>(active_weapon_id)
+            : 4u;
+    const char* active_label = "BOLT RIFLE 7.62";
+    switch (active_id) {
+      case 1: active_label = "CARBINE 5.56"; break;
+      case 2: active_label = "PISTOL 9MM"; break;
+      case 3: active_label = "DMR 7.62"; break;
+      case 4: active_label = "BOLT RIFLE 7.62"; break;
+      case 5: active_label = "SHOTGUN 12G"; break;
+      case 6: active_label = "SMG 9MM"; break;
+      case 7: active_label = "LAUNCHER 40MM"; break;
+      default: active_label = "BOLT RIFLE 7.62"; break;
+    }
     std::vector<gameplay::CarriedWeaponEntry> carried;
     carried.reserve(2u);
     carried.push_back(gameplay::CarriedWeaponEntry{
-        1, gameplay::WeaponMountSlot::BackLeft, "CARBINE 5.56"});
-    carried.push_back(gameplay::CarriedWeaponEntry{
-        6, gameplay::WeaponMountSlot::ChestRig, "SMG 9MM"});
+        active_id, gameplay::WeaponMountSlot::ActiveHands, active_label});
+    if (active_id == 6u) {
+      carried.push_back(gameplay::CarriedWeaponEntry{
+          1, gameplay::WeaponMountSlot::BackLeft, "CARBINE 5.56"});
+    } else {
+      carried.push_back(gameplay::CarriedWeaponEntry{
+          6, gameplay::WeaponMountSlot::ChestRig, "SMG 9MM"});
+    }
     return carried;
   };
 
@@ -2945,6 +2971,22 @@ void ShooterPeScene::syncRemotePlayers3P(
       s_remote_walk_phase[ch.entity_id] = 0.0;
     }
 
+    const std::uint16_t flags = ch.tactical_flags;
+    const bool aiming_ads = (flags & net::TacticalNetFlag::kAds) != 0u;
+    const bool flashlight_on = (flags & net::TacticalNetFlag::kFlashlight) != 0u;
+    const bool laser_on = (flags & net::TacticalNetFlag::kLaser) != 0u;
+    const bool blind_fire_active = (flags & net::TacticalNetFlag::kBlindFire) != 0u;
+    const bool canted_sight = (flags & net::TacticalNetFlag::kCantedSight) != 0u;
+    const bool on_ladder = (flags & net::TacticalNetFlag::kOnLadder) != 0u;
+    const bool on_zipline = (flags & net::TacticalNetFlag::kOnZipline) != 0u;
+    const bool scoping_glint = (flags & net::TacticalNetFlag::kScopingGlint) != 0u;
+    const bool sliding = (flags & net::TacticalNetFlag::kSliding) != 0u;
+    const bool weapon_mounted = (flags & net::TacticalNetFlag::kMounted) != 0u;
+    const double lean_amount =
+        std::clamp(static_cast<double>(ch.lean_q) / 100.0, -1.0, 1.0);
+    const double cover_peek_y_m = std::clamp(
+        (static_cast<double>(ch.peek_y_q) / 255.0) * 0.60, 0.0, 0.60);
+
     const bool alive = (ch.alive && ch.health > 0.0f);
     const double horiz_speed = std::hypot(ch.velocity.x, ch.velocity.z);
     double& phase = s_remote_walk_phase[ch.entity_id];
@@ -2959,10 +3001,22 @@ void ShooterPeScene::syncRemotePlayers3P(
     pose.horiz_speed_mps = alive ? horiz_speed : 0.0;
     pose.walk_phase_rad = phase;
     pose.stance = ch.stance;
-    pose.grounded = true;
-    pose.aiming_ads = false;
+    pose.grounded = !(on_ladder || on_zipline);
+    pose.aiming_ads = aiming_ads;
     pose.visible = alive;
-    pose.carried_weapons = buildDefaultRemoteLoadout();
+    pose.lean_amount = lean_amount;
+    pose.sliding = sliding;
+    pose.weapon_mounted = weapon_mounted;
+    pose.blind_fire_active = blind_fire_active;
+    pose.blind_fire_side = (lean_amount < -0.15) ? -1.0 : ((lean_amount > 0.15) ? 1.0 : 0.0);
+    pose.cover_peek_y_m = cover_peek_y_m;
+    pose.canted_sight = canted_sight;
+    pose.on_ladder = on_ladder;
+    pose.on_zipline = on_zipline;
+    pose.flashlight_on = flashlight_on;
+    pose.laser_on = laser_on;
+    pose.scoping_glint = scoping_glint;
+    pose.carried_weapons = buildRemoteLoadout(ch.active_weapon_id);
 
     it->second.update(pose, dt);
   }
@@ -2973,7 +3027,7 @@ void ShooterPeScene::syncRemotePlayers3P(
       render::ThirdPersonPoseInput hidden_pose{};
       hidden_pose.visible = false;
       hidden_pose.horiz_speed_mps = 0.0;
-      hidden_pose.carried_weapons = buildDefaultRemoteLoadout();
+      hidden_pose.carried_weapons = buildRemoteLoadout(4u);
       it->second.update(hidden_pose, dt);
       s_remote_walk_phase.erase(it->first);
       it = remote_player_rigs.erase(it);
@@ -4017,6 +4071,771 @@ void ShooterPeScene::syncCoverDebugLines(const gameplay::CoverApertureCombatStat
 
   setDynamicGeometryAttributes(*cover_debug_lines->geometry, std::move(segments), nullptr);
   cover_debug_lines->visible = true;
+}
+
+namespace {
+
+bool isFiniteVec3(const Vec3& v) noexcept {
+  return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+}
+
+Vec3 sampleZiplinePoint(const Vec3& a, const Vec3& b, double sag, double t) noexcept {
+  const Vec3 chord = lerp(a, b, t);
+  return Vec3{chord.x, chord.y - 4.0 * sag * t * (1.0 - t), chord.z};
+}
+
+void populateLadderGroup(fs::Group& grp, double height_m, double width_m) {
+  grp.clear();
+  const double h = std::max(0.5, height_m);
+  const double w = std::max(0.35, width_m);
+  const double half_w = w * 0.5;
+
+  auto mat_rail = fs::phong({
+      .color = fs::Color(0x2c323cu),
+      .specular = fs::Color(0xa4b0c0u),
+      .shininess = 64.0,
+      .name = "ladder_dark_steel_rail",
+  });
+  auto mat_rung = fs::phong({
+      .color = fs::Color(0x3d4550u),
+      .specular = fs::Color(0xb8c4d4u),
+      .shininess = 56.0,
+      .name = "ladder_dark_steel_rung",
+  });
+  auto mat_stripe = fs::lambert({
+      .color = fs::Color(0xe8b616u),
+      .name = "ladder_top_safety_stripe",
+  });
+
+  // Two dark-steel vertical side rails.
+  const double rail_half_x = 0.026;
+  const double rail_half_z = 0.032;
+  grp.add(
+      makeSceneBoxMesh({-half_w, h * 0.5, 0.0}, {rail_half_x, h * 0.5, rail_half_z},
+                       mat_rail, "ladder_rail_left"),
+      makeSceneBoxMesh({half_w, h * 0.5, 0.0}, {rail_half_x, h * 0.5, rail_half_z},
+                       mat_rail, "ladder_rail_right"));
+
+  // Evenly spaced horizontal rungs every 0.36 m.
+  constexpr double kRungSpacingM = 0.36;
+  double top_rung_y = 0.18;
+  int rung_idx = 0;
+  for (double ry = 0.18; ry <= h - 0.08 + 1e-6; ry += kRungSpacingM) {
+    auto rung = makeSceneCylinderY(0.018, 0.018, w, {0.0, ry, 0.0}, mat_rung,
+                                   "ladder_rung_" + std::to_string(rung_idx), 8);
+    rung->rotation.set(0.0, 0.0, kHalfPi);
+    grp.add(rung);
+    top_rung_y = ry;
+    ++rung_idx;
+  }
+  if (rung_idx == 0) {
+    auto rung = makeSceneCylinderY(0.018, 0.018, w, {0.0, h * 0.5, 0.0}, mat_rung,
+                                   "ladder_rung_0", 8);
+    rung->rotation.set(0.0, 0.0, kHalfPi);
+    grp.add(rung);
+    top_rung_y = h * 0.5;
+  }
+
+  // Subtle yellow safety stripe on the top rung and rail caps.
+  grp.add(makeSceneBoxMesh({0.0, top_rung_y, 0.030},
+                           {half_w * 0.94, 0.020, 0.010},
+                           mat_stripe, "ladder_top_safety_stripe", false),
+          makeSceneBoxMesh({0.0, std::max(top_rung_y, h - 0.06), 0.0},
+                           {half_w, 0.020, rail_half_z + 0.004},
+                           mat_stripe, "ladder_top_cap_stripe", false));
+
+  grp.userData["built_height_m"] = h;
+  grp.userData["built_width_m"] = w;
+}
+
+std::shared_ptr<fs::Group> buildZiplineAnchorPylon(const fs::MaterialPtr& mat_steel,
+                                                   const fs::MaterialPtr& mat_accent,
+                                                   const std::string& name) {
+  auto pylon = fs::make<fs::Group>();
+  pylon->name = name;
+  // Anchor head sits at local origin (matches start_pos / end_pos); mast descends 2.4 m.
+  pylon->add(
+      makeSceneBoxMesh({0.0, -2.36, 0.0}, {0.22, 0.04, 0.22}, mat_steel,
+                       name + "_base_plate"),
+      makeSceneBoxMesh({0.0, -1.16, 0.0}, {0.10, 1.20, 0.10}, mat_steel,
+                       name + "_mast"),
+      makeSceneBoxMesh({0.0, -0.55, 0.0}, {0.145, 0.04, 0.145}, mat_accent,
+                       name + "_collar"),
+      makeSceneBoxMesh({0.0, 0.02, 0.0}, {0.18, 0.075, 0.18}, mat_accent,
+                       name + "_anchor_head"));
+  auto clevis = makeSceneCylinderZ(0.060, 0.24, {0.0, 0.02, 0.0}, mat_steel,
+                                   name + "_anchor_clevis", 10);
+  clevis->castShadow = true;
+  pylon->add(clevis);
+  return pylon;
+}
+
+std::shared_ptr<fs::Group> buildZiplineStartPulley(const fs::MaterialPtr& mat_orange,
+                                                   const fs::MaterialPtr& mat_dark) {
+  auto pulley = fs::make<fs::Group>();
+  pulley->name = "zipline_start_pulley";
+  auto body = makeSceneBoxMesh({0.0, 0.0, 0.0}, {0.11, 0.045, 0.07}, mat_orange,
+                               "zipline_pulley_body");
+  auto wheel = makeSceneCylinderZ(0.068, 0.05, {0.0, -0.045, 0.0}, mat_dark,
+                                  "zipline_pulley_wheel", 12);
+  auto stem = makeSceneBoxMesh({0.0, -0.18, 0.0}, {0.018, 0.13, 0.018}, mat_orange,
+                               "zipline_pulley_handle_stem");
+  auto grip = makeSceneBoxMesh({0.0, -0.31, 0.0}, {0.095, 0.022, 0.022}, mat_orange,
+                               "zipline_pulley_handle");
+  body->castShadow = false;
+  wheel->castShadow = false;
+  stem->castShadow = false;
+  grip->castShadow = false;
+  pulley->add(body, wheel, stem, grip);
+  return pulley;
+}
+
+std::shared_ptr<fs::Group> createZiplinePooledSlot(std::size_t index) {
+  auto grp = fs::make<fs::Group>();
+  grp->name = "vertical_zipline_" + std::to_string(index);
+  grp->visible = false;
+
+  auto mat_steel = fs::phong({
+      .color = fs::Color(0x343c47u),
+      .specular = fs::Color(0xa8b4c4u),
+      .shininess = 64.0,
+      .name = "zipline_pylon_steel",
+  });
+  auto mat_accent = fs::phong({
+      .color = fs::Color(0x4a5564u),
+      .specular = fs::Color(0xc2cedd),
+      .shininess = 54.0,
+      .name = "zipline_pylon_collar",
+  });
+  auto mat_cable = fs::phong({
+      .color = fs::Color(0x5a6472u),
+      .specular = fs::Color(0xd0dae6u),
+      .shininess = 72.0,
+      .name = "zipline_cable_steel",
+  });
+  auto mat_orange = fs::phong({
+      .color = fs::Color(0xff7a1au),
+      .emissive = fs::Color(0x5a2000u),
+      .emissiveIntensity = 0.45,
+      .specular = fs::Color(0xffd0a0u),
+      .shininess = 48.0,
+      .name = "zipline_pulley_orange",
+  });  auto mat_dark = fs::phong({
+      .color = fs::Color(0x252b33u),
+      .specular = fs::Color(0x8d98a8u),
+      .shininess = 58.0,
+      .name = "zipline_pulley_wheel_dark",
+  });
+
+  grp->add(buildZiplineAnchorPylon(mat_steel, mat_accent, "zipline_pylon_start"));
+  grp->add(buildZiplineAnchorPylon(mat_steel, mat_accent, "zipline_pylon_end"));
+
+  // 8 segmented catenary-sagged cable beams using unit Y cylinders.
+  auto seg_geo = fs::cylinderGeometry(0.028, 0.028, 1.0, 8, 1, false);
+  for (int k = 0; k < 8; ++k) {
+    auto seg = fs::make<fs::Mesh>(seg_geo, mat_cable);
+    seg->name = "zipline_cable_seg_" + std::to_string(k);
+    seg->castShadow = false;
+    seg->receiveShadow = false;
+    grp->add(seg);
+  }
+
+  auto pulley = buildZiplineStartPulley(mat_orange, mat_dark);
+  pulley->position.set(0.0, -0.10, 0.0);
+  grp->add(pulley);
+  return grp;
+}
+
+void updateZiplineCableTransforms(fs::Group& grp, const Vec3& delta, double sag) {
+  if (grp.children.size() < 11u) {
+    return;
+  }
+  // Child 1 is end pylon; children 2..9 are the 8 cable segments.
+  if (grp.children[1]) {
+    grp.children[1]->position.set(delta.x, delta.y, delta.z);
+  }
+  const Vec3 origin{0.0, 0.0, 0.0};
+  for (int k = 0; k < 8; ++k) {
+    const double t0 = static_cast<double>(k) / 8.0;
+    const double t1 = static_cast<double>(k + 1) / 8.0;
+    const Vec3 p0 = sampleZiplinePoint(origin, delta, sag, t0);
+    const Vec3 p1 = sampleZiplinePoint(origin, delta, sag, t1);
+    const Vec3 mid = (p0 + p1) * 0.5;
+    const Vec3 seg_vec = p1 - p0;
+    const double seg_len = std::max(0.01, length(seg_vec));
+    const Vec3 dir = normalized(seg_vec, {0.0, -1.0, 0.0});
+    auto& seg = grp.children[2u + static_cast<std::size_t>(k)];
+    if (!seg) {
+      continue;
+    }
+    seg->position.set(mid.x, mid.y, mid.z);
+    fs::Quaternion q;
+    q.setFromUnitVectors(fs::Vector3(0.0, 1.0, 0.0),
+                         fs::Vector3(dir.x, dir.y, dir.z));
+    seg->quaternion.copy(q);
+    seg->scale.set(1.0, seg_len, 1.0);
+  }
+}
+
+fs::GeometryPtr makeScopeGlintStarGeometry() {
+  auto bar_vertical = fs::boxGeometry(0.13, 1.0, 0.13)->toNonIndexed();
+  auto bar_horizontal = fs::boxGeometry(1.0, 0.13, 0.13)->toNonIndexed();
+  auto diag_a = fs::boxGeometry(0.70, 0.075, 0.075)->toNonIndexed();
+  diag_a->rotateZ(kPi * 0.25);
+  auto diag_b = fs::boxGeometry(0.70, 0.075, 0.075)->toNonIndexed();
+  diag_b->rotateZ(-kPi * 0.25);
+
+  const std::vector<double> diamond_verts = {
+      0.0, 0.65, 0.0,   0.65, 0.0, 0.0,   0.0, 0.0, 0.65,
+      -0.65, 0.0, 0.0,  0.0, 0.0, -0.65, 0.0, -0.65, 0.0,
+  };
+  const std::vector<int> diamond_indices = {
+      0, 1, 2, 0, 2, 3, 0, 3, 4, 0, 4, 1,
+      5, 2, 1, 5, 3, 2, 5, 4, 3, 5, 1, 4,
+  };
+  auto diamond = fs::polyhedronGeometry(diamond_verts, diamond_indices, 0.42, 0)->toNonIndexed();
+
+  auto merged = fs::mergeGeometries({bar_vertical, bar_horizontal, diag_a, diag_b, diamond}, false);
+  if (merged) {
+    return merged;
+  }
+  return bar_vertical;
+}
+
+std::shared_ptr<fs::Group> buildBotFlashlightGroup() {
+  auto group = fs::make<fs::Group>();
+  group->name = "bot_tactical_flashlight";
+  group->rotation.order(fs::Euler::YXZ);
+
+  auto mat_lens = fs::basic({
+      .color = fs::Color(0xfff3c8u),
+      .fog = false,
+      .emissive = fs::Color(0xfff3c8u),
+      .name = "bot_flashlight_lens",
+  });
+  auto mat_cone = fs::basic({
+      .color = fs::Color(0xffeab0u),
+      .transparent = true,
+      .opacity = 0.16,
+      .side = fs::Side::Double,
+      .depthWrite = false,
+      .fog = false,
+      .blending = fs::Blending::Additive,
+      .name = "bot_flashlight_cone",
+  });
+
+  auto lens = makeSceneCylinderZ(0.048, 0.030, {0.0, 0.0, -0.03}, mat_lens,
+                                 "bot_flashlight_lens_disc", 12);
+  lens->castShadow = false;
+  lens->receiveShadow = false;
+
+  // Unit cone baked so its apex sits at the eye origin and opens along -Z.
+  auto cone_geo = fs::coneGeometry(1.0, 1.0, 20, 1, true);
+  cone_geo->rotateX(kHalfPi);
+  cone_geo->translate(0.0, 0.0, -0.5);
+  auto beam = fs::make<fs::Mesh>(cone_geo, mat_cone);
+  beam->name = "bot_flashlight_beam_cone";
+  beam->position.set(0.0, 0.0, 0.0);
+  beam->scale.set(1.75, 1.75, 13.0);
+  beam->castShadow = false;
+  beam->receiveShadow = false;
+  beam->frustumCulled = false;
+
+  group->add(lens, beam);
+  return group;
+}
+
+fs::GeometryPtr makeOptiwandDiamondOctagonGeometry() {
+  std::vector<double> verts;
+  verts.reserve(10u * 3u);
+  for (int k = 0; k < 8; ++k) {
+    const double ang = (2.0 * kPi * static_cast<double>(k)) / 8.0;
+    verts.push_back(std::cos(ang));
+    verts.push_back(0.0);
+    verts.push_back(std::sin(ang));
+  }
+  // Top pole (8) and bottom pole (9).
+  verts.push_back(0.0);
+  verts.push_back(1.0);
+  verts.push_back(0.0);
+  verts.push_back(0.0);
+  verts.push_back(-1.0);
+  verts.push_back(0.0);
+
+  std::vector<int> indices;
+  indices.reserve(16u * 3u);
+  for (int k = 0; k < 8; ++k) {
+    const int kn = (k + 1) % 8;
+    indices.push_back(8);
+    indices.push_back(kn);
+    indices.push_back(k);
+    indices.push_back(9);
+    indices.push_back(k);
+    indices.push_back(kn);
+  }
+  auto geo = fs::polyhedronGeometry(verts, indices, 0.25, 0);
+  geo->scale(1.0, 1.42, 1.0);
+  return geo;
+}
+
+std::uint32_t radioPingColorHex(gameplay::TacticalRadioPingKind kind) noexcept {
+  switch (kind) {
+    case gameplay::TacticalRadioPingKind::Enemy:
+      return 0xef4444u;  // Red
+    case gameplay::TacticalRadioPingKind::Sniper:
+      return 0xf59e0bu;  // Amber
+    case gameplay::TacticalRadioPingKind::Breach:
+      return 0xf97316u;  // Orange
+    case gameplay::TacticalRadioPingKind::Extract:
+      return 0x10b981u;  // Emerald
+    case gameplay::TacticalRadioPingKind::NeedHelp:
+      return 0x22d3eeu;  // Cyan
+  }
+  return 0xef4444u;
+}
+
+std::shared_ptr<fs::Group> buildRadioPingGroup() {
+  auto group = fs::make<fs::Group>();
+  group->name = "tactical_radio_ping_beacon";
+
+  auto mat_pillar = fs::basic({
+      .color = fs::Color(0xef4444u),
+      .transparent = true,
+      .opacity = 0.34,
+      .side = fs::Side::Double,
+      .depthWrite = false,
+      .fog = false,
+      .blending = fs::Blending::Additive,
+      .emissive = fs::Color(0xef4444u),
+      .name = "radio_ping_pillar",
+  });
+  auto pillar_geo = fs::cylinderGeometry(0.11, 0.19, 4.4, 14, 1, true);
+  auto pillar = fs::make<fs::Mesh>(pillar_geo, mat_pillar);
+  pillar->name = "radio_ping_pillar";
+  pillar->position.set(0.0, 2.2, 0.0);
+  pillar->castShadow = false;
+  pillar->receiveShadow = false;
+  pillar->frustumCulled = false;
+
+  auto mat_ring = fs::basic({
+      .color = fs::Color(0xef4444u),
+      .transparent = true,
+      .opacity = 0.85,
+      .depthWrite = false,
+      .fog = false,
+      .blending = fs::Blending::Additive,
+      .emissive = fs::Color(0xef4444u),
+      .name = "radio_ping_ring",
+  });
+  auto ring_geo = fs::torusGeometry(0.50, 0.042, 8, 28);
+  ring_geo->rotateX(kHalfPi);
+  auto ring = fs::make<fs::Mesh>(ring_geo, mat_ring);
+  ring->name = "radio_ping_ring";
+  ring->position.set(0.0, 0.35, 0.0);
+  ring->castShadow = false;
+  ring->receiveShadow = false;
+  ring->frustumCulled = false;
+
+  group->add(pillar, ring);
+  return group;
+}
+
+}  // namespace
+
+void ShooterPeScene::syncVerticalRig(const std::vector<gameplay::LadderProp>& ladders,
+                                     const std::vector<gameplay::ZiplineProp>& ziplines) {
+  if (!scene || !dynamic_group) {
+    return;
+  }
+
+  // 1) Steel ladders: reuse/grow pool and rebuild children only when dimensions change.
+  while (ladder_groups.size() < ladders.size()) {
+    auto grp = fs::make<fs::Group>();
+    grp->name = "vertical_ladder_" + std::to_string(ladder_groups.size());
+    grp->rotation.order(fs::Euler::YXZ);
+    grp->visible = false;
+    dynamic_group->add(grp);
+    ladder_groups.push_back(std::move(grp));
+  }
+
+  for (std::size_t i = 0; i < ladders.size(); ++i) {
+    const gameplay::LadderProp& ladder = ladders[i];
+    auto& grp = ladder_groups[i];
+    if (!grp) {
+      continue;
+    }
+    if (!isFiniteVec3(ladder.bottom_pos)) {
+      grp->visible = false;
+      continue;
+    }
+    const double h = std::isfinite(ladder.height_m) ? std::max(0.5, ladder.height_m) : 4.0;
+    const double w = std::isfinite(ladder.width_m) ? std::max(0.35, ladder.width_m) : 0.72;
+
+    const auto h_it = grp->userData.find("built_height_m");
+    const auto w_it = grp->userData.find("built_width_m");
+    const bool needs_rebuild =
+        (h_it == grp->userData.end() || w_it == grp->userData.end() ||
+         std::abs(h_it->second - h) > 1e-4 || std::abs(w_it->second - w) > 1e-4 ||
+         grp->children.empty());
+    if (needs_rebuild) {
+      populateLadderGroup(*grp, h, w);
+    }
+
+    grp->visible = true;
+    grp->position.set(ladder.bottom_pos.x, ladder.bottom_pos.y, ladder.bottom_pos.z);
+    const Vec3 fn = ladder.facing_normal;
+    const double nx = std::isfinite(fn.x) ? fn.x : 0.0;
+    const double nz = std::isfinite(fn.z) ? fn.z : 0.0;
+    const double yaw = (nx * nx + nz * nz > 1e-8) ? std::atan2(nx, nz) : 0.0;
+    if (std::abs(static_cast<double>(grp->rotation.y) - yaw) > 1e-6) {
+      grp->rotation.set(0.0, yaw, 0.0);
+    }
+    grp->scale.set(1.0, 1.0, 1.0);
+    grp->userData["ladder_id"] = static_cast<double>(ladder.id);
+    grp->userData["height_m"] = h;
+    grp->userData["width_m"] = w;
+    grp->userData["yaw_rad"] = yaw;
+  }
+  for (std::size_t i = ladders.size(); i < ladder_groups.size(); ++i) {
+    if (ladder_groups[i]) {
+      ladder_groups[i]->visible = false;
+    }
+  }
+
+  // 2) Catenary-sagged tactical ziplines with steel anchor pylons and orange start pulley.
+  while (zipline_groups.size() < ziplines.size()) {
+    auto grp = createZiplinePooledSlot(zipline_groups.size());
+    grp->userData["cached_dx"] = std::numeric_limits<double>::quiet_NaN();
+    grp->userData["cached_dy"] = std::numeric_limits<double>::quiet_NaN();
+    grp->userData["cached_dz"] = std::numeric_limits<double>::quiet_NaN();
+    grp->userData["cached_sag"] = std::numeric_limits<double>::quiet_NaN();
+    dynamic_group->add(grp);
+    zipline_groups.push_back(std::move(grp));
+  }
+
+  for (std::size_t i = 0; i < ziplines.size(); ++i) {
+    const gameplay::ZiplineProp& zip = ziplines[i];
+    auto& grp = zipline_groups[i];
+    if (!grp) {
+      continue;
+    }
+    if (!isFiniteVec3(zip.start_pos) || !isFiniteVec3(zip.end_pos)) {
+      grp->visible = false;
+      continue;
+    }
+    const double sag = (std::isfinite(zip.sag_m) && zip.sag_m >= 0.0) ? zip.sag_m : 0.55;
+    const Vec3 delta = zip.end_pos - zip.start_pos;
+    const double cdx = grp->userData["cached_dx"];
+    const double cdy = grp->userData["cached_dy"];
+    const double cdz = grp->userData["cached_dz"];
+    const double csag = grp->userData["cached_sag"];
+    const bool cache_mismatch =
+        !(std::abs(cdx - delta.x) <= 1e-4 && std::abs(cdy - delta.y) <= 1e-4 &&
+          std::abs(cdz - delta.z) <= 1e-4 && std::abs(csag - sag) <= 1e-4);
+    if (cache_mismatch) {
+      updateZiplineCableTransforms(*grp, delta, sag);
+      grp->userData["cached_dx"] = delta.x;
+      grp->userData["cached_dy"] = delta.y;
+      grp->userData["cached_dz"] = delta.z;
+      grp->userData["cached_sag"] = sag;
+    }
+
+    grp->visible = true;
+    grp->position.set(zip.start_pos.x, zip.start_pos.y, zip.start_pos.z);
+    grp->rotation.set(0.0, 0.0, 0.0);
+    grp->scale.set(1.0, 1.0, 1.0);
+    grp->userData["zipline_id"] = static_cast<double>(zip.id);
+    grp->userData["sag_m"] = sag;
+  }
+  for (std::size_t i = ziplines.size(); i < zipline_groups.size(); ++i) {
+    if (zipline_groups[i]) {
+      zipline_groups[i]->visible = false;
+    }
+  }
+
+  dynamic_group->updateMatrixWorld(true);
+}
+
+void ShooterPeScene::syncScopeGlints(const std::vector<gameplay::ScopeGlintSource>& glints,
+                                     const Vec3& viewer_eye,
+                                     double elapsed_s) {
+  if (!scene || !dynamic_group) {
+    return;
+  }
+  const double now_s = std::isfinite(elapsed_s) ? elapsed_s : 0.0;
+
+  while (scope_glint_meshes.size() < glints.size()) {
+    auto mat = fs::basic({
+        .color = fs::Color(0xfff8dcu),
+        .transparent = true,
+        .opacity = 0.0,
+        .depthWrite = false,
+        .fog = false,
+        .blending = fs::Blending::Additive,
+        .emissive = fs::Color(0xfff8dcu),
+        .emissiveIntensity = 1.5,
+        .name = "scope_glint_flare",
+    });
+    auto geo = makeScopeGlintStarGeometry();
+    auto mesh = fs::make<fs::Mesh>(geo, mat);
+    mesh->name = "scope_glint_star_" + std::to_string(scope_glint_meshes.size());
+    mesh->castShadow = false;
+    mesh->receiveShadow = false;
+    mesh->frustumCulled = false;
+    mesh->visible = false;
+    dynamic_group->add(mesh);
+    scope_glint_meshes.push_back(std::move(mesh));
+  }
+
+  const bool viewer_finite = isFiniteVec3(viewer_eye);
+  for (std::size_t i = 0; i < glints.size(); ++i) {
+    const gameplay::ScopeGlintSource& glint = glints[i];
+    auto& mesh = scope_glint_meshes[i];
+    if (!mesh) {
+      continue;
+    }
+    const double intensity = std::isfinite(glint.glint_intensity)
+                                 ? std::clamp(glint.glint_intensity, 0.0, 1.0)
+                                 : 0.0;
+    const bool visible = (intensity > 0.05) && viewer_finite && isFiniteVec3(glint.eye_pos);
+    mesh->visible = visible;
+    if (!visible) {
+      continue;
+    }
+
+    const Vec3 to_viewer = viewer_eye - glint.eye_pos;
+    const Vec3 dir = normalized(to_viewer, {0.0, 0.0, 1.0});
+    const Vec3 pos = glint.eye_pos + dir * 0.25;
+    mesh->position.set(pos.x, pos.y, pos.z);
+
+    const double pulse =
+        0.5 + 0.5 * std::sin(now_s * 6.5 + static_cast<double>(i) * 1.1);
+    const double scale_m = std::clamp(
+        0.14 + 0.12 * intensity + 0.08 * pulse * (0.35 + 0.65 * intensity), 0.14, 0.34);
+    mesh->scale.set(scale_m, scale_m, scale_m);
+    mesh->rotation.set(0.30 + 0.15 * std::sin(now_s * 3.0 + static_cast<double>(i)),
+                       now_s * 1.4 + static_cast<double>(i) * 0.7,
+                       0.25);
+    if (mesh->material) {
+      mesh->material->opacity = intensity;
+      mesh->material->color.setHex(0xfff8dcu);
+      mesh->material->emissive.setHex(0xfff8dcu);
+      mesh->material->emissiveIntensity = 1.2 + 0.6 * pulse;
+    }
+    mesh->userData["owner_id"] = static_cast<double>(glint.owner_id);
+    mesh->userData["glint_intensity"] = intensity;
+  }
+  for (std::size_t i = glints.size(); i < scope_glint_meshes.size(); ++i) {
+    if (scope_glint_meshes[i]) {
+      scope_glint_meshes[i]->visible = false;
+    }
+  }
+
+  dynamic_group->updateMatrixWorld(true);
+}
+
+void ShooterPeScene::syncBotFlashlights(const std::vector<ai::SquadBotDirective>& directives,
+                                        const std::vector<CharacterProxyState>& combatants) {
+  if (!scene || !dynamic_group) {
+    return;
+  }
+
+  std::size_t slot_idx = 0;
+  for (const ai::SquadBotDirective& dir : directives) {
+    if (!dir.flashlight_on) {
+      continue;
+    }
+    const CharacterProxyState* bot = nullptr;
+    for (const CharacterProxyState& ch : combatants) {
+      if (ch.entity_id == dir.entity_id) {
+        bot = &ch;
+        break;
+      }
+    }
+    if (bot == nullptr || !bot->alive || !(bot->health > 0.0f) ||
+        !isFiniteVec3(bot->position)) {
+      continue;
+    }
+
+    while (bot_flashlight_groups.size() <= slot_idx) {
+      auto grp = buildBotFlashlightGroup();
+      grp->name = "bot_flashlight_" + std::to_string(bot_flashlight_groups.size());
+      grp->visible = false;
+      dynamic_group->add(grp);
+      bot_flashlight_groups.push_back(std::move(grp));
+    }
+
+    auto& grp = bot_flashlight_groups[slot_idx];
+    ++slot_idx;
+    if (!grp) {
+      continue;
+    }
+
+    const Vec3 eye{bot->position.x, bot->position.y + 1.48, bot->position.z};
+    Vec3 look_dir{};
+    const Vec3 to_target = dir.look_target - eye;
+    if (isFiniteVec3(dir.look_target) && lengthSq(to_target) > 1e-6) {
+      look_dir = normalized(to_target, {0.0, 0.0, -1.0});
+    } else {
+      const double yaw = std::isfinite(bot->yaw_rad) ? static_cast<double>(bot->yaw_rad) : 0.0;
+      const double pitch =
+          std::isfinite(bot->pitch_rad) ? static_cast<double>(bot->pitch_rad) : 0.0;
+      look_dir = lookDirection(yaw, pitch);
+    }
+    const double yaw = std::atan2(-look_dir.x, -look_dir.z);
+    const double pitch = std::asin(std::clamp(look_dir.y, -1.0, 1.0));
+
+    grp->visible = true;
+    grp->position.set(eye.x, eye.y, eye.z);
+    grp->rotation.set(pitch, yaw, 0.0);
+    grp->scale.set(1.0, 1.0, 1.0);
+    grp->userData["entity_id"] = static_cast<double>(dir.entity_id);
+    grp->userData["role"] = static_cast<double>(static_cast<int>(dir.role));
+  }
+
+  for (std::size_t i = slot_idx; i < bot_flashlight_groups.size(); ++i) {
+    if (bot_flashlight_groups[i]) {
+      bot_flashlight_groups[i]->visible = false;
+    }
+  }
+
+  dynamic_group->updateMatrixWorld(true);
+}
+
+void ShooterPeScene::syncOptiwandAndRadioPings(
+    const std::vector<gameplay::OptiwandMarkedTarget>& tags,
+    const std::vector<gameplay::TacticalRadioPing>& pings,
+    double elapsed_s) {
+  if (!scene || !dynamic_group) {
+    return;
+  }
+  const double now_s = std::isfinite(elapsed_s) ? elapsed_s : 0.0;
+
+  // 1) Optiwand 3D floating spinning diamond-octagon tag markers.
+  while (optiwand_marker_meshes.size() < tags.size()) {
+    auto mat = fs::basic({
+        .color = fs::Color(0xf59e0bu),
+        .transparent = true,
+        .opacity = 0.92,
+        .depthWrite = false,
+        .fog = false,
+        .blending = fs::Blending::Additive,
+        .emissive = fs::Color(0xf59e0bu),
+        .name = "optiwand_tag_marker",
+    });
+    auto geo = makeOptiwandDiamondOctagonGeometry();
+    auto mesh = fs::make<fs::Mesh>(geo, mat);
+    mesh->name = "optiwand_tag_marker_" + std::to_string(optiwand_marker_meshes.size());
+    mesh->castShadow = false;
+    mesh->receiveShadow = false;
+    mesh->frustumCulled = false;
+    mesh->visible = false;
+    dynamic_group->add(mesh);
+    optiwand_marker_meshes.push_back(std::move(mesh));
+  }
+
+  for (std::size_t i = 0; i < tags.size(); ++i) {
+    const gameplay::OptiwandMarkedTarget& tag = tags[i];
+    auto& mesh = optiwand_marker_meshes[i];
+    if (!mesh) {
+      continue;
+    }
+    if (!isFiniteVec3(tag.position)) {
+      mesh->visible = false;
+      continue;
+    }
+    const std::uint32_t hex = tag.is_gadget ? 0x22d3eeu : 0xf59e0bu;
+    const double bob = 0.06 * std::sin(now_s * 4.2 + static_cast<double>(i) * 0.9);
+    const double scale_pulse = 1.0 + 0.08 * std::sin(now_s * 5.0 + static_cast<double>(i));
+
+    mesh->visible = true;
+    mesh->position.set(tag.position.x, tag.position.y + 0.60 + bob, tag.position.z);
+    mesh->rotation.set(0.0, now_s * 2.8 + static_cast<double>(i) * 0.7, 0.0);
+    mesh->scale.set(scale_pulse, scale_pulse, scale_pulse);
+    if (mesh->material) {
+      mesh->material->color.setHex(hex);
+      mesh->material->emissive.setHex(hex);
+    }
+    mesh->userData["tag_id"] = static_cast<double>(tag.tag_id);
+    mesh->userData["is_gadget"] = tag.is_gadget ? 1.0 : 0.0;
+    mesh->userData["remaining_s"] = tag.remaining_s;
+  }
+  for (std::size_t i = tags.size(); i < optiwand_marker_meshes.size(); ++i) {
+    if (optiwand_marker_meshes[i]) {
+      optiwand_marker_meshes[i]->visible = false;
+    }
+  }
+
+  // 2) 3D tactical radio ping beacons: glowing pillar + floating ring.
+  while (radio_ping_groups.size() < pings.size()) {
+    auto grp = buildRadioPingGroup();
+    grp->name = "radio_ping_beacon_" + std::to_string(radio_ping_groups.size());
+    grp->visible = false;
+    dynamic_group->add(grp);
+    radio_ping_groups.push_back(std::move(grp));
+  }
+
+  for (std::size_t i = 0; i < pings.size(); ++i) {
+    const gameplay::TacticalRadioPing& ping = pings[i];
+    auto& grp = radio_ping_groups[i];
+    if (!grp) {
+      continue;
+    }
+    const bool expired =
+        (ping.lifetime_s > 0.0 && std::isfinite(ping.age_s) && ping.age_s >= ping.lifetime_s);
+    if (!isFiniteVec3(ping.position) || expired) {
+      grp->visible = false;
+      continue;
+    }
+
+    const std::uint32_t hex = radioPingColorHex(ping.kind);
+    const double rem = std::max(0.0, ping.lifetime_s - ping.age_s);
+    const double life_frac =
+        (ping.lifetime_s > 1e-3) ? std::clamp(rem / ping.lifetime_s, 0.0, 1.0) : 1.0;
+    const double fade = std::min(1.0, life_frac * 3.0);
+    const double pulse =
+        0.82 + 0.18 * std::sin(now_s * 5.5 + static_cast<double>(i) * 1.1);
+
+    grp->visible = true;
+    grp->position.set(ping.position.x, ping.position.y, ping.position.z);
+    grp->rotation.set(0.0, 0.0, 0.0);
+    grp->scale.set(1.0, 1.0, 1.0);
+    grp->userData["ping_id"] = static_cast<double>(ping.ping_id);
+    grp->userData["ping_kind"] = static_cast<double>(static_cast<int>(ping.kind));
+    grp->userData["age_s"] = ping.age_s;
+    grp->userData["lifetime_s"] = ping.lifetime_s;
+
+    if (grp->children.size() >= 2u && grp->children[0] && grp->children[1]) {
+      fs::Object3D& pillar = *grp->children[0];
+      fs::Object3D& ring = *grp->children[1];
+      if (auto pillar_mesh = std::dynamic_pointer_cast<fs::Mesh>(grp->children[0]);
+          pillar_mesh && pillar_mesh->material) {
+        pillar_mesh->material->color.setHex(hex);
+        pillar_mesh->material->emissive.setHex(hex);
+        pillar_mesh->material->opacity = (0.26 + 0.18 * pulse) * fade;
+      }
+      if (auto ring_mesh = std::dynamic_pointer_cast<fs::Mesh>(grp->children[1]);
+          ring_mesh && ring_mesh->material) {
+        ring_mesh->material->color.setHex(hex);
+        ring_mesh->material->emissive.setHex(hex);
+        ring_mesh->material->opacity = (0.62 + 0.32 * pulse) * fade;
+      }
+      const double ring_bob =
+          0.35 + 0.16 * std::sin(now_s * 3.4 + static_cast<double>(i) * 1.2);
+      const double ring_scale = 0.94 + 0.14 * pulse;
+      ring.position.set(0.0, ring_bob, 0.0);
+      ring.rotation.set(0.0, now_s * 1.4 + static_cast<double>(i), 0.0);
+      ring.scale.set(ring_scale, 1.0, ring_scale);
+      pillar.scale.set(1.0 + 0.04 * pulse, 1.0, 1.0 + 0.04 * pulse);
+    }
+  }
+  for (std::size_t i = pings.size(); i < radio_ping_groups.size(); ++i) {
+    if (radio_ping_groups[i]) {
+      radio_ping_groups[i]->visible = false;
+    }
+  }
+
+  dynamic_group->updateMatrixWorld(true);
 }
 
 void ShooterPeScene::syncFromReplayPlayback(const fs::replay::ReplayPlayback& playback,

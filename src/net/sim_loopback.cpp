@@ -139,6 +139,16 @@ void encodeSnapshot(const WorldSnapshotPacket& snap, BitWriter& out) {
     out.writeBits(
         std::min<std::uint64_t>(static_cast<std::uint8_t>(e.weapon_phase), 7u),
         3);
+    const bool has_tactical =
+        (e.tactical_flags != 0u || e.lean_q != 0 || e.peek_y_q != 0u ||
+         e.active_weapon_id != 4u);
+    out.writeBool(has_tactical);
+    if (has_tactical) {
+      out.writeU16(e.tactical_flags);
+      out.writeU8(static_cast<std::uint8_t>(e.lean_q));
+      out.writeU8(e.peek_y_q);
+      out.writeU8(e.active_weapon_id);
+    }
   }
 }
 
@@ -178,6 +188,19 @@ bool decodeSnapshot(BitReader& in, WorldSnapshotPacket& out) {
     e.round_in_chamber = in.readBool();
     e.weapon_phase = static_cast<weapons::WeaponPhase>(
         std::min<std::uint64_t>(in.readBits(3), 4u));
+
+    const bool has_tactical = in.readBool();
+    if (has_tactical) {
+      e.tactical_flags = in.readU16();
+      e.lean_q = static_cast<std::int8_t>(in.readU8());
+      e.peek_y_q = in.readU8();
+      e.active_weapon_id = in.readU8();
+    } else {
+      e.tactical_flags = TacticalNetFlag::kNone;
+      e.lean_q = 0;
+      e.peek_y_q = 0;
+      e.active_weapon_id = 4u;
+    }
 
     if (in.overflow()) {
       return false;
@@ -611,6 +634,26 @@ bool AuthoritativeCellWorld::removePlayer(EntityId player_id) {
 
 void AuthoritativeCellWorld::submitInput(EntityId player_id, const InputCmd& cmd) {
   pending_inputs_[player_id] = cmd;
+  if (PlayerSlot* slot = findPlayerMut(player_id)) {
+    if ((cmd.buttons & InputButton::kAds) != 0u) {
+      slot->tactical_flags |= TacticalNetFlag::kAds;
+    } else {
+      slot->tactical_flags &=
+          static_cast<std::uint16_t>(~TacticalNetFlag::kAds);
+    }
+  }
+}
+
+void AuthoritativeCellWorld::setPlayerTacticalState(
+    EntityId player_id,
+    std::uint16_t tactical_flags,
+    std::int8_t lean_q,
+    std::uint8_t peek_y_q) noexcept {
+  if (PlayerSlot* slot = findPlayerMut(player_id)) {
+    slot->tactical_flags = tactical_flags;
+    slot->lean_q = lean_q;
+    slot->peek_y_q = peek_y_q;
+  }
 }
 
 const AuthoritativeCellWorld::PlayerSlot* AuthoritativeCellWorld::findPlayer(
@@ -901,9 +944,16 @@ WorldSnapshotPacket AuthoritativeCellWorld::buildSnapshotFor(EntityId viewer_id)
     rs.team_id = slot.character.team_id;
     const weapons::WeaponState& ws =
         (slot.active_slot == 0) ? slot.primary_weapon : slot.secondary_weapon;
+    const weapons::WeaponSpec& active_spec =
+        weapons::findWeaponPreset(ws.weapon_id);
     rs.ammo_in_mag = ws.ammo_in_mag;
     rs.round_in_chamber = ws.round_in_chamber;
     rs.weapon_phase = ws.phase;
+    rs.tactical_flags = slot.tactical_flags;
+    rs.lean_q = slot.lean_q;
+    rs.peek_y_q = slot.peek_y_q;
+    rs.active_weapon_id = static_cast<std::uint8_t>(
+        std::min<std::uint16_t>(active_spec.weapon_id, 255u));
     snap.entities.push_back(rs);
   }
   return snap;

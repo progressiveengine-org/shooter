@@ -300,11 +300,24 @@ void WeaponViewmodelRig::buildProceduralWeapons() {
   weapon_pivot_->add(launcher_group_);
 
   // 5) Modular attachment nodes.
+  //
+  // Step 15: the suppressor shell gets its *own* material instance (same shader family as
+  // the barrel steel) so barrel heat can warm its emissive channel in place without ever
+  // touching the shared `mat_barrel` / `mat_dark_steel` materials of every other weapon.
+  auto mat_suppressor_shell = fs::phong({
+      .color = fs::Color(0x14171c),
+      .emissive = fs::Color(0x000000),
+      .emissiveIntensity = 0.0,
+      .specular = fs::Color(0x7a828c),
+      .shininess = 55.0,
+      .name = "wpn_suppressor_thermal_shell",
+  });
+
   att_suppressor_ = fs::make<fs::Group>();
   att_suppressor_->name = "attachment_suppressor";
   att_suppressor_->add(
-      createCylinderAlongZ(0.0175, 0.16, {0.0, 0.0, -0.08}, mat_barrel, "suppressor_can", 14),
-      createCylinderAlongZ(0.0195, 0.018, {0.0, 0.0, -0.006}, mat_dark_steel, "suppressor_collar", 14));
+      createCylinderAlongZ(0.0175, 0.16, {0.0, 0.0, -0.08}, mat_suppressor_shell, "suppressor_can", 14),
+      createCylinderAlongZ(0.0195, 0.018, {0.0, 0.0, -0.006}, mat_suppressor_shell, "suppressor_collar", 14));
   att_suppressor_->visible = false;
   weapon_pivot_->add(att_suppressor_);
 
@@ -407,6 +420,27 @@ void WeaponViewmodelRig::buildProceduralWeapons() {
   muzzle_flash_mesh_->castShadow = false;
   muzzle_flash_mesh_->receiveShadow = false;
   weapon_pivot_->add(muzzle_flash_mesh_);
+
+  // 6b) Step 15 barrel thermal glow proxy. A private emissive shell at the muzzle crown (or
+  // at the suppressor tip) that warms up as `barrel_heat` climbs. It owns its own material,
+  // so a hot barrel never retints any shared weapon material and never re-uploads geometry.
+  auto thermal_mat = fs::phong({
+      .color = fs::Color(0x1c1512),
+      .emissive = fs::Color(0x000000),
+      .emissiveIntensity = 0.0,
+      .specular = fs::Color(0x5a4a44),
+      .shininess = 22.0,
+      .name = "wpn_barrel_thermal_glow_mat",
+  });
+  auto thermal_group = fs::make<fs::Group>();
+  thermal_group->name = "weapon_barrel_thermal_glow";
+  thermal_group->visible = false;
+  thermal_group->add(
+      createCylinderAlongZ(0.0128, 0.052, {0.0, 0.0, -0.022}, thermal_mat,
+                           "weapon_barrel_thermal_tip", 12),
+      createCylinderAlongZ(0.0172, 0.013, {0.0, 0.0, -0.004}, thermal_mat,
+                           "weapon_barrel_thermal_ring", 12));
+  weapon_pivot_->add(thermal_group);
 
   // 7) World-space spinning brass shell casing pool.
   auto brass_mat = fs::phong({
@@ -636,6 +670,23 @@ void WeaponViewmodelRig::update(const fs::Camera& camera,
     smooth_safe_lower_ = safe_target;
   }
 
+  // Step 15 state carried on the pivot itself: the smoothed 45-degree cant amount and the
+  // one-handed zip-ride vibration clock. Both live in `userData` so the rig header stays
+  // untouched and every rig instance keeps its own history.
+  double& canted_smooth = weapon_pivot_->userData["step15_canted_alpha_smooth"];
+  double& ride_clock = weapon_pivot_->userData["step15_ride_vibration_phase"];
+  const double canted_target =
+      st.gunsmith_inspect ? 0.0 : std::clamp(st.canted_alpha, 0.0, 1.0);
+  if (dt > 1e-6) {
+    canted_smooth += (canted_target - canted_smooth) * (1.0 - std::exp(-12.0 * dt));
+    if (st.one_handed_ride) {
+      ride_clock += dt;
+    }
+  } else {
+    canted_smooth = canted_target;
+  }
+  const double canted_u = std::clamp(canted_smooth, 0.0, 1.0);
+
   // Hide weapon pivot cleanly when full-screen scope overlay takes over.
   weapon_pivot_->visible = !st.hide_for_scope_overlay;
 
@@ -766,6 +817,34 @@ void WeaponViewmodelRig::update(const fs::Camera& camera,
       roll_rad += 0.42 * tuck;
     }
 
+    // Step 15: 45-degree canted backup sight. The whole weapon pivot rolls counterclockwise
+    // about Z by up to 0.7854 rad (~45 degrees) so the secondary micro red-dot canted on the
+    // rail lands near screen center, with a small right/down bias that only fades in once the
+    // cheek weld (ADS) is established. The gunsmith bench above always wins: `canted_smooth`
+    // is driven to zero during a workbench inspect so the turntable rotation stays clean.
+    if (canted_u > 0.001) {
+      const double cant_ads = canted_u * smooth_ads_;
+      px += 0.042 * cant_ads;
+      py -= 0.018 * cant_ads;
+      // The roll tapers off as the close-wall tuck grows so the two never stack into an
+      // over-canted, barrel-through-the-wall pose.
+      roll_rad += 0.7854 * canted_u * (1.0 - 0.75 * tuck);
+    }
+
+    // Step 15: one-handed zipline ride (pistol / SMG). The wrist rolls slightly inward, the
+    // weapon is drawn a touch right and forward of the chest for a single-handed firing
+    // posture, and a faint high-frequency cable shudder rides on top of the idle sway.
+    if (st.one_handed_ride) {
+      const double shudder_a = std::sin(ride_clock * 12.7);
+      const double shudder_b = std::sin(ride_clock * 21.3 + 1.37);
+      px += 0.030 + 0.0042 * shudder_a;
+      py += 0.012 + 0.0028 * shudder_b;
+      pz -= 0.026;
+      pitch_rad += 0.0045 * shudder_b;
+      yaw_rad -= 0.040 + 0.0060 * shudder_a;
+      roll_rad += 0.180 + 0.0090 * shudder_b;
+    }
+
     // Step 14: blind-fire thrust. The barrel (and only the barrel) is thrown past the
     // cover edge while the operator keeps the head down behind it.
     if (blind_fire) {
@@ -863,6 +942,68 @@ void WeaponViewmodelRig::update(const fs::Camera& camera,
         laser_dot_mesh_->scale.set(dot_scale, dot_scale, dot_scale);
       }
     }
+  }
+
+  // Step 15: barrel thermal glow. Only the *emissive* channel of two private material
+  // instances is warmed here (the suppressor shell and the muzzle-tip thermal proxy), so no
+  // shared geometry is mutated, no material is cloned per frame and no `needsUpdate()` is
+  // requested - the emissive uniform alone changes, which never recompiles a shader and
+  // therefore never turns into a WebGL 2 program rebuild hitch.
+  const double heat_u =
+      std::max(0.0, (std::clamp(st.barrel_heat, 0.0, 1.0) - 0.25) / 0.75);
+  double& thermal_cached_on = weapon_pivot_->userData["step15_thermal_glow_on"];
+  if (heat_u > 0.001 || thermal_cached_on > 0.5) {
+    const fs::Color hot_metal(0xff4a16);
+    const double glow_k = 0.85 * heat_u * heat_u + 0.15 * heat_u;
+    const bool heat_live = heat_u > 0.001 && !st.hide_for_scope_overlay;
+
+    // Muzzle-tip proxy: sits on the barrel crown, or on the can tip when a suppressor is
+    // fitted, so the glow reads exactly where the gases leave the weapon.
+    const bool suppressor_hot = att_suppressor_ && att_suppressor_->visible;
+    const double muzzle_tip_z =
+        is_pistol
+            ? -0.238
+            : (is_shotgun ? -0.645
+                          : (is_smg ? -0.337
+                                    : (is_launcher ? -0.458
+                                                   : (use_glb_bolt ? -0.855 : -0.575))));
+
+    auto apply_heat = [&hot_metal, glow_k](const fs::ObjectPtr& child, double scale) {
+      if (!child || !child->isMesh()) {
+        return;
+      }
+      auto mesh = std::dynamic_pointer_cast<fs::Mesh>(child);
+      if (!mesh || !mesh->material) {
+        return;
+      }
+      mesh->material->emissive.copy(hot_metal).multiplyScalar(glow_k * scale);
+      mesh->material->emissiveIntensity = 1.0;
+    };
+
+    if (fs::Object3D* glow_node =
+            weapon_pivot_->getObjectByName("weapon_barrel_thermal_glow")) {
+      glow_node->visible = heat_live;
+      glow_node->position.set(0.0,
+                              suppressor_hot ? 0.0 : muzzle_y,
+                              suppressor_hot ? (att_suppressor_->position.z - 0.155)
+                                             : muzzle_tip_z);
+      for (const fs::ObjectPtr& child : glow_node->children) {
+        apply_heat(child, 1.0);
+      }
+    }
+
+    // Suppressor can carries a slightly softer heat wash. It is updated from the heat value
+    // alone (not from its visibility), so unhooking the can can never freeze a stale glow on
+    // the shell for the next time it is mounted.
+    if (att_suppressor_) {
+      for (const fs::ObjectPtr& child : att_suppressor_->children) {
+        apply_heat(child, 0.85);
+      }
+    }
+
+    // One extra pass after the heat is gone resets every emissive back to black, so a cooled
+    // weapon leaves no permanent tint behind and the loop then costs nothing per frame.
+    thermal_cached_on = heat_live ? 1.0 : 0.0;
   }
 
   // Real glTF scope visibility on `bolt_action_rifle_7_62.glb`.

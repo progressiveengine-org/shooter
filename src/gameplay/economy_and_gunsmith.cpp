@@ -264,6 +264,16 @@ AmmoBallisticModifiers ammoModifiers(AmmoType type) noexcept {
       mods.wear_scale = 1.15;
       mods.tracer_glow = true;
       break;
+    case AmmoType::Subsonic:
+      mods.code = "SUB";
+      mods.damage_scale = 0.88;
+      mods.armor_pen_scale = 0.78;
+      mods.velocity_scale = 0.42;
+      mods.drag_scale = 1.15;
+      mods.wear_scale = 0.90;
+      mods.tracer_glow = false;
+      mods.is_subsonic = true;
+      break;
     case AmmoType::FMJ:
     default:
       mods.code = "FMJ";
@@ -279,6 +289,9 @@ AmmoBallisticModifiers ammoModifiers(AmmoType type) noexcept {
 }
 
 const char* ammoTypeLabel(AmmoType type) noexcept {
+  if (type == AmmoType::Subsonic) {
+    return "SUBSONIC";
+  }
   return ammoModifiers(type).code;
 }
 

@@ -16,6 +16,22 @@
 
 namespace shooter::net {
 
+namespace TacticalNetFlag {
+inline constexpr std::uint16_t kNone = 0u;
+inline constexpr std::uint16_t kAds = 1u << 0;
+inline constexpr std::uint16_t kFlashlight = 1u << 1;
+inline constexpr std::uint16_t kLaser = 1u << 2;
+inline constexpr std::uint16_t kBlindFire = 1u << 3;
+inline constexpr std::uint16_t kAutoPeek = 1u << 4;
+inline constexpr std::uint16_t kCantedSight = 1u << 5;
+inline constexpr std::uint16_t kOnLadder = 1u << 6;
+inline constexpr std::uint16_t kOnZipline = 1u << 7;
+inline constexpr std::uint16_t kScopingGlint = 1u << 8;
+inline constexpr std::uint16_t kSliding = 1u << 9;
+inline constexpr std::uint16_t kMounted = 1u << 10;
+inline constexpr std::uint16_t kDroneActive = 1u << 11;
+}  // namespace TacticalNetFlag
+
 struct ReplicatedEntityState {
   EntityId entity_id = kInvalidEntityId;
   Vec3 position{};
@@ -30,6 +46,11 @@ struct ReplicatedEntityState {
   std::uint16_t ammo_in_mag = 0;
   bool round_in_chamber = false;
   weapons::WeaponPhase weapon_phase = weapons::WeaponPhase::Ready;
+  // Step 15: compact replicated tactical pose & gear state (0 extra delta bytes when unchanged).
+  std::uint16_t tactical_flags = TacticalNetFlag::kNone;
+  std::int8_t lean_q = 0;             // [-100 .. +100] -> [-1.0 .. +1.0]
+  std::uint8_t peek_y_q = 0;          // [0 .. 255] -> [0.0 .. 0.60 m]
+  std::uint8_t active_weapon_id = 4;  // 1..7
 };
 
 struct WorldSnapshotPacket {
@@ -112,6 +133,9 @@ class AuthoritativeCellWorld {
     double bot_speed_mps = 4.5;
     bool bot_heading_to_b = true;
     bool throw_held_prev = false;
+    std::uint16_t tactical_flags = TacticalNetFlag::kNone;
+    std::int8_t lean_q = 0;
+    std::uint8_t peek_y_q = 0;
   };
 
   struct ShotFiredRecord {
@@ -145,6 +169,10 @@ class AuthoritativeCellWorld {
                                 std::uint8_t team_id = 1);
 
   void submitInput(EntityId player_id, const InputCmd& cmd);
+  void setPlayerTacticalState(EntityId player_id,
+                              std::uint16_t tactical_flags,
+                              std::int8_t lean_q = 0,
+                              std::uint8_t peek_y_q = 0) noexcept;
   void stepTick();
 
   [[nodiscard]] WorldSnapshotPacket buildSnapshotFor(EntityId viewer_id) const;

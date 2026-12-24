@@ -22,8 +22,10 @@ constexpr double kMaxOrbitPitchRad = 1.05;
 constexpr double kGridSnapXZ = 0.25;
 constexpr double kGridSnapY = 0.05;
 
-// Total number of ScenarioPropKind values (ExplosiveBarrel .. TacticalWindow).
-constexpr std::uint8_t kScenarioPropKindCount = 12u;
+// Total number of ScenarioPropKind values (ExplosiveBarrel .. Zipline).
+constexpr std::uint8_t kScenarioPropKindCount = 14u;
+// Highest accepted numeric `kind` value in persisted scenario JSON.
+constexpr int kScenarioPropKindMaxIndex = 13;
 
 [[nodiscard]] bool containsAttachment(const std::vector<AttachmentKind>& attachments,
                                       AttachmentKind kind) {
@@ -67,6 +69,10 @@ void addAttachmentUnique(std::vector<AttachmentKind>& attachments, AttachmentKin
       return "airdrop_pad";
     case ScenarioPropKind::TacticalWindow:
       return "tactical_window";
+    case ScenarioPropKind::Ladder:
+      return "ladder";
+    case ScenarioPropKind::Zipline:
+      return "zipline";
   }
   return "explosive_barrel";
 }
@@ -119,6 +125,14 @@ void addAttachmentUnique(std::vector<AttachmentKind>& attachments, AttachmentKin
   }
   if (text == "tactical_window") {
     out = ScenarioPropKind::TacticalWindow;
+    return true;
+  }
+  if (text == "ladder") {
+    out = ScenarioPropKind::Ladder;
+    return true;
+  }
+  if (text == "zipline") {
+    out = ScenarioPropKind::Zipline;
     return true;
   }
   return false;
@@ -591,7 +605,7 @@ class JsonParser {
 
 /**
  * Reads a scenario prop kind: either a symbolic key (for example `auto_turret`) or
- * an integer enum value in the closed range `0..11` (Step-12 / Step-14 brush payloads).
+ * an integer enum value in the closed range `0..13` (brush payloads).
  */
 [[nodiscard]] bool readScenarioPropKindField(const JsonValue& obj,
                                              ScenarioPropKind& out,
@@ -612,14 +626,16 @@ class JsonParser {
   if (v->type == JsonValue::Type::Number && std::isfinite(v->num_val)) {
     const double d = v->num_val;
     if (std::floor(d) == d && d >= 0.0 &&
-        d <= static_cast<double>(kScenarioPropKindCount - 1u)) {
+        d <= static_cast<double>(kScenarioPropKindMaxIndex)) {
       out = static_cast<ScenarioPropKind>(static_cast<std::uint8_t>(d));
       return true;
     }
-    why = ctx + ": numeric field 'kind' is out of range [0, 11]";
+    why = ctx + ": numeric field 'kind' is out of range [0, " +
+          std::to_string(kScenarioPropKindMaxIndex) + "]";
     return false;
   }
-  why = ctx + ": field 'kind' must be a prop name string or an integer in [0, 11]";
+  why = ctx + ": field 'kind' must be a prop name string or an integer in [0, " +
+        std::to_string(kScenarioPropKindMaxIndex) + "]";
   return false;
 }
 
@@ -855,6 +871,10 @@ const char* scenarioPropKindName(ScenarioPropKind kind) noexcept {
       return "AIRDROP PAD";
     case ScenarioPropKind::TacticalWindow:
       return "WINDOW COVER";
+    case ScenarioPropKind::Ladder:
+      return "LADDER";
+    case ScenarioPropKind::Zipline:
+      return "ZIPLINE";
   }
   return "UNKNOWN PROP";
 }

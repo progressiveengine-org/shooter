@@ -46,12 +46,15 @@
 #include "gameplay/map_editor_and_gunsmith.hpp"
 #include "gameplay/inventory_and_modes.hpp"
 #include "gameplay/mod_pack.hpp"
+#include "gameplay/online_raid_ux.hpp"
+#include "gameplay/optics_and_ballistics2.hpp"
 #include "gameplay/quests_and_factions.hpp"
 #include "gameplay/respawn_and_stealth.hpp"
 #include "gameplay/safe_zone_and_world.hpp"
 #include "gameplay/security_and_events.hpp"
 #include "gameplay/squad_and_tactical.hpp"
 #include "gameplay/tactical_movement.hpp"
+#include "gameplay/vertical_and_breach.hpp"
 #include "input/actionmap.h"
 #include "net/bitstream.hpp"
 #include "net/client_interp.hpp"
@@ -521,6 +524,8 @@ shooter::gameplay::AmmoType nextAmmoType(shooter::gameplay::AmmoType cur) noexce
     case shooter::gameplay::AmmoType::HP:
       return shooter::gameplay::AmmoType::Tracer;
     case shooter::gameplay::AmmoType::Tracer:
+      return shooter::gameplay::AmmoType::Subsonic;
+    case shooter::gameplay::AmmoType::Subsonic:
     default:
       return shooter::gameplay::AmmoType::FMJ;
   }
@@ -720,6 +725,16 @@ struct WebShooterApp {
   bool alt_key_down = false;
   bool alt_blind_fire_used = false;
   double blind_fire_kick_rad_ = 0.0;
+
+  // Step 15 state: Optics 2.0 (LPVO 1x-6x, 45-deg canted RDS, calibrated BDC reticle,
+  // barrel thermal heat), Vertical Traversal (ladders/ziplines), Optiwand snake cam,
+  // Squad Tactics AI 2.0 and Online Raid Lobby / Scoreboard / Radio Pings.
+  shooter::gameplay::OpticsBallisticsController optics_ctrl;
+  shooter::gameplay::VerticalAndBreachController vertical_ctrl;
+  shooter::ai::SquadTacticsCoordinator squad_ai2;
+  shooter::gameplay::OnlineRaidUxSystem online_ux;
+  std::vector<shooter::gameplay::ScopeGlintSource> active_glints;
+  bool rmb_down = false;
 
   // Step 6 tactical survival state: snapshot interpolation, squad pings, utility, mod pack.
   shooter::net::SnapshotInterpolator interpolator;
@@ -1706,6 +1721,8 @@ struct WebShooterApp {
     setupStep13Systems(spawn_pos);
     // Step 14: spawn fortified tactical concrete window frames and sync BVH + scene.
     setupStep14CoverWindows(spawn_pos);
+    // Step 15: reset Optics 2.0, ladders/ziplines, Optiwand, Squad AI 2.0 and Raid UX.
+    setupStep15Systems(spawn_pos, arena_floor_ys);
 
     squadmate_state = shooter::CharacterProxyState{};
     squadmate_state.entity_id = squadmate_entity_id;
@@ -1823,6 +1840,8 @@ struct WebShooterApp {
     setupStep13Systems(spawn_pos);
     // Step 14: spawn fortified tactical concrete window frames and sync BVH + scene.
     setupStep14CoverWindows(spawn_pos);
+    // Step 15: reset Optics 2.0, ladders/ziplines, Optiwand, Squad AI 2.0 and Raid UX.
+    setupStep15Systems(spawn_pos, arena_floor_ys);
 
     squadmate_state = shooter::CharacterProxyState{};
     squadmate_state.entity_id = squadmate_entity_id;
@@ -2008,6 +2027,23 @@ struct WebShooterApp {
         (void)cover_ctrl.addTacticalWindow(win, &tris, &director);
         bvh.build(std::move(tris));
         pe_scene.syncTacticalWindows(cover_ctrl.windows());
+        break;
+      }
+      case ScenarioPropKind::Ladder: {
+        (void)vertical_ctrl.addLadder(placed.position, 3.4, placed.yaw_rad, label);
+        pe_scene.syncVerticalRig(vertical_ctrl.ladders(), vertical_ctrl.ziplines());
+        break;
+      }
+      case ScenarioPropKind::Zipline: {
+        const shooter::Vec3 start_pos{placed.position.x,
+                                      placed.position.y + 2.4,
+                                      placed.position.z};
+        const shooter::Vec3 end_pos{
+            placed.position.x - std::sin(placed.yaw_rad) * 9.0,
+            placed.position.y + 1.2,
+            placed.position.z - std::cos(placed.yaw_rad) * 9.0};
+        (void)vertical_ctrl.addZipline(start_pos, end_pos, 12.5, 0.55, label);
+        pe_scene.syncVerticalRig(vertical_ctrl.ladders(), vertical_ctrl.ziplines());
         break;
       }
       default:
@@ -3004,7 +3040,7 @@ struct WebShooterApp {
       map_editor.cycleBrush();
     } else {
       const int cur = static_cast<int>(map_editor.activeBrush());
-      const int next = ((cur + delta) % 12 + 12) % 12;
+      const int next = ((cur + delta) % 14 + 14) % 14;
       map_editor.setBrush(static_cast<shooter::gameplay::ScenarioPropKind>(next));
     }
     hud_state.pushKillFeed(std::string("[EDITOR] BRUSH: ") +
@@ -3126,6 +3162,30 @@ struct WebShooterApp {
       map_editor_drag_active = true;
       map_editor_drag_last_x = px;
       map_editor_drag_last_y = py;
+    }
+  }
+
+  void handleLobbyScoreboardPointerDown(const fs::dom::Event& ev) {
+    const double px = ev.clientX;
+    const double py = ev.clientY;
+    const shooter::render::LobbyScoreboardLayout layout =
+        shooter::render::computeLobbyScoreboardLayout(hud_css_w, hud_css_h);
+    if (layout.btn_close.contains(px, py)) {
+      online_ux.setOverlayOpen(false);
+      playSfxTone("ui_click");
+      return;
+    }
+    for (int i = 0; i < 4; ++i) {
+      if (layout.btn_mode[i].contains(px, py)) {
+        selectLobbyMode(i);
+        return;
+      }
+    }
+    for (int i = 0; i < 5; ++i) {
+      if (layout.btn_ping[i].contains(px, py)) {
+        sendTacticalRadioPing(i);
+        return;
+      }
     }
   }
 
@@ -3630,6 +3690,22 @@ struct WebShooterApp {
                   std::to_string(cover_ctrl.windows().size()));
   }
 
+  /** Step 15: resets Optics 2.0, vertical ladders/ziplines, Optiwand, Squad AI 2.0 & Raid UX. */
+  void setupStep15Systems(const shooter::Vec3& spawn_pos,
+                          const std::vector<double>& floor_ys) {
+    optics_ctrl.reset();
+    squad_ai2.clear();
+    vertical_ctrl.clear();
+    vertical_ctrl.spawnDefaultVerticalRig(spawn_pos, floor_ys);
+    pe_scene.syncVerticalRig(vertical_ctrl.ladders(), vertical_ctrl.ziplines());
+    active_glints.clear();
+    online_ux.reset(map_label);
+    rmb_down = false;
+    fs::plat::log("[shooter_web] step15 ready: ladders=" +
+                  std::to_string(vertical_ctrl.ladders().size()) +
+                  " ziplines=" + std::to_string(vertical_ctrl.ziplines().size()));
+  }
+
   /** Advances Step-14 cover probing, context auto-peek, bore clearance & blind-fire. */
   void stepStep14Cover(double dt_s, bool ws_live) {
     (void)ws_live;
@@ -3660,6 +3736,351 @@ struct WebShooterApp {
       alt_blind_fire_used = true;
     }
     cover_ctrl.syncWindowGlassState(director);
+  }
+
+  /** Toggles the Step-15 Squad Lobby & Live Scoreboard overlay (`Quote` or DOM pill). */
+  void toggleLobbyScoreboard() {
+    online_ux.toggleOverlay();
+    const bool open = online_ux.lobby().overlay_open;
+    hud_state.pushKillFeed(open ? "[LOBBY] SQUAD LOBBY & SCOREBOARD OPEN"
+                                : "[LOBBY] SCOREBOARD CLOSED");
+    if (open) {
+      rmb_down = false;
+      action_map.clearHeldState();
+      if (fs::dom::pointerLockElement() == canvas) {
+        fs::dom::exitPointerLock();
+      }
+    }
+    playSfxTone("ui_click");
+  }
+
+  /** Selects the live online match mode (`0..3`) in the Squad Lobby. */
+  void selectLobbyMode(int mode_index) {
+    const int clamped = std::clamp(mode_index, 0, 3);
+    const auto mode = static_cast<shooter::gameplay::OnlineMatchMode>(clamped);
+    const std::string label = online_ux.selectMatchMode(mode);
+    hud_state.pushKillFeed("[LOBBY] MODE: " + label);
+    playSfxTone("ui_click");
+  }
+
+  /** Emits a 3D tactical radio ping (`0..4`) at the local operator aim point. */
+  void sendTacticalRadioPing(int kind_index) {
+    const int clamped = std::clamp(kind_index, 0, 4);
+    const auto kind = static_cast<shooter::gameplay::TacticalRadioPingKind>(clamped);
+    const shooter::Vec3 pos = localAimPoint();
+    const auto ping = online_ux.addRadioPing(
+        kind, local_player_id, player_callsign, pos);
+    hud_state.pushKillFeed(std::string("[RADIO] ") +
+                           shooter::gameplay::tacticalRadioPingLabel(ping.kind) +
+                           " PING SENT");
+    ensureExtendedCombatAudio();
+    playRadioClick(false);
+    playRadioClick(true);
+    playSfxTone("ui_click");
+  }
+
+  /** `U`: toggles Optiwand / snake-cam peeking under doors or around cover. */
+  void toggleOptiwandMode() {
+    const shooter::Vec3 pos = currentLocalPlayerPos();
+    const shooter::Vec3 eye{pos.x, pos.y + 1.62, pos.z};
+    std::string log_msg;
+    const bool ok = vertical_ctrl.toggleOptiwand(
+        pos,
+        eye,
+        static_cast<double>(yaw_rad),
+        cover_ctrl.state(),
+        &interactive_world,
+        bvh,
+        &log_msg);
+    if (!log_msg.empty()) {
+      hud_state.pushKillFeed(std::string("[OPTIWAND] ") + log_msg);
+    }
+    if (ok) {
+      playSfxTone("ui_click");
+    } else {
+      hud_state.pushKillFeed("[OPTIWAND] MOVE NEAR A CLOSED DOOR OR COVER CORNER");
+    }
+  }
+
+  /** `Shift + E`: boots the nearest closed door off its hinges and staggers hostiles. */
+  void executeDoorKickBreach() {
+    const shooter::Vec3 pos = currentLocalPlayerPos();
+    const auto outcome = vertical_ctrl.executeDoorBreach(
+        pos,
+        static_cast<double>(yaw_rad),
+        interactive_world,
+        isWsLive() ? nullptr : &server,
+        local_player_id);
+    if (!outcome.breached) {
+      hud_state.pushKillFeed("[BREACH] " + outcome.log_message);
+      return;
+    }
+    for (const shooter::EntityId id : outcome.staggered_entities) {
+      squad_ai2.staggerEntity(id, 2.6);
+    }
+    squad_ai2.pushStimulus(shooter::ai::AiSensoryStimulusKind::DoorBreach,
+                           outcome.door_pos, 24.0);
+    online_ux.addRadioPing(shooter::gameplay::TacticalRadioPingKind::Breach,
+                           local_player_id, player_callsign, outcome.door_pos);
+    hud_state.pushKillFeed("[BREACH] " + outcome.log_message);
+    pushRaidBanner("[BREACH] DOOR KICKED - FLASH AND CLEAR", 4.0);
+    addReplayMarker("breach", "DOOR KICKED", 2);
+    playSfxTone("barrel_boom");
+  }
+
+  /** `E`: attaches to or dismounts from a nearby ladder or zipline. */
+  bool tryVerticalTraversalInteract(const shooter::Vec3& player_pos) {
+    const shooter::weapons::WeaponState ws = activeLocalWeaponState();
+    std::string log_msg;
+    if (!vertical_ctrl.tryAttachOrDismount(player_pos, ws.weapon_id, &log_msg)) {
+      return false;
+    }
+    if (!log_msg.empty()) {
+      hud_state.pushKillFeed("[TRAVERSAL] " + log_msg);
+    }
+    playSfxTone("ui_click");
+    return true;
+  }
+
+  /** Advances Step-15 Optics 2.0, verticality, Optiwand, Squad AI 2.0 & Online Raid UX. */
+  void stepStep15Systems(const shooter::Vec3& player_pos,
+                         bool ws_live,
+                         double dt_s = shooter::kFixedDt) {
+    const shooter::weapons::WeaponState ws = activeLocalWeaponState();
+    const shooter::weapons::WeaponSpec& raw_spec = weaponSpecForId(ws.weapon_id);
+    const bool ads_held = action_map.isDown("ads");
+    const double ads_alpha = std::clamp(ws.ads_alpha, 0.0, 1.0);
+    const bool magnified = has_scope_4x &&
+                           (ws.weapon_id == 1u || ws.weapon_id == 3u ||
+                            ws.weapon_id == 4u || primary_weapon_id == 4u);
+    optics_ctrl.step(dt_s,
+                     raw_spec,
+                     ammo_type,
+                     hud_state.zeroing_m,
+                     magnified,
+                     ads_held);
+
+    const shooter::CharacterProxyState local_ch = currentCharacterCopy();
+    const double move_fwd = action_map.axis("move_forward");
+    const bool jump_pressed = action_map.wasPressed("jump");
+    const double stance_eye_h =
+        (local_ch.stance == shooter::Stance::Crouching)
+            ? 1.15
+            : ((local_ch.stance == shooter::Stance::Prone) ? 0.45 : 1.62);
+    const shooter::Vec3 player_eye{player_pos.x, player_pos.y + stance_eye_h, player_pos.z};
+    vertical_ctrl.step(dt_s,
+                       player_pos,
+                       static_cast<double>(yaw_rad),
+                       static_cast<double>(pitch_rad) + zeroing_pitch_offset_rad,
+                       move_fwd,
+                       jump_pressed,
+                       ws.weapon_id,
+                       cover_ctrl.state(),
+                       bvh,
+                       &interactive_world,
+                       ws_live ? nullptr : &server,
+                       &security_events,
+                       &gadgets,
+                       local_player_id);
+
+    // Override local position/velocity while climbing a ladder or riding a zipline.
+    if (vertical_ctrl.state().mode != shooter::gameplay::VerticalMoveMode::None) {
+      const shooter::Vec3 ov_pos = vertical_ctrl.state().override_position;
+      const shooter::Vec3 ov_vel = vertical_ctrl.state().override_velocity;
+      if (!ws_live) {
+        if (auto* slot = findLocalServerSlotMut()) {
+          slot->character.position = ov_pos;
+          slot->character.velocity = ov_vel;
+          slot->character.grounded = true;
+        }
+      }
+      applyLocalPredictedPosition(ov_pos);
+    }
+
+    // Build combatant list for Squad AI 2.0.
+    std::vector<shooter::CharacterProxyState> combatants;
+    if (ws_live && ws_client) {
+      combatants.push_back(local_ch);
+      for (const auto& re : ws_client->predicted().remoteEntities()) {
+        if (!re.alive) {
+          continue;
+        }
+        shooter::CharacterProxyState cs{};
+        cs.entity_id = re.entity_id;
+        cs.position = re.position;
+        cs.yaw_rad = re.yaw_rad;
+        cs.pitch_rad = re.pitch_rad;
+        cs.health = re.health;
+        cs.armor = re.armor;
+        cs.alive = re.alive;
+        cs.team_id = re.team_id;
+        combatants.push_back(cs);
+      }
+    } else {
+      for (const auto& slot : server.players()) {
+        combatants.push_back(slot.character);
+      }
+    }
+
+    const shooter::Vec3 look_dir = shooter::lookDirection(
+        static_cast<double>(yaw_rad),
+        static_cast<double>(pitch_rad) + zeroing_pitch_offset_rad);
+    const bool dark_env =
+        std::clamp(day_night.darkness() +
+                       interactive_world.floorPowerDarknessBonus(player_pos),
+                   0.0,
+                   1.0) > 0.52;
+    const bool in_safe = director.isInsideAnySafeZone(player_pos);
+    squad_ai2.step(dt_s,
+                   player_pos,
+                   look_dir,
+                   local_ch.alive,
+                   cover_ctrl.state().in_cover,
+                   in_safe,
+                   flashlight_on,
+                   laser_enabled,
+                   dark_env,
+                   combatants,
+                   bvh,
+                   local_player_id);
+
+    // Evaluate 3D sniper scope glints from scoping hostile bots.
+    active_glints.clear();
+    if (!ws_live) {
+      for (const auto& dir : squad_ai2.directives()) {
+        if (!dir.scoping_glint) {
+          continue;
+        }
+        const auto* slot = server.findPlayer(dir.entity_id);
+        if (slot == nullptr || !slot->character.alive) {
+          continue;
+        }
+        shooter::gameplay::ScopeGlintSource glint{};
+        glint.owner_id = dir.entity_id;
+        glint.eye_pos = slot->character.position + shooter::Vec3{0.0, 1.55, 0.0};
+        glint.aim_dir = shooter::normalized(dir.look_target - glint.eye_pos, look_dir);
+        glint.magnification = 4.0;
+        glint.hostile = true;
+        active_glints.push_back(glint);
+      }
+    }
+    optics_ctrl.updateScopeGlints(active_glints, player_eye, bvh, 0.92);
+
+    // Replicate local tactical flags into the authoritative world.
+    {
+      std::uint16_t flags = shooter::net::TacticalNetFlag::kNone;
+      if (ads_alpha > 0.30) {
+        flags |= shooter::net::TacticalNetFlag::kAds;
+      }
+      if (flashlight_on) {
+        flags |= shooter::net::TacticalNetFlag::kFlashlight;
+      }
+      if (laser_enabled) {
+        flags |= shooter::net::TacticalNetFlag::kLaser;
+      }
+      if (cover_ctrl.state().blind_fire_active) {
+        flags |= shooter::net::TacticalNetFlag::kBlindFire;
+      }
+      if (cover_ctrl.state().auto_peeking) {
+        flags |= shooter::net::TacticalNetFlag::kAutoPeek;
+      }
+      if (optics_ctrl.state().canted_alpha > 0.50) {
+        flags |= shooter::net::TacticalNetFlag::kCantedSight;
+      }
+      if (vertical_ctrl.state().mode == shooter::gameplay::VerticalMoveMode::ClimbingLadder) {
+        flags |= shooter::net::TacticalNetFlag::kOnLadder;
+      }
+      if (vertical_ctrl.state().mode == shooter::gameplay::VerticalMoveMode::RidingZipline) {
+        flags |= shooter::net::TacticalNetFlag::kOnZipline;
+      }
+      if (optics_ctrl.shouldShowScopeOverlay(ads_alpha, magnified)) {
+        flags |= shooter::net::TacticalNetFlag::kScopingGlint;
+      }
+      if (tactical_move.state().sliding) {
+        flags |= shooter::net::TacticalNetFlag::kSliding;
+      }
+      if (tactical_move.state().weapon_mounted) {
+        flags |= shooter::net::TacticalNetFlag::kMounted;
+      }
+      if (gadgets.drone().active) {
+        flags |= shooter::net::TacticalNetFlag::kDroneActive;
+      }
+      const std::int8_t lean_q = static_cast<std::int8_t>(std::clamp(
+          static_cast<int>(std::lround(tactical_move.state().lean_amount * 100.0)),
+          -100,
+          100));
+      const std::uint8_t peek_y_q = static_cast<std::uint8_t>(std::clamp(
+          static_cast<int>(std::lround(
+              (cover_ctrl.state().peek_eye_offset.y / 0.60) * 255.0)),
+          0,
+          255));
+      server.setPlayerTacticalState(local_player_id, flags, lean_q, peek_y_q);
+    }
+
+    // Step 15 3D scene synchronization.
+    pe_scene.syncScopeGlints(active_glints, player_eye, sim_time_s);
+    pe_scene.syncBotFlashlights(squad_ai2.directives(), combatants);
+    pe_scene.syncOptiwandAndRadioPings(vertical_ctrl.state().optiwand.marked_targets,
+                                       online_ux.radioPings(),
+                                       sim_time_s);
+
+    // Advance Online Raid UX (radio ping lifetimes) and update scoreboard rows.
+    online_ux.step(dt_s);
+    {
+      shooter::gameplay::ScoreboardRow local_row{};
+      local_row.entity_id = local_player_id;
+      local_row.callsign = player_callsign;
+      local_row.team_id = 0;
+      local_row.role_tag = "LEADER";
+      local_row.kills = local_kills;
+      local_row.deaths = local_deaths;
+      local_row.headshots = local_headshots;
+      local_row.assists = 0u;
+      local_row.ping_ms = ws_live ? static_cast<int>(std::lround(ws_client->measuredRttMs()))
+                                  : static_cast<int>(emulated_rtt_ms);
+      local_row.alive = local_ch.alive;
+      local_row.is_local = true;
+      online_ux.upsertScoreboardRow(local_row);
+
+      const auto& ally = squad_contracts.squadmate();
+      if (ally.active) {
+        shooter::gameplay::ScoreboardRow ally_row{};
+        ally_row.entity_id = ally.entity_id;
+        ally_row.callsign = ally.callsign;
+        ally_row.team_id = 0;
+        ally_row.role_tag = "ALLY";
+        ally_row.kills = 1u;
+        ally_row.deaths = 0u;
+        ally_row.ping_ms = 12;
+        ally_row.alive = ally.alive;
+        ally_row.is_local = false;
+        online_ux.upsertScoreboardRow(ally_row);
+      }
+
+      if (!ws_live) {
+        for (const auto& slot : server.players()) {
+          if (slot.character.entity_id == local_player_id) {
+            continue;
+          }
+          shooter::gameplay::ScoreboardRow bot_row{};
+          bot_row.entity_id = slot.character.entity_id;
+          if (slot.is_bot) {
+            bot_row.callsign = "BOT-" + std::to_string(slot.character.entity_id % 100u);
+            bot_row.team_id = 1;
+            bot_row.role_tag = "HOSTILE";
+            bot_row.kills = 0u;
+            bot_row.deaths = slot.character.alive ? 0u : 1u;
+            bot_row.headshots = 0u;
+            bot_row.assists = 0u;
+            bot_row.ping_ms = 0;
+            bot_row.alive = slot.character.alive;
+            bot_row.is_local = false;
+            online_ux.upsertScoreboardRow(bot_row);
+          }
+        }
+      }
+      online_ux.sortScoreboard();
+    }
   }
 
   /** Pushes the live hideout / craft / market rows into the 7-tab modal grid. */
@@ -3931,11 +4352,11 @@ struct WebShooterApp {
     syncStep13Buttons();
   }
 
-  /** `Backslash` / `Slash`: opens or closes the 5-sector Commo-Rose wheel. */
+  /** `Backslash` / `Slash`: opens or closes the 6-sector Commo-Rose wheel. */
   void toggleCommoRose() {
     commo_rose_open = !commo_rose_open;
     hud_state.pushKillFeed(commo_rose_open
-                               ? "[SQUAD] COMMO-ROSE OPEN - 1..5 ORDERS TO ALPHA-2"
+                               ? "[SQUAD] COMMO-ROSE OPEN - 1..6 ORDERS TO ALPHA-2"
                                : "[SQUAD] COMMO-ROSE CLOSED");
     if (commo_rose_open) {
       playRadioClick(false);
@@ -3945,16 +4366,17 @@ struct WebShooterApp {
     syncStep13Buttons();
   }
 
-  /** Issues order `index` (0..4) of the Commo-Rose to ALPHA-2 with a radio click. */
+  /** Issues order `index` (0..5) of the Commo-Rose to ALPHA-2 with a radio click. */
   void issueSquadOrder(int index) {
-    static const shooter::gameplay::SquadOrderKind kOrders[5] = {
+    static const shooter::gameplay::SquadOrderKind kOrders[6] = {
         shooter::gameplay::SquadOrderKind::Follow,
         shooter::gameplay::SquadOrderKind::HoldPosition,
         shooter::gameplay::SquadOrderKind::Assault,
         shooter::gameplay::SquadOrderKind::CoverSector,
         shooter::gameplay::SquadOrderKind::RevivePlayer,
+        shooter::gameplay::SquadOrderKind::BreachAndFlash,
     };
-    if (index < 0 || index > 4) {
+    if (index < 0 || index > 5) {
       return;
     }
     const std::string reply = squad_contracts.issueSquadOrder(
@@ -4278,6 +4700,23 @@ struct WebShooterApp {
                              0x88ddffu);
       addReplayMarker("ally", "ALPHA-2 ENGAGED", 1);
     }
+    if (squad_out.squadmate_threw_flash) {
+      pe_scene.vfx.spawnExplosion(squad_out.flash_target_pos, 3.2);
+      squad_ai2.pushStimulus(shooter::ai::AiSensoryStimulusKind::Gunshot,
+                             squad_out.flash_target_pos, 18.0);
+      if (!ws_live) {
+        for (const auto& slot : server.players()) {
+          if (!slot.character.alive || slot.character.team_id == 0 ||
+              slot.character.entity_id == local_player_id) {
+            continue;
+          }
+          if (shooter::distance(slot.character.position, squad_out.flash_target_pos) <= 7.5) {
+            squad_ai2.staggerEntity(slot.character.entity_id, 2.2);
+          }
+        }
+      }
+      addReplayMarker("ally", "ALPHA-2 BREACH & FLASH", 2);
+    }
     if (squad_out.player_revived_by_ally) {
       awaiting_ally_revive = false;
       ally_revive_window_s = 0.0;
@@ -4404,6 +4843,9 @@ struct WebShooterApp {
     return gadgets.binoculars().thermal_active;
   }
   [[nodiscard]] bool commoRoseOpen() const noexcept { return commo_rose_open; }
+  [[nodiscard]] bool lobbyScoreboardOpen() const noexcept {
+    return online_ux.lobby().overlay_open;
+  }
   [[nodiscard]] bool killhouseActive() const noexcept {
     return squad_contracts.killhouse().active;
   }
@@ -5469,7 +5911,7 @@ struct WebShooterApp {
             return;
           }
         }
-        // Step 13: the Commo-Rose owns 1..5 for instant ALPHA-2 orders.
+        // Step 13 + Step 15: the Commo-Rose owns 1..6 for instant ALPHA-2 orders.
         if (commo_rose_open) {
           const bool digit_code = (ev.code.size() == 6u &&
                                    ev.code.rfind("Digit", 0) == 0);
@@ -5477,12 +5919,18 @@ struct WebShooterApp {
                                     ev.code.rfind("Numpad", 0) == 0);
           if (digit_code || numpad_code) {
             const int order_index = ev.code.back() - '1';
-            if (order_index >= 0 && order_index <= 4) {
+            if (order_index >= 0 && order_index <= 5) {
               issueSquadOrder(order_index);
               ev.preventDefault();
               return;
             }
           }
+        }
+        // Step 15: Quote (`'`) toggles the Squad Lobby & Live Scoreboard overlay.
+        if (ev.code == "Quote" || ev.code == "IntlBackslash") {
+          toggleLobbyScoreboard();
+          ev.preventDefault();
+          return;
         }
         // Step 12: Q holds Lean Left; E tap interacts, E hold (>0.16 s) leans right.
         if (ev.code == "KeyQ") {
@@ -5491,6 +5939,12 @@ struct WebShooterApp {
           return;
         }
         if (ev.code == "KeyE") {
+          // Step 15: Shift+E executes a violent Door Kick Breach.
+          if (ev.shiftKey) {
+            executeDoorKickBreach();
+            ev.preventDefault();
+            return;
+          }
           e_key_down = true;
           e_key_down_time_s = sim_time_s;
           e_lean_hold_s = 0.0;
@@ -5637,9 +6091,23 @@ struct WebShooterApp {
           toggleNvg();
         } else if (ev.code == "KeyY") {
           cycleAmmoType();
-        } else if (ev.code == "PageDown" || ev.code == "BracketLeft") {
+        } else if (ev.code == "KeyU") {
+          toggleOptiwandMode();
+        } else if (ev.code == "PageDown") {
+          const double z = optics_ctrl.adjustZoom(-1);
+          char zb[48];
+          std::snprintf(zb, sizeof(zb), "[OPTIC] LPVO %.1fx", z);
+          hud_state.pushKillFeed(zb);
+          playSfxTone("ui_click");
+        } else if (ev.code == "PageUp") {
+          const double z = optics_ctrl.adjustZoom(+1);
+          char zb[48];
+          std::snprintf(zb, sizeof(zb), "[OPTIC] LPVO %.1fx", z);
+          hud_state.pushKillFeed(zb);
+          playSfxTone("ui_click");
+        } else if (ev.code == "BracketLeft") {
           cycleZeroing(-1);
-        } else if (ev.code == "PageUp" || ev.code == "BracketRight") {
+        } else if (ev.code == "BracketRight") {
           cycleZeroing(1);
         } else if (ev.code == "KeyJ") {
           toggleLaser();
@@ -5685,6 +6153,15 @@ struct WebShooterApp {
           show_hitboxes = !show_hitboxes;
           hud_state.pushKillFeed(show_hitboxes ? "[ALL] HITBOXES: ON" : "[ALL] HITBOXES: OFF");
         } else if (ev.code == "KeyT") {
+          // Step 15: T while ADS toggles the 45-degree canted backup red-dot.
+          if (rmb_down || action_map.isDown("ads")) {
+            const bool canted = optics_ctrl.toggleCantedSight();
+            hud_state.pushKillFeed(canted ? "[OPTIC] 45 DEG CANTED RDS ON"
+                                          : "[OPTIC] CANTED RDS STOWED");
+            playSfxTone("ui_click");
+            ev.preventDefault();
+            return;
+          }
           if (alife_initialized) {
             alife_enabled = true;
             const std::uint32_t target_node =
@@ -5704,6 +6181,8 @@ struct WebShooterApp {
         } else if (ev.code == "Escape") {
           if (replay_open) {
             toggleReplayViewer();
+          } else if (online_ux.lobby().overlay_open) {
+            online_ux.setOverlayOpen(false);
           } else if (commo_rose_open) {
             toggleCommoRose();
           } else if (hud_state.inventory_open) {
@@ -5769,6 +6248,11 @@ struct WebShooterApp {
 
     auto on_pointer_down = [this](fs::dom::Event& ev) {
       unlockAudio();
+      if (online_ux.lobby().overlay_open) {
+        handleLobbyScoreboardPointerDown(ev);
+        ev.preventDefault();
+        return;
+      }
       if (hud_state.inventory_open) {
         handleInventoryPointerDown(ev);
         ev.preventDefault();
@@ -5827,6 +6311,9 @@ struct WebShooterApp {
       if (fs::dom::pointerLockElement() != canvas) {
         canvas.requestPointerLock();
       }
+      if (ev.button == 2) {
+        rmb_down = true;
+      }
       action_map.feedMouseButton(ev.button, true);
       ev.preventDefault();
     };
@@ -5835,10 +6322,31 @@ struct WebShooterApp {
       orbit_drag_active = false;
       gunsmith_drag_active = false;
       map_editor_drag_active = false;
+      if (ev.button == 2) {
+        rmb_down = false;
+      }
       action_map.feedMouseButton(ev.button, false);
     };
 
+    auto on_wheel = [this](fs::dom::Event& ev) {
+      if (isTextInputFocused() || online_ux.lobby().overlay_open) {
+        return;
+      }
+      if (fs::dom::pointerLockElement() == canvas &&
+          (rmb_down || action_map.isDown("ads"))) {
+        const int steps = (ev.deltaY < 0.0) ? 1 : -1;
+        const double z = optics_ctrl.adjustZoom(steps);
+        char zb[48];
+        std::snprintf(zb, sizeof(zb), "[OPTIC] LPVO %.1fx", z);
+        hud_state.pushKillFeed(zb);
+        ev.preventDefault();
+      }
+    };
+
     auto on_pointer_move = [this](fs::dom::Event& ev) {
+      if (online_ux.lobby().overlay_open) {
+        return;
+      }
       if (hud_state.inventory_open) {
         const shooter::render::InventoryModalLayout layout =
             shooter::render::computeInventoryModalLayout(hud_css_w, hud_css_h);
@@ -5936,6 +6444,7 @@ struct WebShooterApp {
     fs::dom::window().on("keyup", on_keyup);
     fs::dom::window().on("pointerup", on_pointer_up);
     fs::dom::window().on("pointermove", on_pointer_move);
+    fs::dom::window().on("wheel", on_wheel, fs::dom::El::Options{});
     fs::dom::window().on("blur", [this](fs::dom::Event&) {
       action_map.clearHeldState();
       // Step 12: release lean holds so the camera never stays rolled after tabbing away.
@@ -5944,6 +6453,7 @@ struct WebShooterApp {
       e_lean_hold_s = 0.0;
       alt_key_down = false;
       alt_blind_fire_used = false;
+      rmb_down = false;
       tactical_move.setLeanTarget(0.0);
     });
     fs::dom::document().on("pointerlockchange", [this](fs::dom::Event&) {
@@ -5954,6 +6464,7 @@ struct WebShooterApp {
         e_lean_hold_s = 0.0;
         alt_key_down = false;
         alt_blind_fire_used = false;
+        rmb_down = false;
         tactical_move.setLeanTarget(0.0);
       }
     });
@@ -6643,6 +7154,7 @@ struct WebShooterApp {
     }
     stepTacticalMovement(dt_s, ws_live);
     stepStep14Cover(dt_s, ws_live);
+    stepStep15Systems(player_pos, ws_live, dt_s);
     if (mag_check_hold_s > 0.0) {
       mag_check_hold_s = std::max(0.0, mag_check_hold_s - dt_s);
     }
@@ -6700,7 +7212,10 @@ struct WebShooterApp {
             pushRaidBanner("[RAID] AIRDROP LOOTED");
             playSfxTone("ui_click");
           } else {
-            searchNearestCrateOrPickupLoot(player_pos);
+            // Step 15: check ladder / zipline traversal before crates and floor loot.
+            if (!tryVerticalTraversalInteract(player_pos)) {
+              searchNearestCrateOrPickupLoot(player_pos);
+            }
           }
         }
       }
@@ -7245,6 +7760,8 @@ struct WebShooterApp {
         if (s.shooter_id == local_player_id) {
           const bool is_blind = cst.blind_fire_active;
           weapon_viewmodel.triggerShot(true);
+          // Step 15: barrel and suppressor thermal heat buildup + mirage sway.
+          optics_ctrl.onShotFired(s.weapon_id, has_suppressor);
           if (is_blind) {
             muzzle_vis = cover_ctrl.effectiveMuzzleOrigin(eye_pos, aim_dir, right_dir);
             blind_fire_kick_rad_ =
@@ -8572,7 +9089,9 @@ struct WebShooterApp {
   }
 
   void drawScope4xOverlay(fs::Ctx2D& g, int w, int h) {
-    if (!hud_state.scope_4x_overlay || hud_state.inventory_open || hud_state.player_dead) {
+    if (!hud_state.scope_4x_overlay || hud_state.inventory_open || hud_state.player_dead ||
+        vertical_ctrl.state().optiwand.mode != shooter::gameplay::OptiwandMode::Inactive ||
+        online_ux.lobby().overlay_open) {
       return;
     }
     const double sw = static_cast<double>(w);
@@ -8580,8 +9099,10 @@ struct WebShooterApp {
     const double cx = sw * 0.5;
     const double cy = sh * 0.5;
     const double lens_r = std::min(sw, sh) * 0.43;
+    const auto& ost = optics_ctrl.state();
+    const double zoom_val = std::clamp(ost.current_zoom, 1.0, 6.0);
 
-    // Dark vignette outside the circular optical lens.
+    // Dark vignette outside the circular optical lens (CW rect + CCW inner arc = transparent lens).
     g.save();
     g.fillStyle("rgba(4, 7, 6, 0.94)");
     g.beginPath();
@@ -8641,12 +9162,40 @@ struct WebShooterApp {
     g.lineTo(cx, cy + post_gap);
     g.stroke();
 
+    // Step 15: calibrated ballistic BDC elevation stadia ladder from live quadratic-drag solve.
+    const double mrad_to_px = (lens_r * 0.36) / std::max(1.0, 4.5 / std::max(1.0, zoom_val / 4.0));
+    if (!ost.reticle_drops.empty()) {
+      for (const auto& tick : ost.reticle_drops) {
+        const double drop_px = std::clamp(tick.drop_mrad * mrad_to_px, -post_gap * 2.0, post_gap * 2.0);
+        const double ty = cy + drop_px;
+        const double half_w = tick.is_zero_mark ? 16.0 : 9.0;
+        g.strokeStyle(tick.is_zero_mark ? "rgba(248, 76, 64, 0.94)" : "rgba(24, 30, 26, 0.90)");
+        g.lineWidth(tick.is_zero_mark ? 1.8 : 1.2);
+        g.beginPath();
+        g.moveTo(cx - half_w, ty);
+        g.lineTo(cx + half_w, ty);
+        g.stroke();
+        if (tick.is_zero_mark) {
+          g.beginPath();
+          g.arc(cx, ty, 2.3, 0.0, kPi * 2.0, false);
+          g.fillStyle("rgba(248, 68, 58, 0.95)");
+          g.fill();
+        }
+        if (std::abs(tick.drop_mrad) > 0.15) {
+          g.font("600 7.5px ui-monospace, monospace");
+          g.textAlign("left");
+          g.textBaseline("middle");
+          g.fillStyle(tick.is_zero_mark ? "rgba(252, 120, 108, 0.92)" : "rgba(24, 30, 26, 0.82)");
+          g.fillText(std::to_string(static_cast<int>(std::lround(tick.distance_m))) + "m",
+                     cx + half_w + 4.0, ty);
+        }
+      }
+    }
+
+    // Horizontal windage MILDOT ticks.
     g.fillStyle("rgba(16, 20, 18, 0.94)");
     for (int i = 1; i <= 4; ++i) {
       const double d = static_cast<double>(i) * (lens_r * 0.062);
-      g.beginPath();
-      g.arc(cx, cy + d, 2.1, 0.0, kPi * 2.0, false);
-      g.fill();
       g.beginPath();
       g.arc(cx - d, cy, 1.8, 0.0, kPi * 2.0, false);
       g.fill();
@@ -8674,14 +9223,58 @@ struct WebShooterApp {
     g.arc(cx, cy, lens_r - 4.0, 0.0, kPi * 2.0, false);
     g.stroke();
 
-    // Scope telemetry label.
-    g.font("700 10px ui-monospace, monospace");
-    g.textAlign("center");
-    g.textBaseline("middle");
-    g.fillStyle("rgba(242, 214, 138, 0.92)");
-    g.fillText("4X OPTICAL SCOPE  |  MIL-DOT RETICLE  |  SHIFT HOLD BREATH",
-               cx, cy + lens_r + 20.0);
-    g.textAlign("left");
+    // Live LPVO zoom readout + ammo/SUBSONIC badge + thermal barrel heat bar.
+    {
+      char lpvo_buf[64];
+      std::snprintf(lpvo_buf, sizeof(lpvo_buf), "LPVO %.1fx  |  %s Z%dm",
+                    zoom_val, hud_state.ammo_type_label.c_str(),
+                    static_cast<int>(std::lround(hud_state.zeroing_m)));
+      g.font("700 10px ui-monospace, monospace");
+      g.textAlign("center");
+      g.textBaseline("middle");
+      g.fillStyle("rgba(242, 214, 138, 0.94)");
+      g.fillText(lpvo_buf, cx, cy + lens_r + 20.0);
+
+      if (ost.subsonic_active) {
+        g.fillStyle("rgba(20, 26, 34, 0.92)");
+        g.beginPath();
+        g.roundRect(cx - 52.0, cy - lens_r + 14.0, 104.0, 18.0, 4.0);
+        g.fill();
+        g.strokeStyle("rgba(112, 214, 248, 0.90)");
+        g.lineWidth(1.1);
+        g.beginPath();
+        g.roundRect(cx - 52.0, cy - lens_r + 14.0, 104.0, 18.0, 4.0);
+        g.stroke();
+        g.fillStyle("rgba(186, 236, 255, 0.98)");
+        g.fillText("SUBSONIC", cx, cy - lens_r + 23.5);
+      }
+
+      // Compact thermal barrel heat gauge inside lower-left lens margin.
+      const double hx = cx - 92.0;
+      const double hy = cy + lens_r - 24.0;
+      g.fillStyle("rgba(10, 16, 14, 0.82)");
+      g.beginPath();
+      g.roundRect(hx, hy, 184.0, 14.0, 3.0);
+      g.fill();
+      g.fillStyle("rgba(255, 255, 255, 0.14)");
+      g.beginPath();
+      g.roundRect(hx + 52.0, hy + 4.5, 124.0, 5.0, 2.0);
+      g.fill();
+      const double heat = std::clamp(ost.barrel_heat, 0.0, 1.0);
+      if (heat > 0.01) {
+        g.fillStyle(heat > 0.72 ? "rgba(248, 86, 58, 0.96)"
+                                : (heat > 0.40 ? "rgba(244, 184, 64, 0.96)"
+                                               : "rgba(112, 216, 164, 0.92)"));
+        g.beginPath();
+        g.roundRect(hx + 52.0, hy + 4.5, std::max(2.0, 124.0 * heat), 5.0, 2.0);
+        g.fill();
+      }
+      g.font("700 7.5px ui-monospace, monospace");
+      g.textAlign("left");
+      g.fillStyle("rgba(208, 224, 204, 0.94)");
+      g.fillText("HEAT", hx + 6.0, hy + 7.5);
+      g.textAlign("left");
+    }
   }
 
   void drawSafeZoneBanner(fs::Ctx2D& g, int w, int h) {
@@ -10927,7 +11520,7 @@ struct WebShooterApp {
       g.textAlign("left");
     }
 
-    // 7) Commo-Rose: five 72-degree order sectors around a radio dial.
+    // 7) Commo-Rose: six 60-degree order sectors around a radio dial.
     if (commo_rose_open) {
       const double cx = fw * 0.5;
       const double cy = fh * 0.5;
@@ -10937,24 +11530,26 @@ struct WebShooterApp {
       g.fillStyle("rgba(6, 9, 8, 0.44)");
       g.fillRect(0.0, 0.0, fw, fh);
 
-      static const char* const kOrderHotkey[5] = {"1", "2", "3", "4", "5"};
-      static const char* const kOrderLabel[5] = {
-          "FOLLOW", "HOLD", "ASSAULT", "COVER", "REVIVE"};
-      static const shooter::gameplay::SquadOrderKind kRoseOrder[5] = {
+      static const char* const kOrderHotkey[6] = {"1", "2", "3", "4", "5", "6"};
+      static const char* const kOrderLabel[6] = {
+          "FOLLOW", "HOLD", "ASSAULT", "COVER", "REVIVE", "BREACH+FLASH"};
+      static const shooter::gameplay::SquadOrderKind kRoseOrder[6] = {
           shooter::gameplay::SquadOrderKind::Follow,
           shooter::gameplay::SquadOrderKind::HoldPosition,
           shooter::gameplay::SquadOrderKind::Assault,
           shooter::gameplay::SquadOrderKind::CoverSector,
-          shooter::gameplay::SquadOrderKind::RevivePlayer};
+          shooter::gameplay::SquadOrderKind::RevivePlayer,
+          shooter::gameplay::SquadOrderKind::BreachAndFlash};
       const auto& ally = squad_contracts.squadmate();
 
-      for (int i = 0; i < 5; ++i) {
-        const double a0 = -kPi * 0.5 + static_cast<double>(i) * (2.0 * kPi / 5.0);
-        const double a1 = a0 + (2.0 * kPi / 5.0);
+      for (int i = 0; i < 6; ++i) {
+        const double a0 = -kPi * 0.5 + static_cast<double>(i) * (2.0 * kPi / 6.0);
+        const double a1 = a0 + (2.0 * kPi / 6.0);
         const bool active = (ally.order == kRoseOrder[i]);
-        const int sr = active ? 126 : 96;
-        const int sg = active ? 244 : 224;
-        const int sb = active ? 176 : 244;
+        const bool is_breach = (i == 5);
+        const int sr = active ? 126 : (is_breach ? 248 : 96);
+        const int sg = active ? 244 : (is_breach ? 178 : 224);
+        const int sb = active ? 176 : (is_breach ? 72 : 244);
 
         g.fillStyle(rgbaCss(sr, sg, sb, active ? 0.30 : 0.16));
         g.beginPath();
@@ -10978,9 +11573,9 @@ struct WebShooterApp {
         g.textBaseline("middle");
         g.fillStyle(rgbaCss(sr, sg, sb, 0.98));
         g.fillText(kOrderHotkey[i], lx, ly - 7.0);
-        g.font("600 8px ui-monospace, monospace");
+        g.font(is_breach ? "700 7px ui-monospace, monospace" : "600 8px ui-monospace, monospace");
         g.fillStyle("rgba(226, 236, 216, 0.94)");
-        g.fillText(kOrderLabel[i], lx, ly + 6.0);
+        g.fillText(kOrderLabel[i], lx, ly + 6.0, 76.0);
       }
 
       g.fillStyle("rgba(12, 20, 18, 0.94)");
@@ -10999,7 +11594,7 @@ struct WebShooterApp {
       g.fillText("COMMO-ROSE", cx, cy - 8.0);
       g.font("600 7.5px ui-monospace, monospace");
       g.fillStyle("rgba(160, 190, 174, 0.94)");
-      g.fillText("1..5 ORDER | [/] CLOSE", cx, cy + 6.0);
+      g.fillText("1..6 ORDER | [/] CLOSE", cx, cy + 6.0);
       g.textAlign("left");
     }
 
@@ -11075,7 +11670,9 @@ struct WebShooterApp {
     const bool hide_gameplay =
         gadgets.drone().active || gadgets.binoculars().active || replay_open ||
         gunsmith_inspect.active || map_editor.isEnabled() ||
-        hud_state.inventory_open || hud_state.player_dead;
+        hud_state.inventory_open || hud_state.player_dead ||
+        online_ux.lobby().overlay_open ||
+        (vertical_ctrl.state().optiwand.mode != shooter::gameplay::OptiwandMode::Inactive);
     if (hide_gameplay) {
       return;
     }
@@ -11241,12 +11838,443 @@ struct WebShooterApp {
     }
   }
 
+  /** Step 15 HUD pass: canted micro RDS, Optiwand fiber-optic viewfinder + tags,
+   *  Squad AI 2.0 radio callout, vertical traversal chip, 3D radio pings and Lobby/Scoreboard. */
+  void drawStep15Hud(fs::Ctx2D& g, int w, int h) {
+    const double fw = static_cast<double>(w);
+    const double fh = static_cast<double>(h);
+    const double cx = fw * 0.5;
+    const double cy = fh * 0.5;
+    const bool hide_gameplay =
+        gadgets.drone().active || gadgets.binoculars().active || replay_open ||
+        gunsmith_inspect.active || map_editor.isEnabled() ||
+        hud_state.inventory_open || hud_state.player_dead;
+    const auto& ost = optics_ctrl.state();
+    const auto& vst = vertical_ctrl.state();
+    const bool optiwand_active =
+        (vst.optiwand.mode != shooter::gameplay::OptiwandMode::Inactive);
+    const bool show_lobby = online_ux.lobby().overlay_open;
+
+    // 1) Optiwand / Snake-Cam fiber-optic viewfinder (CCW inner arc = transparent center lens).
+    if (!hide_gameplay && optiwand_active) {
+      const double lens_r = std::max(72.0, std::min(fw, fh) * 0.34);
+      g.save();
+      g.fillStyle("rgba(3, 6, 5, 0.96)");
+      g.beginPath();
+      g.rect(0.0, 0.0, fw, fh);
+      g.arc(cx, cy, lens_r, 0.0, kPi * 2.0, true);
+      g.fill();
+      g.restore();
+
+      // Fiber-optic bezel and crosshair ticks.
+      g.strokeStyle("rgba(62, 196, 184, 0.88)");
+      g.lineWidth(2.6);
+      g.beginPath();
+      g.arc(cx, cy, lens_r, 0.0, kPi * 2.0, false);
+      g.stroke();
+      g.strokeStyle("rgba(180, 248, 240, 0.72)");
+      g.lineWidth(1.2);
+      g.beginPath();
+      g.moveTo(cx - 18.0, cy);
+      g.lineTo(cx + 18.0, cy);
+      g.moveTo(cx, cy - 18.0);
+      g.lineTo(cx, cy + 18.0);
+      g.stroke();
+
+      g.font("700 10px ui-monospace, monospace");
+      g.textAlign("center");
+      g.textBaseline("middle");
+      g.fillStyle("rgba(164, 246, 238, 0.96)");
+      const std::string wand_hdr =
+          "OPTIWAND [U]  |  " +
+          (vst.optiwand.status_label.empty() ? std::string("PEEKING")
+                                             : vst.optiwand.status_label);
+      g.fillText(wand_hdr, cx, cy + lens_r + 18.0, fw - 40.0);
+      g.textAlign("left");
+    }
+
+    // 2) Optiwand tagged 3D diamonds (visible during & for 12s after peeking).
+    if (!hide_gameplay && !vst.optiwand.marked_targets.empty()) {
+      for (const auto& tag : vst.optiwand.marked_targets) {
+        double tx = 0.0;
+        double ty = 0.0;
+        if (!projectWorldToHud(tag.position, tx, ty)) {
+          continue;
+        }
+        const int cr = tag.is_gadget ? 248 : 96;
+        const int cg = tag.is_gadget ? 188 : 232;
+        const int cb = tag.is_gadget ? 72 : 252;
+        const double pulse = 0.78 + 0.22 * std::sin(sim_time_s * 10.0);
+        const double r = 8.5;
+        g.fillStyle(rgbaCss(cr, cg, cb, 0.24 * pulse));
+        g.beginPath();
+        g.moveTo(tx, ty - r);
+        g.lineTo(tx + r, ty);
+        g.lineTo(tx, ty + r);
+        g.lineTo(tx - r, ty);
+        g.closePath();
+        g.fill();
+        g.strokeStyle(rgbaCss(cr, cg, cb, 0.96));
+        g.lineWidth(1.6);
+        g.stroke();
+
+        g.font("700 8px ui-monospace, monospace");
+        g.textAlign("center");
+        g.textBaseline("bottom");
+        g.fillStyle(rgbaCss(cr, cg, cb, 0.98));
+        const double dist = shooter::distance(currentLocalPlayerPos(), tag.position);
+        char tag_buf[64];
+        std::snprintf(tag_buf, sizeof(tag_buf), "%s %.0fm",
+                      tag.label.empty() ? "TAG" : tag.label.c_str(), dist);
+        g.fillText(tag_buf, tx, ty - r - 2.0);
+        g.textAlign("left");
+      }
+    }
+
+    // 3) 45-degree Canted Backup Red-Dot micro sight picture when canted is active.
+    if (!hide_gameplay && ost.canted_alpha > 0.50 && hud_state.ads_alpha > 0.35 &&
+        !hud_state.scope_4x_overlay) {
+      const double r = 24.0;
+      g.strokeStyle("rgba(10, 14, 12, 0.82)");
+      g.lineWidth(3.0);
+      g.beginPath();
+      g.arc(cx, cy, r, 0.0, kPi * 2.0, false);
+      g.stroke();
+      g.strokeStyle("rgba(242, 98, 78, 0.92)");
+      g.lineWidth(1.4);
+      g.beginPath();
+      g.arc(cx, cy, r, 0.0, kPi * 2.0, false);
+      g.stroke();
+      g.fillStyle("rgba(255, 64, 52, 0.98)");
+      g.beginPath();
+      g.arc(cx, cy, 2.6, 0.0, kPi * 2.0, false);
+      g.fill();
+
+      g.font("700 8.5px ui-monospace, monospace");
+      g.textAlign("center");
+      g.textBaseline("middle");
+      g.fillStyle("rgba(255, 178, 154, 0.96)");
+      g.fillText("[45 DEG RDS]", cx, cy + r + 14.0);
+      g.textAlign("left");
+    }
+
+    // 4) Squad AI 2.0 enemy radio callout subtitle strip & vertical traversal status chip.
+    if (!hide_gameplay && !online_ux.lobby().overlay_open) {
+      const std::string callout = squad_ai2.latestCalloutText();
+      if (!callout.empty()) {
+        g.font("700 10px ui-monospace, monospace");
+        const std::string line = "[RADIO HOSTILE] " + callout;
+        const double tw = g.measureText(line).width;
+        const double pw = std::min(fw - 24.0, tw + 24.0);
+        const double ph = 22.0;
+        const double px = (fw - pw) * 0.5;
+        const double py = std::max(64.0, fh * 0.5 - 156.0);
+        g.fillStyle("rgba(24, 12, 12, 0.86)");
+        g.beginPath();
+        g.roundRect(px, py, pw, ph, 4.0);
+        g.fill();
+        g.strokeStyle("rgba(248, 112, 96, 0.88)");
+        g.lineWidth(1.1);
+        g.beginPath();
+        g.roundRect(px, py, pw, ph, 4.0);
+        g.stroke();
+        g.textAlign("center");
+        g.textBaseline("middle");
+        g.fillStyle("rgba(255, 214, 200, 0.98)");
+        g.fillText(line, cx, py + ph * 0.5 + 0.5, pw - 12.0);
+        g.textAlign("left");
+      }
+
+      if (vst.mode == shooter::gameplay::VerticalMoveMode::ClimbingLadder) {
+        const char* lbl = "[LADDER] W/S CLIMB  |  [SPACE] JUMP OFF";
+        g.font("700 9px ui-monospace, monospace");
+        const double tw = g.measureText(lbl).width + 18.0;
+        const double px = cx - tw * 0.5;
+        const double py = cy + 98.0;
+        g.fillStyle("rgba(14, 28, 24, 0.88)");
+        g.beginPath();
+        g.roundRect(px, py, tw, 20.0, 4.0);
+        g.fill();
+        g.strokeStyle("rgba(112, 228, 192, 0.92)");
+        g.lineWidth(1.1);
+        g.stroke();
+        g.textAlign("center");
+        g.textBaseline("middle");
+        g.fillStyle("rgba(198, 250, 232, 0.98)");
+        g.fillText(lbl, cx, py + 10.5);
+        g.textAlign("left");
+      } else if (vst.mode == shooter::gameplay::VerticalMoveMode::RidingZipline) {
+        const char* lbl = vst.one_handed_fire_allowed
+                              ? "[ZIPLINE 1H FIRE]  |  [SPACE] DROP"
+                              : "[ZIPLINE] STOW TWO-HAND  |  [SPACE] DROP";
+        g.font("700 9px ui-monospace, monospace");
+        const double tw = g.measureText(lbl).width + 18.0;
+        const double px = cx - tw * 0.5;
+        const double py = cy + 98.0;
+        g.fillStyle("rgba(16, 26, 34, 0.88)");
+        g.beginPath();
+        g.roundRect(px, py, tw, 20.0, 4.0);
+        g.fill();
+        g.strokeStyle("rgba(108, 212, 248, 0.92)");
+        g.lineWidth(1.1);
+        g.stroke();
+        g.textAlign("center");
+        g.textBaseline("middle");
+        g.fillStyle("rgba(198, 238, 255, 0.98)");
+        g.fillText(lbl, cx, py + 10.5);
+        g.textAlign("left");
+      }
+    }
+
+    // 5) 3D Tactical Radio Ping markers projected into the viewport.
+    if (!hide_gameplay && !online_ux.lobby().overlay_open) {
+      const shooter::Vec3 local_pos = currentLocalPlayerPos();
+      for (const auto& ping : online_ux.radioPings()) {
+        double px = 0.0;
+        double py = 0.0;
+        if (!projectWorldToHud(ping.position, px, py)) {
+          continue;
+        }
+        int pr = 248;
+        int pg = 96;
+        int pb = 92;
+        switch (ping.kind) {
+          case shooter::gameplay::TacticalRadioPingKind::Enemy:
+            pr = 248; pg = 92; pb = 86;
+            break;
+          case shooter::gameplay::TacticalRadioPingKind::Sniper:
+            pr = 248; pg = 182; pb = 64;
+            break;
+          case shooter::gameplay::TacticalRadioPingKind::Breach:
+            pr = 244; pg = 128; pb = 54;
+            break;
+          case shooter::gameplay::TacticalRadioPingKind::Extract:
+            pr = 96; pg = 224; pb = 168;
+            break;
+          case shooter::gameplay::TacticalRadioPingKind::NeedHelp:
+            pr = 112; pg = 196; pb = 252;
+            break;
+        }
+        const double fade = std::clamp(1.0 - ping.age_s / std::max(0.5, ping.lifetime_s), 0.15, 1.0);
+        const double r = 8.0;
+        g.fillStyle(rgbaCss(pr, pg, pb, 0.26 * fade));
+        g.beginPath();
+        g.moveTo(px, py - r * 1.5);
+        g.lineTo(px + r, py);
+        g.lineTo(px, py + r);
+        g.lineTo(px - r, py);
+        g.closePath();
+        g.fill();
+        g.strokeStyle(rgbaCss(pr, pg, pb, 0.96 * fade));
+        g.lineWidth(1.5);
+        g.stroke();
+
+        const double dist = shooter::distance(local_pos, ping.position);
+        char pbuf[64];
+        std::snprintf(pbuf, sizeof(pbuf), "%s %.0fm",
+                      shooter::gameplay::tacticalRadioPingLabel(ping.kind), dist);
+        g.font("700 8px ui-monospace, monospace");
+        g.textAlign("center");
+        g.textBaseline("bottom");
+        g.fillStyle(rgbaCss(pr, pg, pb, 0.98 * fade));
+        g.fillText(pbuf, px, py - r * 1.5 - 2.0);
+        g.textAlign("left");
+      }
+    }
+
+    // 6) Clean clickable Canvas2D Squad Lobby & Live Scoreboard overlay.
+    if (show_lobby) {
+      const shooter::render::LobbyScoreboardLayout layout =
+          shooter::render::computeLobbyScoreboardLayout(w, h);
+      g.fillStyle("rgba(5, 8, 7, 0.74)");
+      g.fillRect(0.0, 0.0, fw, fh);
+
+      const double px = layout.panel.x;
+      const double py = layout.panel.y;
+      const double pw = layout.panel.w;
+      const double ph = layout.panel.h;
+      g.fillStyle("rgba(14, 20, 17, 0.96)");
+      g.beginPath();
+      g.roundRect(px, py, pw, ph, 7.0);
+      g.fill();
+      g.strokeStyle("rgba(216, 169, 72, 0.86)");
+      g.lineWidth(1.5);
+      g.beginPath();
+      g.roundRect(px, py, pw, ph, 7.0);
+      g.stroke();
+
+      // Header bar.
+      const double header_h = 30.0;
+      g.fillStyle("rgba(216, 169, 72, 0.14)");
+      g.beginPath();
+      g.roundRect(px + 3.0, py + 3.0, pw - 6.0, header_h, 5.0);
+      g.fill();
+      g.font("700 11.5px ui-monospace, monospace");
+      g.textAlign("left");
+      g.textBaseline("middle");
+      g.fillStyle("rgba(232, 238, 224, 0.98)");
+      g.fillText("SQUAD LOBBY // LIVE SCOREBOARD [' / F12]", px + 14.0,
+                 py + header_h * 0.5 + 1.0, std::max(80.0, pw - 220.0));
+
+      // Room code badge.
+      const std::string room_txt = "ROOM " + online_ux.lobby().room_code;
+      g.font("700 9px ui-monospace, monospace");
+      const double rw = g.measureText(room_txt).width + 14.0;
+      const double rx = layout.btn_close.x - rw - 8.0;
+      const double room_ry = py + 9.0;
+      g.fillStyle("rgba(12, 26, 20, 0.92)");
+      g.beginPath();
+      g.roundRect(rx, room_ry, rw, 18.0, 3.5);
+      g.fill();
+      g.strokeStyle("rgba(110, 226, 164, 0.86)");
+      g.lineWidth(1.0);
+      g.stroke();
+      g.textAlign("center");
+      g.fillStyle("rgba(196, 250, 214, 0.98)");
+      g.fillText(room_txt, rx + rw * 0.5, room_ry + 9.5);
+
+      // Close button.
+      const auto& cb = layout.btn_close;
+      g.fillStyle("rgba(40, 22, 20, 0.92)");
+      g.beginPath();
+      g.roundRect(cb.x, cb.y, cb.w, cb.h, 3.5);
+      g.fill();
+      g.strokeStyle("rgba(242, 92, 84, 0.90)");
+      g.lineWidth(1.2);
+      g.stroke();
+      g.fillStyle("rgba(250, 218, 212, 0.98)");
+      g.fillText("[X] CLOSE", cb.x + cb.w * 0.5, cb.y + cb.h * 0.5 + 0.5);
+
+      // Mode selector buttons (4).
+      static const char* const kModes[4] = {
+          "CO-OP RAID", "PvPvE EXTRACTION", "4v4 DOMINATION", "SNIPER DUEL"};
+      for (int i = 0; i < 4; ++i) {
+        const auto& btn = layout.btn_mode[i];
+        const bool act =
+            (static_cast<int>(online_ux.lobby().selected_mode) == i);
+        g.fillStyle(act ? "rgba(216, 169, 72, 0.28)" : "rgba(20, 27, 23, 0.88)");
+        g.beginPath();
+        g.roundRect(btn.x, btn.y, btn.w, btn.h, 4.0);
+        g.fill();
+        g.strokeStyle(act ? "rgba(216, 169, 72, 0.98)" : "rgba(116, 134, 102, 0.55)");
+        g.lineWidth(act ? 1.6 : 1.0);
+        g.stroke();
+        g.textAlign("center");
+        g.fillStyle(act ? "rgba(250, 228, 164, 0.99)" : "rgba(184, 196, 174, 0.92)");
+        g.fillText(kModes[i], btn.x + btn.w * 0.5, btn.y + btn.h * 0.5 + 0.5,
+                   btn.w - 8.0);
+      }
+
+      // Sorted scoreboard table.
+      const double table_x = px + 12.0;
+      const double table_w = std::max(60.0, pw - 24.0);
+      const double head_y = layout.btn_mode[0].y + layout.btn_mode[0].h + 12.0;
+      const double head_h = 16.0;
+      const double row_h = 18.0;
+      const double row_gap = 2.0;
+      const double footer_top = layout.btn_ping[0].y - 10.0;
+      const double col_rank = table_x + 6.0;
+      const double col_name = table_x + 26.0;
+      const double col_role = table_x + table_w * 0.50;
+      const double col_k = table_x + table_w * 0.70;
+      const double col_d = table_x + table_w * 0.78;
+      const double col_hs = table_x + table_w * 0.86;
+      const double col_ping = table_x + table_w - 6.0;
+
+      g.fillStyle("rgba(12, 18, 15, 0.94)");
+      g.beginPath();
+      g.roundRect(table_x, head_y, table_w, head_h, 3.0);
+      g.fill();
+      g.font("700 8px ui-monospace, monospace");
+      g.textAlign("left");
+      g.fillStyle("rgba(216, 169, 72, 0.94)");
+      g.fillText("#", col_rank, head_y + head_h * 0.5 + 0.5);
+      g.fillText("OPERATOR", col_name, head_y + head_h * 0.5 + 0.5);
+      g.fillText("ROLE", col_role, head_y + head_h * 0.5 + 0.5);
+      g.textAlign("center");
+      g.fillText("K", col_k, head_y + head_h * 0.5 + 0.5);
+      g.fillText("D", col_d, head_y + head_h * 0.5 + 0.5);
+      g.fillText("HS", col_hs, head_y + head_h * 0.5 + 0.5);
+      g.textAlign("right");
+      g.fillText("PING", col_ping, head_y + head_h * 0.5 + 0.5);
+      g.textAlign("left");
+
+      double ry = head_y + head_h + 4.0;
+      const std::size_t max_rows = static_cast<std::size_t>(
+          std::max(0.0, std::floor((footer_top - ry) / (row_h + row_gap))));
+      const auto& rows = online_ux.scoreboard();
+      const std::size_t visible = std::min(max_rows, rows.size());
+      if (visible == 0u) {
+        g.font("600 9px ui-monospace, monospace");
+        g.textAlign("center");
+        g.fillStyle("rgba(151, 163, 144, 0.92)");
+        g.fillText("AWAITING ROSTER SYNC...", table_x + table_w * 0.5,
+                   ry + row_h * 0.5);
+        g.textAlign("left");
+      }
+      for (std::size_t i = 0; i < visible; ++i) {
+        const auto& row = rows[i];
+        g.fillStyle(row.is_local ? "rgba(42, 62, 48, 0.88)"
+                                 : "rgba(18, 24, 21, 0.84)");
+        g.beginPath();
+        g.roundRect(table_x, ry, table_w, row_h, 3.0);
+        g.fill();
+        g.strokeStyle(row.team_id == 0u ? "rgba(96, 212, 244, 0.45)"
+                                        : "rgba(242, 98, 90, 0.45)");
+        g.lineWidth(1.0);
+        g.stroke();
+
+        g.font("600 8.5px ui-monospace, monospace");
+        g.textAlign("left");
+        g.fillStyle("rgba(216, 169, 72, 0.94)");
+        g.fillText("#" + std::to_string(i + 1u), col_rank, ry + row_h * 0.5 + 0.5);
+        g.fillStyle(row.alive ? "rgba(232, 238, 224, 0.98)" : "rgba(168, 122, 118, 0.82)");
+        g.fillText(fitTextLabel(row.callsign, 18u), col_name, ry + row_h * 0.5 + 0.5);
+        g.fillStyle(row.team_id == 0u ? "rgba(146, 224, 248, 0.92)"
+                                      : "rgba(248, 148, 136, 0.92)");
+        g.fillText(row.role_tag, col_role, ry + row_h * 0.5 + 0.5);
+        g.textAlign("center");
+        g.fillStyle("rgba(232, 238, 224, 0.98)");
+        g.fillText(std::to_string(row.kills), col_k, ry + row_h * 0.5 + 0.5);
+        g.fillText(std::to_string(row.deaths), col_d, ry + row_h * 0.5 + 0.5);
+        g.fillText(std::to_string(row.headshots), col_hs, ry + row_h * 0.5 + 0.5);
+        g.textAlign("right");
+        g.fillStyle("rgba(160, 188, 170, 0.94)");
+        g.fillText(std::to_string(row.ping_ms) + "ms", col_ping,
+                   ry + row_h * 0.5 + 0.5);
+        g.textAlign("left");
+        ry += row_h + row_gap;
+      }
+
+      // Footer quick-ping buttons (5).
+      static const char* const kPings[5] = {
+          "ENEMY", "SNIPER", "BREACH", "EXTRACT", "NEED HELP"};
+      for (int i = 0; i < 5; ++i) {
+        const auto& btn = layout.btn_ping[i];
+        g.fillStyle("rgba(20, 28, 24, 0.90)");
+        g.beginPath();
+        g.roundRect(btn.x, btn.y, btn.w, btn.h, 4.0);
+        g.fill();
+        g.strokeStyle("rgba(112, 184, 228, 0.78)");
+        g.lineWidth(1.1);
+        g.stroke();
+        g.font("700 8.5px ui-monospace, monospace");
+        g.textAlign("center");
+        g.fillStyle("rgba(214, 240, 255, 0.98)");
+        g.fillText(kPings[i], btn.x + btn.w * 0.5, btn.y + btn.h * 0.5 + 0.5,
+                   btn.w - 6.0);
+      }
+      g.textAlign("left");
+    }
+  }
+
   void drawCustomHud(fs::Ctx2D& g, int w, int h) {
     drawDevEspMarkers(g, w, h);
     drawStep11Hud(g, w, h);
     drawStep12Hud(g, w, h);
     drawStep13Hud(g, w, h);
     drawStep14Hud(g, w, h);
+    drawStep15Hud(g, w, h);
     drawDevSandboxOverlay(g, w, h);
   }
 
@@ -11273,7 +12301,9 @@ struct WebShooterApp {
         !(dev_state.third_person && dev_state.free_orbit_cam) &&
         !gunsmith_inspect.active && !map_editor.isEnabled() &&
         !gadgets.binoculars().active && !gadgets.drone().active &&
-        !replay_open && !commo_rose_open) {
+        !replay_open && !commo_rose_open &&
+        !online_ux.lobby().overlay_open &&
+        vertical_ctrl.state().optiwand.mode == shooter::gameplay::OptiwandMode::Inactive) {
       drawCrosshair(hud_ctx, w, h);
     }
     drawHitMarker(hud_ctx, w, h);
@@ -11346,7 +12376,10 @@ struct WebShooterApp {
     hud_state.scope_4x_overlay = (has_scope_4x && ws.ads_alpha >= 0.72 &&
                                   !hud_state.inventory_open && !hud_state.player_dead &&
                                   !dev_state.third_person &&
-                                  !gunsmith_inspect.active && !map_editor.isEnabled());
+                                  !gunsmith_inspect.active && !map_editor.isEnabled() &&
+                                  vertical_ctrl.state().optiwand.mode == shooter::gameplay::OptiwandMode::Inactive &&
+                                  !online_ux.lobby().overlay_open &&
+                                  optics_ctrl.shouldShowScopeOverlay(ws.ads_alpha, has_scope_4x));
     hud_state.player_dead = (ws_live ? !predicted_ch.alive : !ch.alive);
     hud_state.respawn_countdown_s = respawn_timer_s;
     hud_state.kills = local_kills;
@@ -11422,7 +12455,10 @@ struct WebShooterApp {
     hud_state.inventory_open = hud_state.inventory_open;
     hud_state.max_carry_weight_kg = mod_pack.rules.max_carry_weight_kg;
     hud_state.flash_blind_alpha = std::clamp(tactical.flashAlpha(), 0.0, 1.0);
-    hud_state.suppression_alpha = std::clamp(tactical.suppressionAlpha(), 0.0, 1.0);
+    hud_state.suppression_alpha = std::clamp(
+        std::max(tactical.suppressionAlpha(), squad_ai2.blackboard().suppression_pressure),
+        0.0,
+        1.0);
 
     // Carry weight calculation from equipped loadout + backpack items.
     double weight = 8.4;
@@ -11834,6 +12870,77 @@ struct WebShooterApp {
       hud_state.weapon_tuck_alpha = cst.weapon_tuck_alpha;
     }
 
+    // Step 15: Optics 2.0, vertical traversal, Optiwand, Squad AI 2.0 and Raid UX.
+    {
+      const auto& ost = optics_ctrl.state();
+      const auto& vst = vertical_ctrl.state();
+      hud_state.lpvo_zoom = ost.current_zoom;
+      hud_state.canted_sight_active = (ost.canted_alpha > 0.45);
+      hud_state.barrel_heat = ost.barrel_heat;
+      hud_state.subsonic_ammo = (ammo_type == shooter::gameplay::AmmoType::Subsonic);
+      hud_state.reticle_drops.clear();
+      for (const auto& tick : ost.reticle_drops) {
+        hud_state.reticle_drops.push_back(shooter::render::HudBallisticDropTick{
+            tick.distance_m, tick.drop_mrad, tick.is_zero_mark});
+      }
+      if (vst.mode == shooter::gameplay::VerticalMoveMode::ClimbingLadder) {
+        hud_state.vertical_mode = 1;
+      } else if (vst.mode == shooter::gameplay::VerticalMoveMode::RidingZipline) {
+        hud_state.vertical_mode = 2;
+      } else {
+        hud_state.vertical_mode = 0;
+      }
+      hud_state.one_handed_zipline =
+          (vst.mode == shooter::gameplay::VerticalMoveMode::RidingZipline) &&
+          vst.one_handed_fire_allowed;
+      hud_state.optiwand_active =
+          (vst.optiwand.mode != shooter::gameplay::OptiwandMode::Inactive);
+      hud_state.optiwand_status = vst.optiwand.status_label;
+      hud_state.optiwand_tags.clear();
+      for (const auto& tag : vst.optiwand.marked_targets) {
+        double sx = 0.0;
+        double sy = 0.0;
+        if (!projectWorldToHud(tag.position, sx, sy)) {
+          continue;
+        }
+        hud_state.optiwand_tags.push_back(shooter::render::HudOptiwandTag{
+            sx, sy, tag.label, shooter::distance(local_pos, tag.position), tag.is_gadget});
+      }
+      hud_state.ai_radio_callout = squad_ai2.latestCalloutText();
+      hud_state.lobby_scoreboard_open = online_ux.lobby().overlay_open;
+      hud_state.selected_online_mode =
+          static_cast<int>(online_ux.lobby().selected_mode);
+      hud_state.lobby_room_code = online_ux.lobby().room_code;
+      hud_state.scoreboard_rows.clear();
+      for (const auto& row : online_ux.scoreboard()) {
+        hud_state.scoreboard_rows.push_back(shooter::render::HudScoreboardRow{
+            row.callsign,
+            row.team_id,
+            row.role_tag,
+            row.kills,
+            row.deaths,
+            row.headshots,
+            row.ping_ms,
+            row.alive,
+            row.is_local});
+      }
+      hud_state.radio_ping_markers.clear();
+      for (const auto& ping : online_ux.radioPings()) {
+        double sx = 0.0;
+        double sy = 0.0;
+        if (!projectWorldToHud(ping.position, sx, sy)) {
+          continue;
+        }
+        hud_state.radio_ping_markers.push_back(shooter::render::HudRadioPingMarker{
+            sx,
+            sy,
+            shooter::gameplay::tacticalRadioPingLabel(ping.kind),
+            ping.sender_callsign,
+            shooter::distance(local_pos, ping.position),
+            static_cast<int>(ping.kind)});
+      }
+    }
+
     hud_state.step(dt_s);
     paintHud();
   }
@@ -11979,17 +13086,21 @@ struct WebShooterApp {
     const shooter::weapons::WeaponState active_ws = activeLocalWeaponState();
     const double ads_alpha = std::clamp(active_ws.ads_alpha, 0.0, 1.0);
     const bool in_editor_overlay = gunsmith_inspect.active || map_editor.isEnabled();
-    const bool scope_active = (has_scope_4x && ads_alpha >= 0.72 &&
-                               !hud_state.inventory_open && !hud_state.player_dead &&
-                               !dev_state.third_person && !in_editor_overlay);
+    const bool has_magnified_lpvo =
+        has_scope_4x &&
+        (active_ws.weapon_id == 1u || active_ws.weapon_id == 3u ||
+         active_ws.weapon_id == 4u || primary_weapon_id == 4u);
+    const bool scope_active =
+        optics_ctrl.shouldShowScopeOverlay(ads_alpha, has_magnified_lpvo) &&
+        !hud_state.inventory_open && !hud_state.player_dead &&
+        !dev_state.third_person && !in_editor_overlay &&
+        vertical_ctrl.state().optiwand.mode == shooter::gameplay::OptiwandMode::Inactive;
     if (pe_scene.camera && !gadgets.drone().active) {
       constexpr double kBaseFovDeg = 75.0;
-      const double fov_scale = scope_active
-                                   ? 0.28
-                                   : std::clamp(attachment_mods.ads_fov_scale, 0.20, 1.0);
       const double fov_deg =
-          in_editor_overlay ? kBaseFovDeg
-                            : (kBaseFovDeg * (1.0 - ads_alpha + fov_scale * ads_alpha));
+          in_editor_overlay
+              ? kBaseFovDeg
+              : optics_ctrl.effectiveFovDeg(kBaseFovDeg, ads_alpha, has_magnified_lpvo);
       if (std::abs(pe_scene.camera->fov - fov_deg) > 1e-4) {
         pe_scene.camera->fov = fov_deg;
         pe_scene.camera->updateProjectionMatrix();
@@ -12077,6 +13188,15 @@ struct WebShooterApp {
           vm.move_speed_norm = std::max(vm.move_speed_norm, 0.85);
         }
       }
+      // Step 15: canted RDS roll, thermal barrel heat (+ mirage sway), one-handed zipline ride.
+      vm.canted_alpha = optics_ctrl.state().canted_alpha;
+      vm.barrel_heat = optics_ctrl.state().barrel_heat;
+      vm.one_handed_ride =
+          (vertical_ctrl.state().mode == shooter::gameplay::VerticalMoveMode::RidingZipline);
+      if (optics_ctrl.state().mirage_sway_mult > 1.001) {
+        vm.sway_yaw_rad *= optics_ctrl.state().mirage_sway_mult;
+        vm.sway_pitch_rad *= optics_ctrl.state().mirage_sway_mult;
+      }
       vm.in_safe_zone = hud_state.in_safe_zone;
       vm.gunsmith_inspect = gunsmith_inspect.active;
       vm.inspect_yaw_rad = gunsmith_inspect.orbit_yaw_rad;
@@ -12090,7 +13210,8 @@ struct WebShooterApp {
       // so the hip weapon drops out of frame while either is live.
       vm.hide_for_scope_overlay =
           vm.hide_for_scope_overlay || gadgets.drone().active ||
-          gadgets.binoculars().active;
+          gadgets.binoculars().active ||
+          (vertical_ctrl.state().optiwand.mode != shooter::gameplay::OptiwandMode::Inactive);
 
       if (pe_scene.camera) {
         if (gunsmith_inspect.active) {
@@ -12140,6 +13261,14 @@ struct WebShooterApp {
           tp.blind_fire_active = cst.blind_fire_active;
           tp.blind_fire_side = cst.blind_fire_side;
           tp.cover_peek_y_m = cst.peek_eye_offset.y;
+          tp.canted_sight = optics_ctrl.state().canted_alpha > 0.45;
+          tp.on_ladder =
+              (vertical_ctrl.state().mode == shooter::gameplay::VerticalMoveMode::ClimbingLadder);
+          tp.on_zipline =
+              (vertical_ctrl.state().mode == shooter::gameplay::VerticalMoveMode::RidingZipline);
+          tp.flashlight_on = flashlight_on;
+          tp.laser_on = laser_enabled;
+          tp.scoping_glint = optics_ctrl.shouldShowScopeOverlay(ads_alpha, has_magnified_lpvo);
           tp.carried_weapons = mount_loadout.entries();
           third_person_rig.update(tp, dt_s);
           third_person_sync_timer_s -= dt_s;
@@ -12184,6 +13313,14 @@ struct WebShooterApp {
           tp.blind_fire_active = cst.blind_fire_active;
           tp.blind_fire_side = cst.blind_fire_side;
           tp.cover_peek_y_m = cst.peek_eye_offset.y;
+          tp.canted_sight = optics_ctrl.state().canted_alpha > 0.45;
+          tp.on_ladder =
+              (vertical_ctrl.state().mode == shooter::gameplay::VerticalMoveMode::ClimbingLadder);
+          tp.on_zipline =
+              (vertical_ctrl.state().mode == shooter::gameplay::VerticalMoveMode::RidingZipline);
+          tp.flashlight_on = flashlight_on;
+          tp.laser_on = laser_enabled;
+          tp.scoping_glint = optics_ctrl.shouldShowScopeOverlay(ads_alpha, has_magnified_lpvo);
           tp.carried_weapons = mount_loadout.entries();
           third_person_rig.update(tp, dt_s);
         }
@@ -12233,6 +13370,20 @@ struct WebShooterApp {
             static_cast<double>(pitch_rad) + zeroing_pitch_offset_rad,
             static_cast<double>(yaw_rad),
             0.0);
+        pe_scene.camera->updateMatrixWorld(true);
+      } else if (vertical_ctrl.state().optiwand.mode != shooter::gameplay::OptiwandMode::Inactive) {
+        // Step 15: Optiwand / Snake Cam lays low or peeks around the corner.
+        const auto& wand = vertical_ctrl.state().optiwand;
+        pe_scene.camera->position.set(wand.camera_eye.x, wand.camera_eye.y, wand.camera_eye.z);
+        pe_scene.camera->rotation.order(fs::Euler::YXZ);
+        pe_scene.camera->rotation.set(
+            std::clamp(wand.camera_pitch_rad, -1.2, 1.2),
+            wand.camera_yaw_rad,
+            0.0);
+        if (std::abs(pe_scene.camera->fov - 74.0) > 1e-4) {
+          pe_scene.camera->fov = 74.0;
+          pe_scene.camera->updateProjectionMatrix();
+        }
         pe_scene.camera->updateMatrixWorld(true);
       }
     }
@@ -12606,6 +13757,8 @@ struct WebShooterApp {
     setupStep13Systems(spawn_pos);
     // Step 14: fortified concrete window frames, sills, jambs and breakable glass.
     setupStep14CoverWindows(spawn_pos);
+    // Step 15: Optics 2.0, vertical traversal, Optiwand, Squad AI 2.0 & Raid UX.
+    setupStep15Systems(spawn_pos, arena_floor_ys);
     // Step 13: restore the persistent Fighter Profile (level, XP, kills, stash
     // credits, hideout upgrades and the Killhouse record) after a page refresh.
     restoreFighterProfileFromStorage();
@@ -12841,6 +13994,41 @@ SH_WASM_EXPORT const char* sh_export_fighter_profile() {
   }
   exported = g_web_app->fighterProfileJson();
   return exported.c_str();
+}
+
+// ---------------------------------------------------------------------------
+// Step-15 WebAssembly bridge: Squad Lobby / Scoreboard, Online Match Mode
+// Switcher, and 3D Tactical Radio Pings.
+// ---------------------------------------------------------------------------
+
+/** `Quote` (`'`) / DOM pill: toggles the Squad Lobby & Live Scoreboard overlay. */
+SH_WASM_EXPORT int sh_toggle_lobby_scoreboard() {
+  if (g_web_app == nullptr) {
+    return 0;
+  }
+  g_web_app->unlockAudio();
+  g_web_app->toggleLobbyScoreboard();
+  return g_web_app->lobbyScoreboardOpen() ? 1 : 0;
+}
+
+/** Selects online match mode `0..3` (CoopRaid / PvPvEExtraction / Domination4v4 / SniperDuel). */
+SH_WASM_EXPORT int sh_lobby_select_mode(int mode) {
+  if (g_web_app == nullptr) {
+    return 0;
+  }
+  g_web_app->unlockAudio();
+  g_web_app->selectLobbyMode(mode);
+  return 1;
+}
+
+/** Sends a 3D tactical radio ping `0..4` (Enemy / Sniper / Breach / Extract / NeedHelp). */
+SH_WASM_EXPORT int sh_send_radio_ping(int kind) {
+  if (g_web_app == nullptr) {
+    return 0;
+  }
+  g_web_app->unlockAudio();
+  g_web_app->sendTacticalRadioPing(kind);
+  return 1;
 }
 
 #else

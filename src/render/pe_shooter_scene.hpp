@@ -28,11 +28,15 @@
 #include "gameplay/gadgets_and_recon.hpp"
 #include "gameplay/interactive_world.hpp"
 #include "gameplay/inventory_and_modes.hpp"
+#include "gameplay/online_raid_ux.hpp"
+#include "gameplay/optics_and_ballistics2.hpp"
 #include "gameplay/quests_and_factions.hpp"
 #include "gameplay/safe_zone_and_world.hpp"
 #include "gameplay/security_and_events.hpp"
 #include "gameplay/squad_ai_and_contracts.hpp"
 #include "gameplay/squad_and_tactical.hpp"
+#include "gameplay/vertical_and_breach.hpp"
+#include "ai/tactical_ai_alife.hpp"
 #include "net/net_protocol.hpp"
 #include "platform/audio.h"
 #include "render/third_person_rig.hpp"
@@ -150,6 +154,13 @@ struct ShooterPeScene {
   std::vector<GroupPtr> killhouse_groups;
   std::vector<GroupPtr> window_frame_groups;
   LineSegmentsPtr cover_debug_lines;
+  // Step 15: Ladders, Ziplines, Scope Glint stars, Bot Flashlights, Optiwand Tags & 3D Radio Pings.
+  std::vector<GroupPtr> ladder_groups;
+  std::vector<GroupPtr> zipline_groups;
+  std::vector<MeshPtr> scope_glint_meshes;
+  std::vector<GroupPtr> bot_flashlight_groups;
+  std::vector<MeshPtr> optiwand_marker_meshes;
+  std::vector<GroupPtr> radio_ping_groups;
   render::ThirdPersonCharacterRig allied_squadmate_rig;
   fs::env::SurfaceWetnessSystem wetness_system;
   fs::spatial::LodChunkStreamer lod_streamer;
@@ -264,6 +275,24 @@ struct ShooterPeScene {
   void syncCoverDebugLines(const gameplay::CoverApertureCombatState& cover,
                            const Vec3& eye_pos,
                            bool show_debug);
+
+  /** Step 15: Synchronizes 3D steel ladders and catenary-sagged tactical ziplines. */
+  void syncVerticalRig(const std::vector<gameplay::LadderProp>& ladders,
+                       const std::vector<gameplay::ZiplineProp>& ziplines);
+
+  /** Step 15: Synchronizes bright 3D sniper Scope Glint flares oriented toward the viewer. */
+  void syncScopeGlints(const std::vector<gameplay::ScopeGlintSource>& glints,
+                       const Vec3& viewer_eye,
+                       double elapsed_s);
+
+  /** Step 15: Synchronizes volumetric tactical flashlight cones on hunting bots in dark zones. */
+  void syncBotFlashlights(const std::vector<ai::SquadBotDirective>& directives,
+                          const std::vector<CharacterProxyState>& combatants);
+
+  /** Step 15: Synchronizes Optiwand tagged 3D markers and 3D tactical radio ping beacons. */
+  void syncOptiwandAndRadioPings(const std::vector<gameplay::OptiwandMarkedTarget>& tags,
+                                 const std::vector<gameplay::TacticalRadioPing>& pings,
+                                 double elapsed_s);
 
   /** Drives 3D camera, entities, and replay tracers directly from Progressive Engine's `ReplayPlayback`. */
   void syncFromReplayPlayback(const fs::replay::ReplayPlayback& playback, double dt_s = kFixedDt);

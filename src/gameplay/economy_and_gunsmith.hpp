@@ -22,6 +22,7 @@ enum class AmmoType : std::uint8_t {
   AP = 1,
   HP = 2,
   Tracer = 3,
+  Subsonic = 4,
 };
 
 struct AmmoBallisticModifiers {
@@ -32,6 +33,7 @@ struct AmmoBallisticModifiers {
   double drag_scale = 1.0;
   double wear_scale = 1.0;
   bool tracer_glow = false;
+  bool is_subsonic = false;
 };
 
 inline constexpr double kZeroingDistancesM[4] = {50.0, 100.0, 200.0, 300.0};

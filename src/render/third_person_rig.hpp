@@ -35,6 +35,13 @@ struct ThirdPersonPoseInput {
   bool blind_fire_active = false;
   double blind_fire_side = 0.0;  // -1 left, 0 over cover, +1 right
   double cover_peek_y_m = 0.0;   // vertical torso rise when auto-peeking over a window sill
+  // Step 15: canted sight roll, vertical traversal poses, and 3P tactical gear visuals.
+  bool canted_sight = false;
+  bool on_ladder = false;
+  bool on_zipline = false;
+  bool flashlight_on = false;
+  bool laser_on = false;
+  bool scoping_glint = false;
   gameplay::CharacterActionAnimState action_anim{};
   std::vector<gameplay::CarriedWeaponEntry> carried_weapons;
 };
@@ -108,6 +115,9 @@ class ThirdPersonCharacterRig {
   std::shared_ptr<fs::Group> world_props_root_;
   std::vector<std::shared_ptr<fs::Group>> ground_weapon_groups_;
   std::vector<std::shared_ptr<fs::Group>> fence_groups_;
+  std::shared_ptr<fs::Mesh> tactical_flashlight_cone_;
+  std::shared_ptr<fs::Mesh> tactical_laser_beam_;
+  std::shared_ptr<fs::Mesh> scope_glint_star_;
 
   static std::shared_ptr<fs::Group> buildMiniWeaponModel(std::uint16_t weapon_id);
 };

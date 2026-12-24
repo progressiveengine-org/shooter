@@ -41,6 +41,8 @@
 #include "gameplay/inventory_and_modes.hpp"
 #include "gameplay/map_editor_and_gunsmith.hpp"
 #include "gameplay/mod_pack.hpp"
+#include "gameplay/online_raid_ux.hpp"
+#include "gameplay/optics_and_ballistics2.hpp"
 #include "gameplay/quests_and_factions.hpp"
 #include "gameplay/respawn_and_stealth.hpp"
 #include "gameplay/safe_zone_and_world.hpp"
@@ -48,6 +50,7 @@
 #include "gameplay/squad_ai_and_contracts.hpp"
 #include "gameplay/squad_and_tactical.hpp"
 #include "gameplay/tactical_movement.hpp"
+#include "gameplay/vertical_and_breach.hpp"
 #include "input/actionmap.h"
 #include "net/bitstream.hpp"
 #include "net/client_interp.hpp"
@@ -109,6 +112,7 @@ fs::env::TimePreset nextTimePreset(fs::env::TimePreset cur) noexcept {
 }
 
 shooter::gameplay::AmmoType nextAmmoType(shooter::gameplay::AmmoType cur) noexcept {
+  // Step 15: the full five-ammo carousel - FMJ -> AP -> HP -> TRACER -> SUBSONIC.
   switch (cur) {
     case shooter::gameplay::AmmoType::FMJ:
       return shooter::gameplay::AmmoType::AP;
@@ -117,6 +121,8 @@ shooter::gameplay::AmmoType nextAmmoType(shooter::gameplay::AmmoType cur) noexce
     case shooter::gameplay::AmmoType::HP:
       return shooter::gameplay::AmmoType::Tracer;
     case shooter::gameplay::AmmoType::Tracer:
+      return shooter::gameplay::AmmoType::Subsonic;
+    case shooter::gameplay::AmmoType::Subsonic:
     default:
       return shooter::gameplay::AmmoType::FMJ;
   }
@@ -507,6 +513,18 @@ struct SandboxApp {
   shooter::gameplay::CoverApertureController cover_ctrl;
   /// Eye origin sampled with the last cover/aperture step (debug ray anchor).
   shooter::Vec3 cover_active_eye{};
+
+  // Step 15: Optics 2.0 (LPVO 1x-6x, 45-degree canted backup sight, calibrated
+  // Mil-Dot/BDC reticle, barrel thermal heat, 3D scope glints), vertical traversal
+  // (ladders / ziplines), Optiwand snake cam, violent door breaching, Squad AI 2.0
+  // radio coordination, and the live online raid lobby / scoreboard / radio pings.
+  shooter::gameplay::OpticsBallisticsController optics_ctrl;
+  shooter::gameplay::VerticalAndBreachController vertical_ctrl;
+  shooter::ai::SquadTacticsCoordinator squad_ai2;
+  shooter::gameplay::OnlineRaidUxSystem online_ux;
+  std::vector<shooter::gameplay::ScopeGlintSource> active_glints;
+  /// True while the Optiwand owns the camera, so movement input is frozen.
+  bool optiwand_camera_active = false;
 
   // Step-4/5 gameplay & ecosystem modules.
   fs::input::ActionMap action_map;
@@ -1101,6 +1119,50 @@ struct SandboxApp {
                   hud_state.active_turrets, wet_surfaces);
     hud_state.pushKillFeed(buf);
     hud_state.custom_glb_name = launched_glb_name;
+
+    // --- Step 15: Optics 2.0, vertical traversal rig, Squad AI 2.0, online raid UX. ---
+    optics_ctrl.reset();
+    vertical_ctrl.clear();
+    squad_ai2.clear();
+    online_ux.reset(use_baunatal
+                        ? std::string("BAUNATAL ZOB")
+                        : (use_custom_glb
+                               ? std::string("CUSTOM GLB")
+                               : (use_parkhaus ? std::string("PARKHAUS")
+                                               : std::string("RANGE"))));
+    active_glints.clear();
+    optiwand_camera_active = false;
+    vertical_ctrl.spawnDefaultVerticalRig(spawn_pos, floor_ys);
+    pe_scene.syncVerticalRig(vertical_ctrl.ladders(), vertical_ctrl.ziplines());
+    hud_state.lpvo_zoom = optics_ctrl.state().current_zoom;
+    hud_state.canted_sight_active = false;
+    hud_state.barrel_heat = 0.0;
+    hud_state.subsonic_ammo = false;
+    hud_state.reticle_drops.clear();
+    hud_state.vertical_mode = 0;
+    hud_state.one_handed_zipline = false;
+    hud_state.optiwand_active = false;
+    hud_state.optiwand_status.clear();
+    hud_state.optiwand_tags.clear();
+    hud_state.ai_radio_callout.clear();
+    hud_state.lobby_scoreboard_open = false;
+    hud_state.selected_online_mode =
+        static_cast<int>(online_ux.lobby().selected_mode);
+    hud_state.lobby_room_code = online_ux.lobby().room_code;
+    hud_state.scoreboard_rows.clear();
+    hud_state.radio_ping_markers.clear();
+
+    {
+      char s15_buf[208];
+      std::snprintf(s15_buf, sizeof(s15_buf),
+                    "[STEP 15] LADDER x%zu ZIPLINE x%zu | [WHEEL/PGUP/PGDN] LPVO | "
+                    "[T ADS] CANTED | [U] OPTIWAND | [F12] LOBBY",
+                    vertical_ctrl.ladders().size(), vertical_ctrl.ziplines().size());
+      hud_state.pushKillFeed(s15_buf);
+    }
+    std::printf("[sh_sandbox] step15 rig: ladders=%zu ziplines=%zu glints=%zu\n",
+                vertical_ctrl.ladders().size(), vertical_ctrl.ziplines().size(),
+                active_glints.size());
   }
 
   /**
@@ -1686,15 +1748,230 @@ struct SandboxApp {
     hud_state.commo_rose_open = !hud_state.commo_rose_open;
     if (hud_state.commo_rose_open) {
       playRadioPtt(false);
-      hud_state.pushKillFeed("[SQUAD] COMMO-ROSE OPEN - [1-5] ISSUE ORDER");
+      hud_state.pushKillFeed("[SQUAD] COMMO-ROSE OPEN - [1-6] ISSUE ORDER");
     } else {
       playRadioPtt(true);
     }
   }
 
+  // ---------------------------------------------------------------------------
+  // Step 15: optics / verticality / breach / online UX actions.
+  // ---------------------------------------------------------------------------
+
+  /** Nearest closed interactive door within reach, or nullptr. */
+  [[nodiscard]] const shooter::gameplay::InteractiveDoor* nearestClosedDoor(
+      const shooter::Vec3& pos, double max_dist_m) const {
+    const shooter::gameplay::InteractiveDoor* best = nullptr;
+    double best_d = max_dist_m;
+    for (const auto& door : interactive_world.doors()) {
+      if (door.is_open) {
+        continue;
+      }
+      const double d = shooter::distance(pos, door.hinge_pos);
+      if (d <= best_d) {
+        best_d = d;
+        best = &door;
+      }
+    }
+    return best;
+  }
+
+  /** True when the operator is facing a closed door within kicking reach. */
+  [[nodiscard]] bool facingClosedDoor(const shooter::Vec3& pos) const {
+    const shooter::gameplay::InteractiveDoor* door = nearestClosedDoor(pos, 2.6);
+    if (door == nullptr) {
+      return false;
+    }
+    const shooter::Vec3 to_door = door->hinge_pos - pos;
+    const double len = std::sqrt(to_door.x * to_door.x + to_door.z * to_door.z);
+    if (len < 1e-4 || len > 2.8) {
+      return true;
+    }
+    const shooter::Vec3 fwd = shooter::lookDirection(
+        static_cast<double>(yaw_rad), 0.0);
+    const double dot = (to_door.x * fwd.x + to_door.z * fwd.z) / len;
+    return dot >= 0.30;
+  }
+
+  /**
+   * `Shift + E`: executes a violent door kick breach on the door directly ahead,
+   * staggers every hostile bot caught behind the threshold, and pushes a
+   * `DoorBreach` sensory stimulus into the hostile Squad AI 2.0 blackboard.
+   */
+  bool tryDoorBreachAction() {
+    const shooter::Vec3 player_pos = getLocalPlayerPos();
+    if (!facingClosedDoor(player_pos)) {
+      return false;
+    }
+    const shooter::gameplay::DoorBreachOutcome outcome =
+        vertical_ctrl.executeDoorBreach(
+            player_pos, static_cast<double>(yaw_rad), interactive_world,
+            (udp_client && udp_client->isSocketOpen()) ? nullptr : &server,
+            local_player_id);
+    if (!outcome.breached) {
+      return false;
+    }
+
+    // Stagger every hostile caught in the blast radius of the kicked door.
+    for (auto& slot : server.playersMut()) {
+      if (slot.character.entity_id == local_player_id ||
+          slot.character.team_id == 0u || !slot.character.alive) {
+        continue;
+      }
+      if (shooter::distance(slot.character.position, outcome.door_pos) <= 3.4) {
+        squad_ai2.staggerEntity(slot.character.entity_id, 1.9);
+      }
+    }
+    squad_ai2.pushStimulus(shooter::ai::AiSensoryStimulusKind::DoorBreach,
+                           outcome.door_pos, 26.0);
+
+    // Kick feedback: loud breach boom, camera jolt, and the HUD log line.
+    if (audio && audio->initialized()) {
+      fs::audio::SpatialSourceParams kick{};
+      kick.position = fs::Vector3(static_cast<float>(outcome.door_pos.x),
+                                  static_cast<float>(outcome.door_pos.y),
+                                  static_cast<float>(outcome.door_pos.z));
+      kick.gain = 0.94;
+      kick.refDistance = 3.0;
+      kick.maxDistance = 70.0;
+      kick.indoorFactor = zone_profile.indoor_factor;
+      kick.enableDoppler = false;
+      (void)audio->playClip3D("explosion", kick);
+    }
+    addCameraShake(0.34);
+    if (!outcome.log_message.empty()) {
+      hud_state.pushKillFeed("[BREACH] " + outcome.log_message);
+    }
+    pe_scene.syncInteractiveWorld(interactive_world, sim_time_s);
+    play2dUiChime("hm_barrel", 0.82);
+    return true;
+  }
+
+  /** `[U]`: toggles the Optiwand / snake-cam fiber probe. */
+  void toggleOptiwandAction() {
+    const shooter::Vec3 player_pos = getLocalPlayerPos();
+    const shooter::Vec3 eye_pos{player_pos.x, player_pos.y + 1.62, player_pos.z};
+    if (vertical_ctrl.state().optiwand.mode != shooter::gameplay::OptiwandMode::Inactive) {
+      vertical_ctrl.closeOptiwand();
+      optiwand_camera_active = false;
+      hud_state.optiwand_active = false;
+      hud_state.optiwand_status.clear();
+      hud_state.pushKillFeed("[OPTICS] OPTIWAND RETRACTED - TAGS LINGER");
+      play2dUiChime("radio_ptt_close", 0.40);
+      return;
+    }
+    std::string log;
+    const bool opened = vertical_ctrl.toggleOptiwand(
+        player_pos, eye_pos, static_cast<double>(yaw_rad), cover_ctrl.state(),
+        &interactive_world, bvh, &log);
+    hud_state.optiwand_active = opened;
+    optiwand_camera_active = opened;
+    if (opened) {
+      hud_state.optiwand_status = vertical_ctrl.state().optiwand.status_label;
+      if (!log.empty()) {
+        hud_state.pushKillFeed("[OPTICS] " + log);
+      }
+      play2dUiChime("radio_ptt_open", 0.44);
+    } else {
+      hud_state.optiwand_status.clear();
+      hud_state.pushKillFeed(log.empty() ? "[OPTICS] NO DOOR OR CORNER FOR THE WAND"
+                                        : ("[OPTICS] " + log));
+      play2dUiChime("hm_armor", 0.32);
+    }
+  }
+
+  /** `[E]` near a ladder / zipline: attaches to or dismounts from the rig. */
+  bool tryVerticalTraversalAction() {
+    std::string log;
+    const bool moved = vertical_ctrl.tryAttachOrDismount(
+        getLocalPlayerPos(), coverWeaponId(), &log);
+    if (!log.empty()) {
+      hud_state.pushKillFeed(log);
+    }
+    if (moved) {
+      play2dUiChime("hm_body", 0.60);
+    }
+    return moved;
+  }
+
+  bool handleLobbyScoreboardMouseClick(int button, double cx, double cy) {
+    if (!hud_state.lobby_scoreboard_open) {
+      return false;
+    }
+    const shooter::render::LobbyScoreboardLayout layout =
+        shooter::render::computeLobbyScoreboardLayout(hud.width(), hud.height());
+
+    if (layout.btn_close.contains(cx, cy)) {
+      online_ux.setOverlayOpen(false);
+      hud_state.lobby_scoreboard_open = false;
+      hud_state.pushKillFeed("[ONLINE] SQUAD LOBBY CLOSED");
+      play2dUiChime("radio_ptt_close", 0.42);
+      return true;
+    }
+
+    // Four mode buttons: CO-OP RAID / PvPvE EXTRACTION / 4v4 DOMINATION / SNIPER DUEL.
+    for (int i = 0; i < 4; ++i) {
+      if (!layout.btn_mode[i].contains(cx, cy)) {
+        continue;
+      }
+      const auto mode = static_cast<shooter::gameplay::OnlineMatchMode>(i);
+      const std::string log = online_ux.selectMatchMode(mode);
+      hud_state.selected_online_mode = i;
+      if (!log.empty()) {
+        hud_state.pushKillFeed(log);
+      }
+      play2dUiChime("hm_body", 0.60);
+      return true;
+    }
+
+    // Five quick-ping buttons: ENEMY / SNIPER / BREACH / EXTRACT / NEED HELP.
+    for (int i = 0; i < 5; ++i) {
+      if (!layout.btn_ping[i].contains(cx, cy)) {
+        continue;
+      }
+      if (button == 0) {
+        fireQuickRadioPing(i);
+      }
+      return true;
+    }
+
+    // Clicks anywhere inside the panel are swallowed so the camera never fires.
+    return layout.panel.contains(cx, cy);
+  }
+
+  /** `[1-5]` on the lobby scoreboard: fires that quick radio ping into the world. */
+  void fireQuickRadioPing(int slot) {
+    if (slot < 0 || slot > 4) {
+      return;
+    }
+    const shooter::gameplay::TacticalRadioPingKind kind =
+        static_cast<shooter::gameplay::TacticalRadioPingKind>(slot);
+    const shooter::Vec3 player_pos = getLocalPlayerPos();
+    const shooter::Vec3 aim_dir = shooter::lookDirection(
+        static_cast<double>(yaw_rad), static_cast<double>(pitch_rad));
+    shooter::Vec3 ping_pos = player_pos + aim_dir * 18.0;
+    shooter::RayQuery query{};
+    query.origin = shooter::Vec3{player_pos.x, player_pos.y + 1.62, player_pos.z};
+    query.dir = aim_dir;
+    query.t_min = 0.0;
+    query.t_max = 90.0;
+    query.layer_mask = shooter::CollisionLayer::kAll;
+    const shooter::RayHit hit = bvh.raycast(query);
+    if (hit.hit && hit.t > 1.0) {
+      ping_pos = hit.point;
+    }
+    (void)online_ux.addRadioPing(kind, local_player_id, player_callsign, ping_pos);
+    pe_scene.syncOptiwandAndRadioPings(vertical_ctrl.state().optiwand.marked_targets,
+                                       online_ux.radioPings(), sim_time_s);
+    playRadioPtt(false);
+    playRadioPtt(true);
+    hud_state.pushKillFeed(std::string("[RADIO] PING: ") +
+                           shooter::gameplay::tacticalRadioPingLabel(kind));
+  }
+
   /** `[1-5]` inside the commo-rose: issues that squad order to ALPHA-2. */
   void issueSquadOrderAction(int slot) {
-    if (!hud_state.commo_rose_open || slot < 1 || slot > 5) {
+    if (!hud_state.commo_rose_open || slot < 1 || slot > 6) {
       return;
     }
     const shooter::gameplay::SquadOrderKind order =
@@ -1711,6 +1988,13 @@ struct SandboxApp {
     hud_state.commo_rose_open = false;
     if (!reply.empty()) {
       hud_state.pushKillFeed("[SQUAD] " + reply);
+    }
+    // Step 15: `[6] BREACH & FLASH` also briefs the hostile Squad AI 2.0 layer so
+    // its members react to the incoming flash and re-post around the threshold.
+    if (order == shooter::gameplay::SquadOrderKind::BreachAndFlash) {
+      squad_ai2.pushStimulus(shooter::ai::AiSensoryStimulusKind::DoorBreach,
+                             aim_point, 22.0);
+      hud_state.pushKillFeed("[SQUAD] ALPHA-2: STACKING - FLASH OUT ON BREACH");
     }
     pe_scene.syncSquadAndContracts(squad_contracts, sim_time_s);
   }
@@ -1783,6 +2067,41 @@ struct SandboxApp {
       hud_state.bleedout_remaining_s = 0.0;
       hud_state.pushKillFeed("[SQUAD] ALPHA-2 REVIVED YOU - GET BACK IN THE FIGHT");
       play2dUiChime("hm_kill", 0.94);
+    }
+    // Step 15: ALPHA-2's `BREACH & FLASH` order actually detonates a flashbang, so
+    // every hostile bot caught in the burst is stunned and the hostile Squad AI 2.0
+    // layer is briefed on the breach through a shared sensory stimulus.
+    if (squad_out.squadmate_threw_flash) {
+      const shooter::Vec3 flash_pos = squad_out.flash_target_pos;
+      for (auto& slot : server.playersMut()) {
+        if (slot.character.entity_id == local_player_id ||
+            slot.character.team_id == 0u || !slot.character.alive) {
+          continue;
+        }
+        if (shooter::distance(slot.character.position, flash_pos) <= 9.0) {
+          squad_ai2.staggerEntity(slot.character.entity_id, 2.6);
+        }
+      }
+      squad_ai2.pushStimulus(shooter::ai::AiSensoryStimulusKind::DoorBreach,
+                             flash_pos, 24.0);
+      squad_ai2.pushStimulus(shooter::ai::AiSensoryStimulusKind::LightBeam,
+                             flash_pos, 20.0);
+      pe_scene.vfx.spawnExplosion(flash_pos, 3.2);
+      if (audio && audio->initialized()) {
+        fs::audio::SpatialSourceParams bang{};
+        bang.position = fs::Vector3(static_cast<float>(flash_pos.x),
+                                    static_cast<float>(flash_pos.y + 1.2),
+                                    static_cast<float>(flash_pos.z));
+        bang.gain = 0.92;
+        bang.refDistance = 4.0;
+        bang.maxDistance = 80.0;
+        bang.indoorFactor = zone_profile.indoor_factor;
+        bang.enableDoppler = false;
+        (void)audio->playClip3D("explosion", bang);
+      }
+      hud_state.pushKillFeed("[SQUAD] ALPHA-2 FLASH OUT - HOSTILES STUNNED");
+      addCameraShake(0.16);
+      play2dUiChime("hm_headshot", 0.78);
     }
     for (const std::string& msg : squad_out.log_messages) {
       hud_state.pushKillFeed(msg);
@@ -2544,13 +2863,43 @@ struct SandboxApp {
         pe_scene.syncTacticalWindows(cover_ctrl.windows());
         break;
       }
+      case shooter::gameplay::ScenarioPropKind::Ladder: {
+        // Step 15: an authored `Ladder` brush spawns a real steel ladder the
+        // operator can climb with `[E]` and re-syncs the 3D vertical rig.
+        const std::uint32_t ladder_id =
+            vertical_ctrl.addLadder(pos, 4.5, obj.yaw_rad, "SCENARIO LADDER");
+        pe_scene.syncVerticalRig(vertical_ctrl.ladders(), vertical_ctrl.ziplines());
+        char ladder_buf[128];
+        std::snprintf(ladder_buf, sizeof(ladder_buf),
+                      "[EDITOR] LADDER #%u AT (%.1f, %.1f, %.1f) - [E] CLIMB",
+                      static_cast<unsigned>(ladder_id), pos.x, pos.y, pos.z);
+        hud_state.pushKillFeed(ladder_buf);
+        break;
+      }
+      case shooter::gameplay::ScenarioPropKind::Zipline: {
+        // Step 15: an authored `Zipline` brush anchors a catenary descent 14 m
+        // ahead along the placement yaw, and re-syncs the 3D vertical rig.
+        const double zl_sin = std::sin(obj.yaw_rad);
+        const double zl_cos = std::cos(obj.yaw_rad);
+        const shooter::Vec3 zl_end{pos.x - zl_sin * 14.0, std::max(0.4, pos.y - 4.2),
+                                   pos.z - zl_cos * 14.0};
+        const std::uint32_t zipline_id =
+            vertical_ctrl.addZipline(pos, zl_end, 12.5, 0.55, "SCENARIO ZIPLINE");
+        pe_scene.syncVerticalRig(vertical_ctrl.ladders(), vertical_ctrl.ziplines());
+        char zipline_buf[160];
+        std::snprintf(zipline_buf, sizeof(zipline_buf),
+                      "[EDITOR] ZIPLINE #%u (%.1f, %.1f, %.1f) -> (%.1f, %.1f, %.1f)",
+                      static_cast<unsigned>(zipline_id), pos.x, pos.y, pos.z,
+                      zl_end.x, zl_end.y, zl_end.z);
+        hud_state.pushKillFeed(zipline_buf);
+        break;
+      }
       case shooter::gameplay::ScenarioPropKind::BotSpawn:
       case shooter::gameplay::ScenarioPropKind::SafeZoneAnchor:
       default:
         break;
     }
   }
-
   /** Places a live scenario object at the crosshair hit point and syncs 3D props. */
   void placeScenarioObjectAtAim() {
     const shooter::Vec3 pos = crosshairPlacementPoint();
@@ -4522,12 +4871,72 @@ struct SandboxApp {
             return;
           }
         }
-        // Step 13: the commo-rose wheel captures 1-5 as squad orders.
+        // Step 13/15: the commo-rose wheel captures 1-6 as squad orders, with the
+        // sixth wedge being `BREACH & FLASH`.
         if (hud_state.commo_rose_open &&
             code.size() == 6 && code.rfind("Digit", 0) == 0) {
           const int slot = code[5] - '0';
-          if (slot >= 1 && slot <= 5) {
+          if (slot >= 1 && slot <= 6) {
             issueSquadOrderAction(slot);
+            ev.preventDefault();
+            return;
+          }
+        }
+        // Step 15: while the lobby / scoreboard overlay owns the pointer, `F12`
+        // and `Escape` both close it and every gameplay hotkey stays suspended.
+        if (hud_state.lobby_scoreboard_open) {
+          if (code == "F12" || code == "Escape") {
+            online_ux.toggleOverlay();
+            hud_state.lobby_scoreboard_open = online_ux.lobby().overlay_open;
+            play2dUiChime("radio_ptt_close", 0.42);
+            ev.preventDefault();
+            return;
+          }
+          // `[1-5]` on the lobby strip fires the matching quick radio ping.
+          if (code.size() == 6 && code.rfind("Digit", 0) == 0) {
+            const int slot = code[5] - '0';
+            if (slot >= 1 && slot <= 5) {
+              fireQuickRadioPing(slot - 1);
+              ev.preventDefault();
+              return;
+            }
+          }
+        }
+        // Step 15: `T` while ADS rolls out the 45-degree canted backup red-dot;
+        // a plain `T` outside ADS keeps its original A-Life behaviour below.
+        if (code == "KeyT" && action_map.isDown("ads") && !flyingDroneCamera()) {
+          const bool canted = optics_ctrl.toggleCantedSight();
+          hud_state.canted_sight_active = canted;
+          hud_state.pushKillFeed(canted ? "[OPTICS] 45 DEG CANTED RDS: OUT"
+                                        : "[OPTICS] 45 DEG CANTED RDS: STOWED");
+          play2dUiChime("hm_body", 0.62);
+          ev.preventDefault();
+          return;
+        }
+        // Step 15: `U` toggles the Optiwand / snake cam probe.
+        if (code == "KeyU") {
+          toggleOptiwandAction();
+          ev.preventDefault();
+          return;
+        }
+        // Step 15: `F12` opens / closes the squad lobby and live scoreboard.
+        if (code == "F12") {
+          online_ux.toggleOverlay();
+          hud_state.lobby_scoreboard_open = online_ux.lobby().overlay_open;
+          hud_state.selected_online_mode =
+              static_cast<int>(online_ux.lobby().selected_mode);
+          hud_state.lobby_room_code = online_ux.lobby().room_code;
+          hud_state.pushKillFeed(hud_state.lobby_scoreboard_open
+                                     ? "[ONLINE] SQUAD LOBBY OPEN - SELECT MODE"
+                                     : "[ONLINE] SQUAD LOBBY CLOSED");
+          play2dUiChime("radio_ptt_open", 0.46);
+          ev.preventDefault();
+          return;
+        }
+        // Step 15: `Shift + E` kicks a closed door off its hinges and staggers the
+        // bots behind it, while a plain `[E]` still interacts / climbs normally.
+        if (code == "KeyE" && ev.shiftKey) {
+          if (tryDoorBreachAction()) {
             ev.preventDefault();
             return;
           }
@@ -4678,9 +5087,9 @@ struct SandboxApp {
                                                : "[DEBUG] NAVMESH & HITBOXES: OFF");
         } else if (code == "KeyJ") {
           toggleLaser();
-        } else if (code == "KeyU") {
-          cycleWeapon(1);
         } else if (code == "KeyT") {
+          // Step 15: `T` outside ADS keeps the original A-Life squad trigger; the
+          // ADS canted-sight gesture was already handled above.
           if (alife_initialized) {
             alife_enabled = true;
             const std::uint32_t target_node =
@@ -4712,15 +5121,28 @@ struct SandboxApp {
           toggleNvg();
         } else if (code == "KeyY") {
           cycleAmmoType();
+          // Step 15: the ammo carousel now spans all five loads, so the reticle
+          // re-calibrates immediately against the new drag/velocity profile.
+          hud_state.subsonic_ammo = (ammo_type == shooter::gameplay::AmmoType::Subsonic);
         } else if (code == "PageDown" || code == "BracketLeft") {
           if (hud_state.binoculars_active) {
             cycleBinocularZoom(-1);
+          } else if (action_map.isDown("ads") && !flyingDroneCamera()) {
+            // Step 15: PageDown walks the LPVO down one magnification step in ADS.
+            optics_ctrl.adjustZoom(-1);
+            hud_state.lpvo_zoom = optics_ctrl.state().target_zoom;
+            play2dUiChime("hm_body", 0.34);
           } else {
             cycleZeroing(-1);
           }
         } else if (code == "PageUp" || code == "BracketRight") {
           if (hud_state.binoculars_active) {
             cycleBinocularZoom(1);
+          } else if (action_map.isDown("ads") && !flyingDroneCamera()) {
+            // Step 15: PageUp walks the LPVO up one magnification step in ADS.
+            optics_ctrl.adjustZoom(1);
+            hud_state.lpvo_zoom = optics_ctrl.state().target_zoom;
+            play2dUiChime("hm_body", 0.34);
           } else {
             cycleZeroing(1);
           }
@@ -4795,6 +5217,14 @@ struct SandboxApp {
         ev.preventDefault();
         return;
       }
+      // Step 15: the lobby / scoreboard overlay sits above every other HUD layer,
+      // so its mode, quick-ping, and close buttons take the pointer first.
+      if (hud_state.lobby_scoreboard_open) {
+        if (handleLobbyScoreboardMouseClick(ev.button, mouse_x, mouse_y)) {
+          ev.preventDefault();
+          return;
+        }
+      }
       // Step 11: clickable 3D Gunsmith workbench and scenario Map Editor take
       // pointer priority over the gameplay camera and Dev Sandbox panel.
       if (gunsmith_inspect.active) {
@@ -4857,6 +5287,12 @@ struct SandboxApp {
 
     auto on_pointer_move = [this](fs::dom::Event& ev) {
       syncCursorFromEvent(ev, false);
+      // Step 15: the lobby scoreboard is a pure pointer surface, so look input is
+      // suspended while it is open and only the cursor tracks the buttons.
+      if (hud_state.lobby_scoreboard_open) {
+        ev.preventDefault();
+        return;
+      }
       if (hud_state.inventory_open) {
         const auto layout =
             shooter::render::computeInventoryModalLayout(hud.width(), hud.height());
@@ -4935,6 +5371,20 @@ struct SandboxApp {
         ev.preventDefault();
         return;
       }
+      // Step 15: the wheel owns the LPVO magnification while the operator is in
+      // ADS, so `1.0x -> 6.0x` is a single scroll instead of a weapon swap.
+      if (action_map.isDown("ads") && !flyingDroneCamera()) {
+        if (ev.deltaY != 0.0) {
+          optics_ctrl.adjustZoom(ev.deltaY < 0.0 ? 1 : -1);
+          hud_state.lpvo_zoom = optics_ctrl.state().target_zoom;
+          char zoom_buf[48];
+          std::snprintf(zoom_buf, sizeof(zoom_buf), "[OPTICS] LPVO %.1fx",
+                        optics_ctrl.state().target_zoom);
+          hud_state.pushKillFeed(zoom_buf);
+          ev.preventDefault();
+          return;
+        }
+      }
       if (ev.deltaY < 0.0) {
         cycleWeapon(1);
         ev.preventDefault();
@@ -4961,10 +5411,16 @@ struct SandboxApp {
   shooter::InputCmd buildInputCommand() {
     shooter::InputCmd cmd{};
     cmd.tick = sim_tick;
-    cmd.move_forward = (hud_state.inventory_open || hud_state.player_downed)
+    // Step 15: the lobby overlay, the Optiwand probe, and any rig ride all freeze
+    // ground locomotion so the operator never slides off a ladder mid-inspection.
+    const bool locomotion_frozen = hud_state.inventory_open || hud_state.player_downed ||
+                                   hud_state.lobby_scoreboard_open ||
+                                   hud_state.optiwand_active ||
+                                   hud_state.vertical_mode != 0;
+    cmd.move_forward = locomotion_frozen
                            ? 0.0f
                            : static_cast<float>(action_map.axis("move_y"));
-    cmd.move_right = (hud_state.inventory_open || hud_state.player_downed)
+    cmd.move_right = locomotion_frozen
                          ? 0.0f
                          : static_cast<float>(action_map.axis("move_x"));
     cmd.yaw_rad = yaw_rad;
@@ -4972,15 +5428,16 @@ struct SandboxApp {
         static_cast<double>(pitch_rad) + zeroing_pitch_offset_rad, -1.45, 1.45));
     cmd.client_rtt_ms = emulated_rtt_ms;
 
-    if (hud_state.inventory_open || hud_state.player_dead || hud_state.player_downed) {
+    if (hud_state.inventory_open || hud_state.player_dead || hud_state.player_downed ||
+        hud_state.lobby_scoreboard_open) {
       cmd.buttons = shooter::InputButton::kNone;
       return cmd;
     }
 
     std::uint16_t buttons = shooter::InputButton::kNone;
-    if (flyingDroneCamera()) {
-      // A drone pilot neither fires nor aims, so the flight sticks never double
-      // as a trigger and the operator weapon stays silent during the feed.
+    if (flyingDroneCamera() || hud_state.optiwand_active) {
+      // A drone pilot and the snake-cam probe neither fire nor aim, so the sticks
+      // never double as a trigger and the operator weapon stays silent.
       pending_key_taps.clear();
       cmd.buttons = shooter::InputButton::kNone;
       return cmd;
@@ -5382,7 +5839,12 @@ struct SandboxApp {
         }
       }
       hud_state.pushKillFeed("LOOT: " + picked.label);
+      return;
     }
+
+    // Step 15: nothing higher-priority took the interact, so a plain `[E]` mounts
+    // the nearest steel ladder or tactical zipline (and dismounts an active ride).
+    (void)tryVerticalTraversalAction();
   }
 
   void handleGameplayActions() {
@@ -5730,6 +6192,19 @@ struct SandboxApp {
           upper_deck_visited = true;
           notifyQuestProgress(shooter::gameplay::QuestObjectiveKind::VisitUpperDeck, 1u);
         }
+
+        // Step 15: the ladder / zipline mount prompt is the lowest-priority `[E]`
+        // hint, so a door, crate, NPC, or loot drop always wins the interact slot
+        // and a plain `[E]` only mounts a rig when nothing else is in reach.
+        if (hud_state.interact_prompt.empty()) {
+          const std::string rig_prompt = vertical_ctrl.state().interact_prompt;
+          if (!rig_prompt.empty()) {
+            hud_state.interact_prompt = rig_prompt;
+          } else if (vertical_ctrl.state().mode !=
+                     shooter::gameplay::VerticalMoveMode::None) {
+            hud_state.interact_prompt = "[E] DISMOUNT";
+          }
+        }
       }
       squad.step(dt_s);
       tactical.step(dt_s);
@@ -6034,6 +6509,9 @@ struct SandboxApp {
     for (const auto& shot : server.lastTickShots()) {
       if (shot.shooter_id == local_player_id) {
         recent_shot_timer_s = 2.5;
+        // Step 15: each round dumps thermal energy into the barrel / suppressor, so
+        // the heat bar climbs and the F9 FLIR signature blooms with it.
+        optics_ctrl.onShotFired(shot.weapon_id, active_loadout_mods.suppressed);
         // Step 12: EVERY operator round sweeps the security hardware, so a burst
         // never lets a camera or turret escape the hit registration.
         forwardLocalShotToSecurity(shot.muzzle_pos, shot.dir);
@@ -6101,8 +6579,12 @@ struct SandboxApp {
       for (const auto& tracer : server.lastTickTracers()) {
         tactical.registerNearMiss(tracer.start, tracer.end, eye_pos, 3.0);
       }
+      // Step 15: a subsonic load never produces a supersonic crack on the operator's
+      // own rounds, so those tracers are pulled from the audio pipeline up front.
+      const std::vector<shooter::combat::TracerSegment> audible_tracers =
+          filterSupersonicTracers(server.lastTickTracers(), eye_pos);
       pe_scene.processCombatEvents(server.lastTickShots(),
-                                   server.lastTickTracers(),
+                                   audible_tracers,
                                    server.lastTickImpacts(),
                                    server.lastTickDetonations(),
                                    bvh,
@@ -6362,7 +6844,10 @@ struct SandboxApp {
     fs::env::PostFxFrameParams fx{};
     fx.dt_s = scaled_dt;
     fx.base_exposure = 0.85;
-    fx.suppression_alpha = std::clamp(tactical.suppressionAlpha(), 0.0, 1.0);
+    fx.suppression_alpha = std::clamp(
+        std::max(tactical.suppressionAlpha(),
+                 squad_ai2.blackboard().suppression_pressure),
+        0.0, 1.0);
     fx.concussion_alpha = std::clamp(shake_trauma * 0.85, 0.0, 1.0);
     fx.lightning_flash = std::clamp(weather.lightningFlashAlpha(), 0.0, 1.0);
     fx.rain_wetness = std::clamp(weather.rainIntensity(), 0.0, 1.0);
@@ -6495,6 +6980,359 @@ struct SandboxApp {
     hud_state.bore_block_screen_y = hud_state.bore_blocked ? sy : 0.0;
   }
 
+  /**
+   * Step 15 per-frame driver: advances the LPVO optics solver (zoom, canted roll,
+   * calibrated reticle ladder, thermal barrel cooldown, scope glints), the vertical
+   * traversal rig (ladder climb / zipline descent / Optiwand probe), the hostile
+   * Squad AI 2.0 coordinator (blackboard suppression, light hunting, callouts), and
+   * the online raid UX (scoreboard rows and 3D radio ping aging).
+   */
+  void stepStep15Systems(double dt_s) {
+    const double scaled_dt = std::max(0.0, dt_s);
+    const shooter::Vec3 player_pos = getLocalPlayerPos();
+    const bool player_alive = !hud_state.player_dead && !hud_state.player_downed;
+    const bool ads_held = action_map.isDown("ads") && !flyingDroneCamera();
+    const bool other_layer_owns_view =
+        flyingDroneCamera() || hud_state.replay_active || gadgets.binoculars().active ||
+        dev_state.third_person;
+    const bool has_magnified_optic =
+        std::find(inventory.primary_attachments.begin(),
+                  inventory.primary_attachments.end(),
+                  shooter::gameplay::AttachmentKind::Scope4x) !=
+        inventory.primary_attachments.end();
+
+    // --- Optics 2.0: zoom smoothing, canted roll, reticle solve, thermal cooling. ---
+    optics_ctrl.step(scaled_dt, active_primary_spec, ammo_type, hud_state.zeroing_m,
+                     has_magnified_optic, ads_held && !other_layer_owns_view);
+    const shooter::gameplay::OpticsBallisticsState& optics = optics_ctrl.state();
+    hud_state.lpvo_zoom = std::clamp(optics.current_zoom, 1.0, 6.0);
+    hud_state.canted_sight_active = optics.canted_active;
+    hud_state.barrel_heat = std::clamp(optics.barrel_heat, 0.0, 1.0);
+    hud_state.subsonic_ammo = optics.subsonic_active;
+    hud_state.reticle_drops.clear();
+    hud_state.reticle_drops.reserve(optics.reticle_drops.size());
+    for (const auto& drop : optics.reticle_drops) {
+      shooter::render::HudBallisticDropTick tick{};
+      tick.distance_m = drop.distance_m;
+      tick.drop_mrad = drop.drop_mrad;
+      tick.is_zero_mark = drop.is_zero_mark;
+      hud_state.reticle_drops.push_back(tick);
+    }
+
+    // --- Vertical traversal: override locomotion while riding rigs / probing doors. ---
+    const shooter::Vec3 aim_dir = shooter::lookDirection(
+        static_cast<double>(yaw_rad),
+        std::clamp(static_cast<double>(pitch_rad), -1.45, 1.45));
+    const double forward_input = static_cast<double>(action_map.axis("move_y"));
+    const bool jump_pressed = action_map.wasPressed("jump");
+    vertical_ctrl.step(scaled_dt, player_pos, static_cast<double>(yaw_rad),
+                       static_cast<double>(pitch_rad), forward_input, jump_pressed,
+                       coverWeaponId(), cover_ctrl.state(), bvh,
+                       &interactive_world,
+                       (udp_client && udp_client->isSocketOpen()) ? nullptr : &server,
+                       &security_events, &gadgets, local_player_id);
+    const shooter::gameplay::VerticalBreachState& vert = vertical_ctrl.state();
+    hud_state.vertical_mode = static_cast<int>(vert.mode);
+    hud_state.one_handed_zipline =
+        vert.mode == shooter::gameplay::VerticalMoveMode::RidingZipline &&
+        (vert.one_handed_fire_allowed ||
+         shooter::gameplay::isOneHandedZiplineWeapon(coverWeaponId()));
+    hud_state.optiwand_active =
+        vert.optiwand.mode != shooter::gameplay::OptiwandMode::Inactive;
+    optiwand_camera_active = hud_state.optiwand_active;
+    hud_state.optiwand_status =
+        hud_state.optiwand_active ? vert.optiwand.status_label : std::string();
+
+    // Rig rides drive the authoritative character pose so the 3D body, hitbox, and
+    // camera all leave the floor together instead of sliding through the ladder.
+    if (vert.mode != shooter::gameplay::VerticalMoveMode::None) {
+      for (auto& slot : server.playersMut()) {
+        if (slot.character.entity_id != local_player_id) {
+          continue;
+        }
+        slot.character.position = vert.override_position;
+        slot.character.velocity = vert.override_velocity;
+        slot.character.grounded = false;
+        break;
+      }
+    }
+
+    // --- Squad AI 2.0: shared blackboard, roles, light/sound hunting, callouts. ---
+    const bool dark_env = day_night.darkness() > 0.55;
+    const std::vector<shooter::CharacterProxyState> combatants =
+        collectCharactersForModes();
+    squad_ai2.step(scaled_dt, player_pos, aim_dir, player_alive,
+                   cover_ctrl.state().in_cover, hud_state.in_safe_zone,
+                   flashlight_on, laser_enabled, dark_env, combatants, bvh,
+                   local_player_id);
+    hud_state.suppression_alpha =
+        std::clamp(squad_ai2.blackboard().suppression_pressure, 0.0, 1.0);
+    hud_state.ai_radio_callout = squad_ai2.latestCalloutText();
+
+    // --- Collect scoping sniper glint candidates and resolve their visibility. ---
+    active_glints.clear();
+    {
+      const shooter::Vec3 viewer_eye{player_pos.x, player_pos.y + 1.62, player_pos.z};
+      for (const auto& directive : squad_ai2.directives()) {
+        if (!directive.scoping_glint) {
+          continue;
+        }
+        shooter::gameplay::ScopeGlintSource glint{};
+        glint.owner_id = directive.entity_id;
+        glint.eye_pos = directive.look_target;
+        glint.aim_dir = viewer_eye - glint.eye_pos;
+        const double aim_len = std::sqrt(glint.aim_dir.x * glint.aim_dir.x +
+                                         glint.aim_dir.y * glint.aim_dir.y +
+                                         glint.aim_dir.z * glint.aim_dir.z);
+        glint.aim_dir = aim_len > 1e-6
+                            ? shooter::Vec3{glint.aim_dir.x / aim_len,
+                                            glint.aim_dir.y / aim_len,
+                                            glint.aim_dir.z / aim_len}
+                            : shooter::Vec3{0.0, 0.0, -1.0};
+        glint.magnification = 4.0;
+        glint.hostile = true;
+        glint.glint_intensity = 0.0;
+        active_glints.push_back(glint);
+      }
+      const double sun_factor =
+          1.0 - 0.65 * std::clamp(day_night.darkness(), 0.0, 1.0);
+      optics_ctrl.updateScopeGlints(active_glints, viewer_eye, bvh, sun_factor);
+    }
+
+    // --- Replicate the local tactical posture into the authoritative world snapshot. ---
+    {
+      std::uint16_t flags = shooter::net::TacticalNetFlag::kNone;
+      if (ads_held) {
+        flags |= shooter::net::TacticalNetFlag::kAds;
+      }
+      if (flashlight_on) {
+        flags |= shooter::net::TacticalNetFlag::kFlashlight;
+      }
+      if (laser_enabled) {
+        flags |= shooter::net::TacticalNetFlag::kLaser;
+      }
+      if (cover_ctrl.state().blind_fire_active) {
+        flags |= shooter::net::TacticalNetFlag::kBlindFire;
+      }
+      if (cover_ctrl.state().auto_peeking) {
+        flags |= shooter::net::TacticalNetFlag::kAutoPeek;
+      }
+      if (optics.canted_active) {
+        flags |= shooter::net::TacticalNetFlag::kCantedSight;
+      }
+      if (vert.mode == shooter::gameplay::VerticalMoveMode::ClimbingLadder) {
+        flags |= shooter::net::TacticalNetFlag::kOnLadder;
+      }
+      if (vert.mode == shooter::gameplay::VerticalMoveMode::RidingZipline) {
+        flags |= shooter::net::TacticalNetFlag::kOnZipline;
+      }
+      if (tactical_move.state().sliding) {
+        flags |= shooter::net::TacticalNetFlag::kSliding;
+      }
+      if (tactical_move.state().weapon_mounted) {
+        flags |= shooter::net::TacticalNetFlag::kMounted;
+      }
+      if (gadgets.drone().active) {
+        flags |= shooter::net::TacticalNetFlag::kDroneActive;
+      }
+      const double lean_norm = std::clamp(tactical_move.state().lean_amount, -1.0, 1.0);
+      const auto lean_q = static_cast<std::int8_t>(
+          std::lround(std::clamp(lean_norm * 100.0, -100.0, 100.0)));
+      const auto peek_y_q = static_cast<std::uint8_t>(std::lround(
+          std::clamp(cover_ctrl.state().peek_eye_offset.y / 0.60, 0.0, 1.0) * 255.0));
+      server.setPlayerTacticalState(local_player_id, flags, lean_q, peek_y_q);
+    }
+
+    // --- Online raid UX: live scoreboard rows, radio ping aging, lobby mirror. ---
+    syncOnlineScoreboard();
+    online_ux.step(scaled_dt);
+    hud_state.selected_online_mode =
+        static_cast<int>(online_ux.lobby().selected_mode);
+    hud_state.lobby_room_code = online_ux.lobby().room_code;
+    hud_state.lobby_scoreboard_open = online_ux.lobby().overlay_open;
+
+    // --- 3D hardware mirrors for the new Step-15 layer. ---
+    pe_scene.syncVerticalRig(vertical_ctrl.ladders(), vertical_ctrl.ziplines());
+    const shooter::Vec3 sync_eye{player_pos.x, player_pos.y + 1.62, player_pos.z};
+    pe_scene.syncScopeGlints(active_glints, sync_eye, sim_time_s);
+    pe_scene.syncBotFlashlights(squad_ai2.directives(), combatants);
+    pe_scene.syncOptiwandAndRadioPings(vert.optiwand.marked_targets,
+                                       online_ux.radioPings(), sim_time_s);
+  }
+
+  /** Rebuilds the live scoreboard rows (local operator, ally, and every hostile). */
+  void syncOnlineScoreboard() {
+    const bool networked = (udp_client && udp_client->isSocketOpen());
+    shooter::gameplay::ScoreboardRow local_row{};
+    local_row.entity_id = local_player_id;
+    local_row.callsign = player_callsign.empty() ? "OPERATOR" : player_callsign;
+    local_row.team_id = 0u;
+    local_row.role_tag = "LEADER";
+    local_row.kills = match_stats.kills;
+    local_row.deaths = match_stats.deaths;
+    local_row.headshots = match_stats.headshots;
+    local_row.ping_ms = static_cast<int>(std::lround(
+        networked ? udp_client->measuredRttMs()
+                  : static_cast<double>(emulated_rtt_ms)));
+    local_row.alive = !hud_state.player_dead;
+    local_row.is_local = true;
+    online_ux.upsertScoreboardRow(local_row);
+
+    const shooter::gameplay::AlliedSquadmate& ally = squad_contracts.squadmate();
+    if (ally.active || ally.alive) {
+      shooter::gameplay::ScoreboardRow ally_row{};
+      ally_row.entity_id = ally.entity_id;
+      ally_row.callsign = ally.callsign.empty() ? "ALPHA-2" : ally.callsign;
+      ally_row.team_id = 0u;
+      ally_row.role_tag = "ALLY";
+      ally_row.ping_ms = std::max(4, local_row.ping_ms - 6);
+      ally_row.alive = ally.alive;
+      online_ux.upsertScoreboardRow(ally_row);
+    }
+
+    std::size_t bot_idx = 0u;
+    for (const auto& slot : server.players()) {
+      if (slot.character.entity_id == local_player_id ||
+          slot.character.team_id == 0u) {
+        continue;
+      }
+      shooter::gameplay::ScoreboardRow bot_row{};
+      bot_row.entity_id = slot.character.entity_id;
+      bot_row.callsign = "HOSTILE-" + std::to_string(++bot_idx);
+      bot_row.team_id = slot.character.team_id;
+      bot_row.role_tag = "REMOTE";
+      bot_row.alive = slot.character.alive;
+      if (const shooter::ai::SquadBotDirective* dir =
+              squad_ai2.findDirective(slot.character.entity_id)) {
+        bot_row.role_tag = shooter::ai::botTacticalRoleName(dir->role);
+      }
+      bot_row.ping_ms =
+          std::max(6, local_row.ping_ms + 12 + static_cast<int>(bot_idx) * 4);
+      online_ux.upsertScoreboardRow(bot_row);
+    }
+    online_ux.sortScoreboard();
+  }
+
+  /**
+   * Step 15: mirrors the optics / verticality / recon readouts plus the projected
+   * Optiwand tags and 3D radio ping markers into the native HUD state.
+   */
+  void syncStep15Hud() {
+    const shooter::gameplay::VerticalBreachState& vert = vertical_ctrl.state();
+    const shooter::gameplay::OpticsBallisticsState& optics = optics_ctrl.state();
+
+    hud_state.lpvo_zoom = std::clamp(optics.current_zoom, 1.0, 6.0);
+    hud_state.canted_sight_active = optics.canted_active;
+    hud_state.barrel_heat = std::clamp(optics.barrel_heat, 0.0, 1.0);
+    hud_state.subsonic_ammo = optics.subsonic_active;
+    hud_state.vertical_mode = static_cast<int>(vert.mode);
+    hud_state.one_handed_zipline =
+        vert.mode == shooter::gameplay::VerticalMoveMode::RidingZipline &&
+        (vert.one_handed_fire_allowed ||
+         shooter::gameplay::isOneHandedZiplineWeapon(coverWeaponId()));
+    hud_state.optiwand_active =
+        vert.optiwand.mode != shooter::gameplay::OptiwandMode::Inactive;
+    hud_state.optiwand_status =
+        hud_state.optiwand_active ? vert.optiwand.status_label : std::string();
+    hud_state.ai_radio_callout = squad_ai2.latestCalloutText();
+    hud_state.lobby_scoreboard_open = online_ux.lobby().overlay_open;
+    hud_state.selected_online_mode =
+        static_cast<int>(online_ux.lobby().selected_mode);
+    hud_state.lobby_room_code = online_ux.lobby().room_code;
+
+    if (hud_state.reticle_drops.empty()) {
+      hud_state.reticle_drops.reserve(optics.reticle_drops.size());
+      for (const auto& drop : optics.reticle_drops) {
+        shooter::render::HudBallisticDropTick tick{};
+        tick.distance_m = drop.distance_m;
+        tick.drop_mrad = drop.drop_mrad;
+        tick.is_zero_mark = drop.is_zero_mark;
+        hud_state.reticle_drops.push_back(tick);
+      }
+    }
+
+    const shooter::Vec3 ppos = getLocalPlayerPos();
+    const shooter::Vec3 eye{ppos.x, ppos.y + 1.62, ppos.z};
+
+    // Optiwand tag diamonds: projected from the tagged world positions.
+    hud_state.optiwand_tags.clear();
+    hud_state.optiwand_tags.reserve(vert.optiwand.marked_targets.size());
+    for (const auto& tag : vert.optiwand.marked_targets) {
+      double sx = 0.0;
+      double sy = 0.0;
+      if (!projectWorldToViewport(tag.position, sx, sy)) {
+        continue;
+      }
+      shooter::render::HudOptiwandTag out{};
+      out.screen_x = sx;
+      out.screen_y = sy;
+      out.label = tag.label;
+      out.distance_m = shooter::distance(eye, tag.position);
+      out.is_gadget = tag.is_gadget;
+      hud_state.optiwand_tags.push_back(std::move(out));
+    }
+
+    // 3D tactical radio pings: projected pills with sender and range.
+    hud_state.radio_ping_markers.clear();
+    hud_state.radio_ping_markers.reserve(online_ux.radioPings().size());
+    for (const auto& ping : online_ux.radioPings()) {
+      double sx = 0.0;
+      double sy = 0.0;
+      if (!projectWorldToViewport(ping.position, sx, sy)) {
+        continue;
+      }
+      shooter::render::HudRadioPingMarker out{};
+      out.screen_x = sx;
+      out.screen_y = sy;
+      out.label = shooter::gameplay::tacticalRadioPingLabel(ping.kind);
+      out.sender = ping.sender_callsign;
+      out.distance_m = shooter::distance(eye, ping.position);
+      out.kind = static_cast<int>(ping.kind);
+      hud_state.radio_ping_markers.push_back(std::move(out));
+    }
+
+    // Scoreboard rows for the `F12` overlay, already sorted by score.
+    hud_state.scoreboard_rows.clear();
+    hud_state.scoreboard_rows.reserve(online_ux.scoreboard().size());
+    for (const auto& row : online_ux.scoreboard()) {
+      shooter::render::HudScoreboardRow out{};
+      out.callsign = row.callsign;
+      out.team_id = row.team_id;
+      out.role_tag = row.role_tag;
+      out.kills = row.kills;
+      out.deaths = row.deaths;
+      out.headshots = row.headshots;
+      out.ping_ms = row.ping_ms;
+      out.alive = row.alive;
+      out.is_local = row.is_local;
+      hud_state.scoreboard_rows.push_back(std::move(out));
+    }
+  }
+
+  /**
+   * Step 15: a subsonic load physically cannot generate a supersonic bullet crack,
+   * so the operator's own rounds are stripped out of the tracer list handed to the
+   * spatial audio / VFX pipeline while their visual trails are re-added directly.
+   */
+  std::vector<shooter::combat::TracerSegment> filterSupersonicTracers(
+      const std::vector<shooter::combat::TracerSegment>& tracers,
+      const shooter::Vec3& eye) {
+    if (!optics_ctrl.state().subsonic_active) {
+      return tracers;
+    }
+    std::vector<shooter::combat::TracerSegment> out;
+    out.reserve(tracers.size());
+    for (const auto& tracer : tracers) {
+      if (shooter::distance(eye, tracer.start) <= 2.5) {
+        // Local subsonic round: the muted trail still reads on screen.
+        pe_scene.vfx.addTracer(tracer.start, tracer.end, 0xbfe8d0u);
+        continue;
+      }
+      out.push_back(tracer);
+    }
+    return out;
+  }
+
   void updateHudState(double dt_s) {
     const bool networked = (udp_client != nullptr && udp_client->isSocketOpen());
     const shooter::net::PredictedClient& pred =
@@ -6599,9 +7437,12 @@ struct SandboxApp {
         inventory.primary_attachments.begin(),
         inventory.primary_attachments.end(),
         shooter::gameplay::AttachmentKind::Scope4x) != inventory.primary_attachments.end();
-    hud_state.scope_4x_overlay =
-        has_scope_att && (ws.ads_alpha > 0.72) && ws.weapon_id == 4 &&
-        !hud_state.inventory_open && !hud_state.player_dead;
+    // Step 15: the Optics 2.0 solver owns the scope decision, so a magnified optic on
+    // any weapon (not only the bolt gun) renders the calibrated LPVO lens.
+    hud_state.scope_4x_overlay = optics_ctrl.shouldShowScopeOverlay(
+        std::clamp(static_cast<double>(ws.ads_alpha), 0.0, 1.0),
+        has_scope_att && !hud_state.inventory_open && !hud_state.player_dead &&
+            !flyingDroneCamera() && !hud_state.binoculars_active);
     hud_state.player_dead = !ch.alive;
     hud_state.respawn_countdown_s = match_stats.respawn_timer_s;
     hud_state.kills = match_stats.kills;
@@ -6678,7 +7519,13 @@ struct SandboxApp {
     hud_state.cluster_cell_label = "CELL 0";
     hud_state.radar_range_m = 60.0;
     hud_state.flash_blind_alpha = tactical.flashAlpha();
-    hud_state.suppression_alpha = tactical.suppressionAlpha();
+    // Step 15: the hostile Squad AI 2.0 blackboard pressure composes with the local
+    // tactical near-miss suppression, so a pinned-down operator reads the heavier
+    // of the two vignettes instead of losing the squad-driven pressure entirely.
+    hud_state.suppression_alpha =
+        std::clamp(std::max(tactical.suppressionAlpha(),
+                            squad_ai2.blackboard().suppression_pressure),
+                   0.0, 1.0);
     hud_state.max_carry_weight_kg =
         std::max(1.0, active_mod_pack.rules.max_carry_weight_kg);
     {
@@ -6830,6 +7677,10 @@ struct SandboxApp {
     syncDevHudState();
     syncEnemyEsp();
 
+    // Step 15: optics / verticality / recon readouts, projected Optiwand tag
+    // diamonds, 3D radio ping markers, and the sorted lobby scoreboard rows.
+    syncStep15Hud();
+
     // Step 13: gadget charges, replay transport, squad contract / killhouse
     // telemetry, the fighter profile, and the LOD streaming counters.
     hud_state.tripwire_ammo = gadgets.tripwireAmmo();
@@ -6941,8 +7792,12 @@ struct SandboxApp {
       const shooter::Vec3 fwd = shooter::lookDirection(
           static_cast<double>(yaw_rad), static_cast<double>(pitch_rad));
       for (const auto& ev : pending_combat_events) {
+        // Step 15: subsonic rounds fired by the local operator never crack, so those
+        // tracers are pulled before the spatial-audio pipeline sees them.
+        const std::vector<shooter::combat::TracerSegment> audible_remote =
+            filterSupersonicTracers(ev.tracers, eye_pos);
         pe_scene.processCombatEvents(ev.shots,
-                                     ev.tracers,
+                                     audible_remote,
                                      ev.impacts,
                                      ev.detonations,
                                      bvh,
@@ -6993,6 +7848,19 @@ struct SandboxApp {
                                  : client.localWeaponState().ads_alpha,
                    0.0, 1.0);
 
+    // Step 15: advance the optics solver, the vertical traversal rig, the Squad AI
+    // 2.0 coordinator, and the online raid UX BEFORE the camera / viewmodel / HUD
+    // sample them, so the LPVO FOV, canted roll, and rig pose land on this frame.
+    stepStep15Systems(dt_s);
+    const bool has_magnified_optic =
+        std::find(inventory.primary_attachments.begin(),
+                  inventory.primary_attachments.end(),
+                  shooter::gameplay::AttachmentKind::Scope4x) !=
+        inventory.primary_attachments.end();
+    hud_state.scope_4x_overlay = optics_ctrl.shouldShowScopeOverlay(
+        ads_alpha, has_magnified_optic && !flyingDroneCamera() &&
+                       !hud_state.inventory_open && !hud_state.player_dead);
+
     // Step 10: third-person operator rig + over-the-shoulder / 360 orbit camera.
     if (dev_state.third_person && third_person_rig_ready && pe_scene.camera) {
       const shooter::Vec3 ppos = getLocalPlayerPos();
@@ -7020,6 +7888,16 @@ struct SandboxApp {
       pose.blind_fire_active = cover_ctrl.state().blind_fire_active;
       pose.blind_fire_side = cover_ctrl.state().blind_fire_side;
       pose.cover_peek_y_m = cover_ctrl.state().peek_eye_offset.y;
+      // Step 15: 45-degree canted roll, ladder / zipline poses, and the visible
+      // tactical flashlight + laser gear on the operator proxy.
+      pose.canted_sight = optics_ctrl.state().canted_active;
+      pose.on_ladder =
+          vertical_ctrl.state().mode == shooter::gameplay::VerticalMoveMode::ClimbingLadder;
+      pose.on_zipline =
+          vertical_ctrl.state().mode == shooter::gameplay::VerticalMoveMode::RidingZipline;
+      pose.flashlight_on = flashlight_on;
+      pose.laser_on = laser_enabled;
+      pose.scoping_glint = false;
       pose.visible = true;
       pose.action_anim = action_anim.state();
       pose.carried_weapons = mount_loadout.entries();
@@ -7065,8 +7943,17 @@ struct SandboxApp {
     const bool drone_camera = flyingDroneCamera();
     const double ads_fov =
         75.0 * std::clamp(active_primary_spec.ads_fov_scale, 0.15, 1.0);
-    const double fov_deg =
-        drone_camera ? kDroneFlightFovDeg : (75.0 + (ads_fov - 75.0) * ads_alpha);
+    // Step 15: the Optics 2.0 solver owns the live vertical FOV so the LPVO
+    // magnification (1.0x .. 6.0x), the canted roll, and ADS blend all resolve
+    // through one calibrated path instead of a fixed 4x lens scale.
+    const double optics_fov = optics_ctrl.effectiveFovDeg(75.0, ads_alpha,
+                                                          has_magnified_optic);
+    const double fov_deg = drone_camera
+                               ? kDroneFlightFovDeg
+                               : (hud_state.optiwand_active
+                                      ? 88.0
+                                      : (has_magnified_optic ? optics_fov
+                                                             : (75.0 + (ads_fov - 75.0) * ads_alpha)));
     if (pe_scene.camera) {
       if (std::abs(pe_scene.camera->fov - fov_deg) > 1e-4) {
         pe_scene.camera->fov = fov_deg;
@@ -7082,6 +7969,17 @@ struct SandboxApp {
         pe_scene.camera->rotation.set(
             std::clamp(static_cast<double>(drone.pitch_rad), -1.45, 1.45),
             static_cast<double>(drone.yaw_rad), 0.0);
+        pe_scene.camera->updateMatrixWorld(true);
+      } else if (optiwand_camera_active) {
+        // Step 15: the snake-cam probe owns the lens while deployed, so the view
+        // slides under the door / around the corner the wand is threaded into.
+        const shooter::gameplay::OptiwandState& wand = vertical_ctrl.state().optiwand;
+        pe_scene.camera->position.set(wand.camera_eye.x, wand.camera_eye.y,
+                                     wand.camera_eye.z);
+        pe_scene.camera->rotation.order(fs::Euler::YXZ);
+        pe_scene.camera->rotation.set(
+            std::clamp(wand.camera_pitch_rad, -1.35, 1.35),
+            wand.camera_yaw_rad, 0.0);
         pe_scene.camera->updateMatrixWorld(true);
       } else if (!dev_state.third_person) {
         // Recoil kick + explosion shake offsets on top of synced camera orientation.
@@ -7313,6 +8211,11 @@ struct SandboxApp {
                                          static_cast<double>(action_map.axis("move_x")) != 0.0
                                      ? 0.7
                                      : 0.0;
+      // Step 15: 45-degree canted roll, suppressor/barrel thermal glow, and the
+      // one-handed pistol/SMG posture while descending a zipline.
+      wm_state.canted_alpha = std::clamp(optics_ctrl.state().canted_alpha, 0.0, 1.0);
+      wm_state.barrel_heat = std::clamp(optics_ctrl.state().barrel_heat, 0.0, 1.0);
+      wm_state.one_handed_ride = hud_state.one_handed_zipline;
       viewmodel.update(*pe_scene.camera, wm_state, dt_s);
       if (wm_state.trigger_pulled) {
         // Step 12: a braced weapon/bipod cuts camera recoil kick by ~65%.

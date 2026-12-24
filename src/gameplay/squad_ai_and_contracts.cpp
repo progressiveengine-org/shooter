@@ -25,6 +25,9 @@ constexpr double kAllyFollowTrailM = 2.8;
 constexpr double kAllyFollowSpeedMps = 4.9;
 constexpr double kAllyHoldSpeedMps = 4.5;
 constexpr double kAllyAssaultSpeedMps = 5.0;
+constexpr double kAllyBreachSpeedMps = 5.0;
+constexpr double kAllyBreachReachM = 2.6;
+constexpr double kAllyFlashThrowForwardM = 2.5;
 constexpr double kAllyReviveSprintSpeedMps = 5.2;
 constexpr double kAllyStopDistM = 0.35;
 constexpr double kAllyReviveStopDistM = 1.65;
@@ -170,8 +173,33 @@ void applyDamageToTarget(CharacterProxyState& target, double raw_damage) noexcep
       return "ALPHA-2: COVERING LINE OF FIRE.";
     case SquadOrderKind::RevivePlayer:
       return "ALPHA-2: HANG IN THERE, MOVING TO REVIVE!";
+    case SquadOrderKind::BreachAndFlash:
+      return "ALPHA-2: Moving to breach and flash!";
   }
   return "ALPHA-2: ROGER, ON YOUR SIX.";
+}
+
+/** Nearest closed door to `from_pos`, or nullptr when none is available. */
+[[nodiscard]] const InteractiveDoor* findNearestClosedDoor(
+    const InteractiveWorldSystem* iw,
+    const Vec3& from_pos) noexcept {
+  if (iw == nullptr) {
+    return nullptr;
+  }
+  const InteractiveDoor* best = nullptr;
+  double best_dist_sq = std::numeric_limits<double>::infinity();
+  for (const InteractiveDoor& door : iw->doors()) {
+    if (door.is_open) {
+      continue;
+    }
+    const double dist_sq = lengthSq(door.hinge_pos - from_pos);
+    if (!std::isfinite(dist_sq) || dist_sq >= best_dist_sq) {
+      continue;
+    }
+    best = &door;
+    best_dist_sq = dist_sq;
+  }
+  return best;
 }
 
 }  // namespace
@@ -188,6 +216,8 @@ const char* squadOrderName(SquadOrderKind order) noexcept {
       return "COVER SECTOR";
     case SquadOrderKind::RevivePlayer:
       return "REVIVE ME";
+    case SquadOrderKind::BreachAndFlash:
+      return "BREACH & FLASH";
   }
   return "FOLLOW";
 }
@@ -281,7 +311,7 @@ std::string SquadAiAndContractsSystem::issueSquadOrder(SquadOrderKind order,
                                                        const Vec3& aim_point) {
   ally_.order = order;
   if (order == SquadOrderKind::HoldPosition || order == SquadOrderKind::Assault ||
-      order == SquadOrderKind::CoverSector) {
+      order == SquadOrderKind::CoverSector || order == SquadOrderKind::BreachAndFlash) {
     ally_.order_anchor = aim_point;
   } else {
     ally_.order_anchor = player_pos;
@@ -543,6 +573,13 @@ SquadContractTickOutput SquadAiAndContractsSystem::step(
           move_speed = kAllyReviveSprintSpeedMps;
           stop_dist = kAllyReviveStopDistM;
           break;
+        case SquadOrderKind::BreachAndFlash: {
+          // Sprint for the nearest closed door so the kick lands right away.
+          const InteractiveDoor* door = findNearestClosedDoor(iw, ally_.position);
+          dest = (door != nullptr) ? door->hinge_pos : ally_.order_anchor;
+          move_speed = kAllyBreachSpeedMps;
+          break;
+        }
       }
     }
 
@@ -646,6 +683,30 @@ SquadContractTickOutput SquadAiAndContractsSystem::step(
     }
 
     ally_.velocity = horiz_vel;
+
+    // Breach & Flash: ALPHA-2 boots the nearest closed door and cooks off a
+    // flashbang into the room, then rolls straight into the assault.
+    if (ally_.order == SquadOrderKind::BreachAndFlash) {
+      const InteractiveDoor* target_door = findNearestClosedDoor(iw, ally_.position);
+      Vec3 breach_pos = ally_.order_anchor;
+      std::uint32_t door_id = 0;
+      if (target_door != nullptr) {
+        breach_pos = target_door->hinge_pos;
+        door_id = target_door->door_id;
+      }
+      if (distance(ally_.position, breach_pos) <= kAllyBreachReachM) {
+        if (door_id != 0 && iw != nullptr) {
+          iw->toggleDoorById(door_id, /*force_breach=*/false);
+          out.squadmate_breached_door = true;
+          out.breached_door_id = door_id;
+        }
+        out.squadmate_threw_flash = true;
+        out.flash_target_pos = breach_pos + yawForward(ally_.yaw_rad) * kAllyFlashThrowForwardM;
+        out.log_messages.push_back("ALPHA-2: FLASH OUT! BREACHING!");
+        ally_.order = SquadOrderKind::Assault;
+        ally_.order_anchor = breach_pos;
+      }
+    }
 
     // Revive downed operator when within reach.
     if (player_downed && distance(ally_.position, player_pos) <= kAllyReviveRangeM) {

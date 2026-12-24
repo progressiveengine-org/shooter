@@ -54,6 +54,7 @@ constexpr std::uint8_t kDeltaAngles = 1u << 2;
 constexpr std::uint8_t kDeltaStanceAliveTeam = 1u << 3;
 constexpr std::uint8_t kDeltaHealthArmor = 1u << 4;
 constexpr std::uint8_t kDeltaWeaponState = 1u << 5;
+constexpr std::uint8_t kDeltaTactical = 1u << 6;
 
 constexpr double kPosDeltaEps = 1e-3;
 constexpr double kVelDeltaEps = 1e-2;
@@ -208,6 +209,34 @@ void readWeaponState(ReplicatedEntityState& e, BitReader& in) noexcept {
       std::min<std::uint64_t>(in.readBits(3), 4u));
 }
 
+void writeTacticalState(const ReplicatedEntityState& e, BitWriter& out) {
+  const bool has_tactical =
+      (e.tactical_flags != 0u || e.lean_q != 0 || e.peek_y_q != 0u ||
+       e.active_weapon_id != 4u);
+  out.writeBool(has_tactical);
+  if (has_tactical) {
+    out.writeU16(e.tactical_flags);
+    out.writeU8(static_cast<std::uint8_t>(e.lean_q));
+    out.writeU8(e.peek_y_q);
+    out.writeU8(e.active_weapon_id);
+  }
+}
+
+void readTacticalState(BitReader& in, ReplicatedEntityState& e) noexcept {
+  const bool has_tactical = in.readBool();
+  if (has_tactical) {
+    e.tactical_flags = in.readU16();
+    e.lean_q = static_cast<std::int8_t>(in.readU8());
+    e.peek_y_q = in.readU8();
+    e.active_weapon_id = in.readU8();
+  } else {
+    e.tactical_flags = TacticalNetFlag::kNone;
+    e.lean_q = 0;
+    e.peek_y_q = 0;
+    e.active_weapon_id = 4u;
+  }
+}
+
 }  // namespace
 
 void writePacketHeader(const PacketHeader& hdr, BitWriter& out) {
@@ -326,6 +355,7 @@ void encodeDeltaSnapshot(const WorldSnapshotPacket& current,
       writeStanceAliveTeam(e, out);
       writeHealthArmor(e.health, e.armor, out);
       writeWeaponState(e, out);
+      writeTacticalState(e, out);
       continue;
     }
 
@@ -362,6 +392,12 @@ void encodeDeltaSnapshot(const WorldSnapshotPacket& current,
         e.weapon_phase != base_ent->weapon_phase) {
       mask |= kDeltaWeaponState;
     }
+    if (e.tactical_flags != base_ent->tactical_flags ||
+        e.lean_q != base_ent->lean_q ||
+        e.peek_y_q != base_ent->peek_y_q ||
+        e.active_weapon_id != base_ent->active_weapon_id) {
+      mask |= kDeltaTactical;
+    }
 
     out.writeU8(mask);
     if ((mask & kDeltaPos) != 0u) {
@@ -381,6 +417,9 @@ void encodeDeltaSnapshot(const WorldSnapshotPacket& current,
     }
     if ((mask & kDeltaWeaponState) != 0u) {
       writeWeaponState(e, out);
+    }
+    if ((mask & kDeltaTactical) != 0u) {
+      writeTacticalState(e, out);
     }
   }
 }
@@ -456,7 +495,7 @@ bool decodeDeltaSnapshot(BitReader& in,
       }
       e = *it->second;
       const std::uint8_t mask = in.readU8();
-      if (in.overflow() || (mask & 0xC0u) != 0u) {
+      if (in.overflow() || (mask & 0x80u) != 0u) {
         return false;
       }
       if ((mask & kDeltaPos) != 0u) {
@@ -477,6 +516,9 @@ bool decodeDeltaSnapshot(BitReader& in,
       if ((mask & kDeltaWeaponState) != 0u) {
         readWeaponState(e, in);
       }
+      if ((mask & kDeltaTactical) != 0u) {
+        readTacticalState(in, e);
+      }
     } else {
       e.position = readVec3Position(in);
       e.velocity = readVec3Velocity(in);
@@ -484,6 +526,7 @@ bool decodeDeltaSnapshot(BitReader& in,
       readStanceAliveTeam(e, in);
       readHealthArmor(e.health, e.armor, in);
       readWeaponState(e, in);
+      readTacticalState(in, e);
     }
 
     if (in.overflow()) {
@@ -710,7 +753,7 @@ bool decodeWorldEvents(BitReader& in, ServerWorldEventsPacket& out) {
       return false;
     }
     if (raw_kind < static_cast<std::uint8_t>(WorldSyncEventKind::CrateSearched) ||
-        raw_kind > static_cast<std::uint8_t>(WorldSyncEventKind::PlayerTradeOffer)) {
+        raw_kind > static_cast<std::uint8_t>(WorldSyncEventKind::DroneTelemetry)) {
       return false;
     }
     WorldSyncEvent ev{};

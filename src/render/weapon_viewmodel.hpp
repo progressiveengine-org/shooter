@@ -62,6 +62,11 @@ struct WeaponViewmodelState {
   bool blind_fire_active = false;
   double blind_fire_side = 0.0;      // -1 left, 0 over sill, +1 right
   bool cover_braced = false;
+
+  // Step 15: 45-degree canted backup sight, barrel thermal heat & one-handed zipline ride.
+  double canted_alpha = 0.0;         // [0..1] 45-degree rifle roll to backup micro red-dot
+  double barrel_heat = 0.0;          // [0..1] subtle suppressor/barrel heat glow
+  bool one_handed_ride = false;      // one-handed pistol/SMG posture on zipline
 };
 
 #if SH_HAS_PROGRESSIVE_ENGINE

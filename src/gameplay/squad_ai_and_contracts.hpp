@@ -23,6 +23,7 @@ enum class SquadOrderKind : std::uint8_t {
   Assault = 2,
   CoverSector = 3,
   RevivePlayer = 4,
+  BreachAndFlash = 5,
 };
 
 [[nodiscard]] const char* squadOrderName(SquadOrderKind order) noexcept;
@@ -115,6 +116,10 @@ struct SquadContractTickOutput {
   bool squadmate_fired = false;
   Vec3 squadmate_muzzle{};
   Vec3 squadmate_target{};
+  bool squadmate_breached_door = false;
+  std::uint32_t breached_door_id = 0;
+  bool squadmate_threw_flash = false;
+  Vec3 flash_target_pos{};
   bool player_revived_by_ally = false;
   bool contract_stage_advanced = false;
   bool contract_completed_now = false;
