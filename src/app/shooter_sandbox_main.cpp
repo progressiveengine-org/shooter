@@ -72,6 +72,13 @@ constexpr const char* kLocalAccountId = "local_operator";
 /// Binocular zoom presets cycled with the mouse wheel or PageUp / PageDown.
 constexpr std::array<double, 3> kBinocularZoomLevels{2.0, 4.0, 8.0};
 
+/// Radius of the spawn-pad Safe Zone guard that keeps A-Life bots off the operator.
+constexpr double kALifeSpawnSafeRadiusM = 10.0;
+/// Wide-angle lens used while the FPV recon drone owns the camera.
+constexpr double kDroneFlightFovDeg = 88.0;
+/// Stick multiplier applied while `Shift` is held during FPV drone flight.
+constexpr double kDroneTurboMultiplier = 1.8;
+
 const char* timePresetClockLabel(fs::env::TimePreset preset) noexcept {
   switch (preset) {
     case fs::env::TimePreset::Dawn:
@@ -1074,7 +1081,7 @@ struct SandboxApp {
     }
     gadgets.spawnDefaultLights(spawn_pos, floor_ys);
     binocular_zoom_index = 1;
-    pe_scene.syncGadgetsAndLights(gadgets, 0.0);
+    pe_scene.syncGadgetsAndLights(gadgets, 0.0, hideDroneMeshNow());
 
     // --- Allied squadmate ALPHA-2, raid contract, killhouse time-trial. ---
     const shooter::Vec3 mid_floor_pos{spawn_pos.x, spawn_pos.y + 3.85,
@@ -1359,10 +1366,11 @@ struct SandboxApp {
     if (gadgets.drone().active) {
       gadgets.recallDrone();
       hud_state.drone_active = false;
-      hud_state.pushKillFeed("[RECON] DRONE RECALLED");
+      hud_state.pushKillFeed("[RECON] DRONE RECALLED - OPERATOR LENS RESTORED");
       play2dUiChime("radio_ptt_close", 0.42);
     } else if (gadgets.toggleDrone(player_pos, static_cast<double>(yaw_rad))) {
-      hud_state.pushKillFeed("[RECON] FPV DRONE LAUNCHED - WASD/SPACE/CTRL TO FLY");
+      hud_state.pushKillFeed(
+          "[RECON] FPV DRONE LAUNCHED - WASD/MOUSE FLY | SHIFT TURBO | LMB PING");
       play2dUiChime("radio_ptt_open", 0.48);
     } else {
       hud_state.pushKillFeed("[RECON] DRONE UNAVAILABLE");
@@ -1370,6 +1378,65 @@ struct SandboxApp {
     }
     hud_state.drone_active = gadgets.drone().active;
     hud_state.drone_battery = gadgets.drone().battery_ratio;
+    // The pilot sits inside the drone camera, so the quadcopter mesh must be
+    // hidden the instant the feed goes live and restored the instant it does not.
+    pe_scene.syncGadgetsAndLights(gadgets, sim_time_s, hideDroneMeshNow());
+  }
+
+  /**
+   * True while the live camera belongs to the airborne FPV drone, i.e. the pilot
+   * is looking through the drone lens rather than through the operator's eyes.
+   */
+  [[nodiscard]] bool flyingDroneCamera() const noexcept {
+    return gadgets.drone().active && !replay_playback.active();
+  }
+
+  /**
+   * True when the drone quadcopter mesh would sit between the pilot and the world
+   * (the FPV feed must stay completely unobstructed).
+   */
+  [[nodiscard]] bool hideDroneMeshNow() const noexcept {
+    return flyingDroneCamera();
+  }
+
+  /**
+   * `LMB` while flying: casts the drone's own boresight through the arena BVH and
+   * drops a 3D squad ping exactly on the first solid surface it reaches.
+   */
+  void dropDroneSquadPing() {
+    const shooter::gameplay::FpvReconDrone& drone = gadgets.drone();
+    if (!drone.active) {
+      return;
+    }
+    const shooter::Vec3 eye{drone.position.x, drone.position.y, drone.position.z};
+    const shooter::Vec3 boresight = shooter::lookDirection(
+        static_cast<double>(drone.yaw_rad),
+        std::clamp(static_cast<double>(drone.pitch_rad), -1.45, 1.45));
+
+    // BVH crosshair hit point first, so the ping lands on real geometry rather
+    // than on thin air when the drone stares at the horizon.
+    shooter::RayQuery query{};
+    query.origin = eye;
+    query.dir = boresight;
+    query.t_min = 0.0;
+    query.t_max = 180.0;
+    query.layer_mask = shooter::CollisionLayer::kWorldStatic |
+                       shooter::CollisionLayer::kPenetrableCover |
+                       shooter::CollisionLayer::kDrivable;
+    const shooter::RayHit hit = bvh.raycast(query);
+    const shooter::Vec3 ping_pos = hit.hit ? hit.point : (eye + boresight * 180.0);
+
+    (void)squad.placePingRaycast(local_player_id, 0,
+                                 shooter::gameplay::PingKind::Enemy, eye,
+                                 boresight, bvh, 180.0);
+
+    char buf[128];
+    std::snprintf(buf, sizeof(buf),
+                  "[SQUAD] DRONE PING MARKED %.0fM AT (%.1f, %.1f)",
+                  shooter::distance(eye, ping_pos), ping_pos.x, ping_pos.z);
+    hud_state.pushKillFeed(buf);
+    playRadioPtt(false);
+    playRadioPtt(true);
   }
 
   /** `[-]`: places a laser tripwire mine on the surface ahead of the player. */
@@ -1381,7 +1448,7 @@ struct SandboxApp {
     hud_state.tripwire_ammo = gadgets.tripwireAmmo();
     if (mine_id != 0u) {
       hud_state.pushKillFeed(log.empty() ? "[GADGET] TRIPWIRE MINE ARMED" : log);
-      pe_scene.syncGadgetsAndLights(gadgets, sim_time_s);
+      pe_scene.syncGadgetsAndLights(gadgets, sim_time_s, hideDroneMeshNow());
       play2dUiChime("hm_body", 0.62);
     } else {
       hud_state.pushKillFeed(log.empty() ? "[GADGET] NO TRIPWIRE CHARGE" : log);
@@ -1413,7 +1480,7 @@ struct SandboxApp {
       for (const std::string& msg : out.log_messages) {
         hud_state.pushKillFeed(msg);
       }
-      pe_scene.syncGadgetsAndLights(gadgets, sim_time_s);
+      pe_scene.syncGadgetsAndLights(gadgets, sim_time_s, hideDroneMeshNow());
       play2dUiChime("hm_barrel", 0.95);
       return;
     }
@@ -1430,7 +1497,7 @@ struct SandboxApp {
     if (charge_id != 0u) {
       hud_state.pushKillFeed(log.empty() ? "[GADGET] REMOTE C4 PLANTED - [=] TO DETONATE"
                                          : log);
-      pe_scene.syncGadgetsAndLights(gadgets, sim_time_s);
+      pe_scene.syncGadgetsAndLights(gadgets, sim_time_s, hideDroneMeshNow());
       play2dUiChime("hm_body", 0.66);
     } else {
       hud_state.pushKillFeed(log.empty() ? "[GADGET] NO C4 CHARGE" : log);
@@ -1617,9 +1684,12 @@ struct SandboxApp {
 
     // --- FPV drone flight: WASD + Space/Ctrl translation, mouse yaw / pitch. ---
     if (gadgets.drone().active) {
+      // Turbo: holding `Shift` multiplies both translation sticks by 1.8.
+      const double turbo =
+          action_map.isDown("sprint") ? kDroneTurboMultiplier : 1.0;
       gadgets.stepDrone(scaled_dt, player_pos,
-                        static_cast<double>(action_map.axis("move_y")),
-                        static_cast<double>(action_map.axis("move_x")),
+                        static_cast<double>(action_map.axis("move_y")) * turbo,
+                        static_cast<double>(action_map.axis("move_x")) * turbo,
                         action_map.isDown("jump")
                             ? 1.0
                             : (action_map.isDown("crouch") ? -1.0 : 0.0),
@@ -1758,7 +1828,7 @@ struct SandboxApp {
         lod.high_count + lod.med_count + lod.low_count;
 
     // --- 3D hardware mirrors. ---
-    pe_scene.syncGadgetsAndLights(gadgets, sim_time_s);
+    pe_scene.syncGadgetsAndLights(gadgets, sim_time_s, hideDroneMeshNow());
     pe_scene.syncSquadAndContracts(squad_contracts, sim_time_s, scaled_dt);
   }
 
@@ -4570,6 +4640,13 @@ struct SandboxApp {
         } else if (code == "KeyK") {
           toggleFlashlight();
         } else if (code == "KeyN") {
+          // Step 13: Shift+N sits right on the NVG key and toggles FLIR thermal too,
+          // matching the binoculars hint and the WebAssembly build exactly.
+          if (ev.shiftKey) {
+            toggleThermalAction();
+            ev.preventDefault();
+            return;
+          }
           toggleNvg();
         } else if (code == "KeyY") {
           cycleAmmoType();
@@ -4687,6 +4764,16 @@ struct SandboxApp {
       if (fs::dom::pointerLockElement() != canvas) {
         canvas.requestPointerLock();
       }
+      // Step 13: while the FPV drone is airborne `LMB` is a designator, not a
+      // trigger: it drops a 3D squad ping where the drone boresight lands instead
+      // of firing the operator's weapon from the pilot seat.
+      if (flyingDroneCamera()) {
+        if (ev.button == 0) {
+          dropDroneSquadPing();
+        }
+        ev.preventDefault();
+        return;
+      }
       action_map.feedMouseButton(ev.button, true);
       ev.preventDefault();
     };
@@ -4758,7 +4845,7 @@ struct SandboxApp {
       action_map.feedMouseDelta(ev.movementX, ev.movementY);
       // Step 13: while the FPV drone flies, the same mouse delta is buffered for
       // the drone yaw / pitch instead of being dropped with the player camera.
-      if (hud_state.drone_active) {
+      if (flyingDroneCamera()) {
         drone_look_dyaw = -ev.movementX * kMouseSensitivity;
         drone_look_dpitch = -ev.movementY * kMouseSensitivity;
       }
@@ -4829,6 +4916,13 @@ struct SandboxApp {
     }
 
     std::uint16_t buttons = shooter::InputButton::kNone;
+    if (flyingDroneCamera()) {
+      // A drone pilot neither fires nor aims, so the flight sticks never double
+      // as a trigger and the operator weapon stays silent during the feed.
+      pending_key_taps.clear();
+      cmd.buttons = shooter::InputButton::kNone;
+      return cmd;
+    }
     if (action_map.isDown("fire")) {
       buttons |= shooter::InputButton::kFire;
     }
@@ -4915,6 +5009,10 @@ struct SandboxApp {
                      shooter::ai::SquadGoal::PatrolRoute);
 
     alife.setOnlineSwitchDistances(48.0, 72.0);
+    // Live-playtest guard: online A-Life squads must never pick the operator's own
+    // spawn pad as a firing solution, otherwise the very first tick of a match
+    // opens up on a player who has not even taken control yet.
+    alife.setSafeZoneGuard(base, kALifeSpawnSafeRadiusM);
     (void)spec;
     alife_initialized = true;
     alife_enabled = true;
@@ -4935,6 +5033,38 @@ struct SandboxApp {
       return slot->character.position;
     }
     return spawn_safe_pos;
+  }
+
+  /**
+   * Sweeps one local fired round through the security hardware (cameras and
+   * turrets) with sparks, a kill hit-marker and audible feedback on a real hit.
+   */
+  void forwardLocalShotToSecurity(const shooter::Vec3& muzzle,
+                                  const shooter::Vec3& dir) {
+    std::string hit_log;
+    if (!security_events.applyBulletHit(muzzle, dir, 140.0, 45.0, &hit_log)) {
+      return;
+    }
+    if (!hit_log.empty()) {
+      hud_state.pushKillFeed("[SECURITY] " + hit_log);
+    }
+    hud_state.triggerHitMarker(shooter::render::HitMarkerKind::Kill, 0.26);
+    hud_state.active_cameras = security_events.activeCameraCount();
+    hud_state.active_turrets = security_events.activeTurretCount();
+    // Spark burst exactly where the hardware sits along the bullet ray so the
+    // destruction reads in 3D and not only in the kill feed.
+    shooter::RayQuery query{};
+    query.origin = muzzle;
+    query.dir = shooter::normalized(dir);
+    query.t_min = 0.0;
+    query.t_max = 140.0;
+    const shooter::RayHit hit = bvh.raycast(query);
+    if (hit.hit) {
+      pe_scene.vfx.spawnImpact(hit.point, hit.normal,
+                               shooter::MaterialSurfaceId::SteelRha);
+    }
+    pe_scene.syncSecurityAndEvents(security_events, sim_time_s);
+    play2dUiChime("hm_armor", 0.84);
   }
 
   void recordHitFeedback(const shooter::CharacterProxyState& local_state,
@@ -5698,10 +5828,14 @@ struct SandboxApp {
 
     const bool ads_held = action_map.isDown("ads");
     const auto [d_yaw, d_pitch] = action_map.consumeLookDelta(ads_held);
-    yaw_rad = static_cast<float>(
-        std::remainder(static_cast<double>(yaw_rad) + d_yaw, 2.0 * kPi));
-    pitch_rad = static_cast<float>(std::clamp(
-        static_cast<double>(pitch_rad) + d_pitch, -1.45, 1.45));
+    // Step 13: an airborne FPV drone owns the look stick, exactly like the
+    // WebAssembly build, so the operator's own view stays frozen while flying.
+    if (!flyingDroneCamera()) {
+      yaw_rad = static_cast<float>(
+          std::remainder(static_cast<double>(yaw_rad) + d_yaw, 2.0 * kPi));
+      pitch_rad = static_cast<float>(std::clamp(
+          static_cast<double>(pitch_rad) + d_pitch, -1.45, 1.45));
+    }
 
     handleGameplayActions();
 
@@ -5828,17 +5962,9 @@ struct SandboxApp {
     for (const auto& shot : server.lastTickShots()) {
       if (shot.shooter_id == local_player_id) {
         recent_shot_timer_s = 2.5;
-        // Step 12: forward every player shot into the security hardware so
-        // cameras and turrets can be shot out of the world.
-        std::string hit_log;
-        if (security_events.applyBulletHit(shot.muzzle_pos, shot.dir, 220.0,
-                                           28.0, &hit_log)) {
-          hud_state.pushKillFeed(hit_log);
-          hud_state.active_cameras = security_events.activeCameraCount();
-          hud_state.active_turrets = security_events.activeTurretCount();
-          pe_scene.syncSecurityAndEvents(security_events, sim_time_s);
-          play2dUiChime("hm_armor", 0.80);
-        }
+        // Step 12: EVERY operator round sweeps the security hardware, so a burst
+        // never lets a camera or turret escape the hit registration.
+        forwardLocalShotToSecurity(shot.muzzle_pos, shot.dir);
         // Step 13: the same bullet ray shatters ceiling lights and detonates
         // armed tripwire mines, and scores the shot in the killhouse trial.
         shooter::gameplay::GadgetTickOutput gadget_hit;
@@ -5849,7 +5975,7 @@ struct SandboxApp {
           }
           if (gadget_hit.light_shattered) {
             applyFloorBreakerLighting();
-            pe_scene.syncGadgetsAndLights(gadgets, sim_time_s);
+            pe_scene.syncGadgetsAndLights(gadgets, sim_time_s, hideDroneMeshNow());
             play2dUiChime("hm_armor", 0.72);
           }
           for (const shooter::gameplay::GadgetDetonationEvent& det :
@@ -5866,7 +5992,6 @@ struct SandboxApp {
           }
           play2dUiChime("hm_kill", 0.78);
         }
-        break;
       }
     }
 
@@ -6729,15 +6854,30 @@ struct SandboxApp {
     }
 
     // Apply attachment-tuned ADS FOV scale, recoil, and explosion shake onto the camera.
+    // While the FPV drone owns the view the lens widens to a 88 deg pilot FOV so the
+    // whole downlink frame is usable, and the normal lens snaps back on recall.
+    const bool drone_camera = flyingDroneCamera();
     const double ads_fov =
         75.0 * std::clamp(active_primary_spec.ads_fov_scale, 0.15, 1.0);
-    const double fov_deg = 75.0 + (ads_fov - 75.0) * ads_alpha;
+    const double fov_deg =
+        drone_camera ? kDroneFlightFovDeg : (75.0 + (ads_fov - 75.0) * ads_alpha);
     if (pe_scene.camera) {
       if (std::abs(pe_scene.camera->fov - fov_deg) > 1e-4) {
         pe_scene.camera->fov = fov_deg;
         pe_scene.camera->updateProjectionMatrix();
       }
-      if (!dev_state.third_person) {
+      if (drone_camera) {
+        // The pilot looks straight out of the drone gimbal, so the quadcopter body
+        // never blocks the FPV feed and no operator recoil / lean offsets apply.
+        const shooter::gameplay::FpvReconDrone& drone = gadgets.drone();
+        pe_scene.camera->position.set(drone.position.x, drone.position.y,
+                                     drone.position.z);
+        pe_scene.camera->rotation.order(fs::Euler::YXZ);
+        pe_scene.camera->rotation.set(
+            std::clamp(static_cast<double>(drone.pitch_rad), -1.45, 1.45),
+            static_cast<double>(drone.yaw_rad), 0.0);
+        pe_scene.camera->updateMatrixWorld(true);
+      } else if (!dev_state.third_person) {
         // Recoil kick + explosion shake offsets on top of synced camera orientation.
         const double shake_sq = shake_trauma * shake_trauma;
         const double sh_yaw = 0.032 * shake_sq * std::sin(shake_clock_s * 41.3);
@@ -6911,8 +7051,12 @@ struct SandboxApp {
       wm_state.laser_beam_length_m = laser_len_m;
       // Step 10: hide the first-person viewmodel whenever the 4x scope lens OR the
       // third-person inspection camera takes over the view.
-      wm_state.hide_for_scope_overlay =
-          hud_state.scope_4x_overlay || dev_state.third_person;
+      // Step 13: the FPV drone feed also owns the camera, so the operator weapon
+      // must never float inside the downlink frame.
+      wm_state.hide_for_scope_overlay = hud_state.scope_4x_overlay ||
+                                        dev_state.third_person ||
+                                        flyingDroneCamera() ||
+                                        gadgets.binoculars().active;
       // Step 11: the 3D Gunsmith workbench orbits the live weapon model in place.
       wm_state.gunsmith_inspect = gunsmith_inspect.active;
       if (gunsmith_inspect.active) {

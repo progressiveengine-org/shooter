@@ -15,8 +15,14 @@ namespace {
 
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kTwoPi = 2.0 * kPi;
-constexpr double kCameraHitRadiusM = 0.42;
-constexpr double kTurretHitRadiusM = 0.58;
+constexpr double kCameraHitRadiusM = 0.68;
+constexpr double kTurretHitRadiusM = 0.78;
+// The pan/tilt head (housing + lens) hangs this far below the ceiling bracket,
+// which is where the player actually aims when shooting a camera.
+constexpr double kCameraHousingOffsetYM = 0.28;
+// Default cameras and turrets are kept clear of a 15 m bubble around the spawn
+// point; the extra 0.6 m keeps the hardware meshes fully outside that bubble.
+constexpr double kSpawnBubbleClearanceM = 15.6;
 constexpr double kTurretPivotOffsetYM = 0.72;
 constexpr double kTurretMuzzleOffsetYM = 1.05;
 constexpr double kPlayerEyeOffsetYM = 1.45;
@@ -170,6 +176,47 @@ void redirectNearestHostileBots(net::AuthoritativeCellWorld* world,
   return std::min(dist_3d, dist_xz) <= limit_m;
 }
 
+/**
+ * Pushes `pos` radially (XZ) outward until it clears `min_horizontal_m` from
+ * `origin`. Default security hardware must never sit on the spawn camp.
+ */
+[[nodiscard]] Vec3 clampOutsideSpawnBubble(const Vec3& pos,
+                                          const Vec3& origin,
+                                          double min_horizontal_m,
+                                          double fallback_angle_rad) noexcept {
+  const double dx = pos.x - origin.x;
+  const double dz = pos.z - origin.z;
+  const double horiz = std::hypot(dx, dz);
+  if (horiz >= min_horizontal_m) {
+    return pos;
+  }
+  double dir_x = 0.0;
+  double dir_z = 0.0;
+  if (horiz > 1e-4) {
+    dir_x = dx / horiz;
+    dir_z = dz / horiz;
+  } else {
+    dir_x = std::cos(fallback_angle_rad);
+    dir_z = std::sin(fallback_angle_rad);
+  }
+  return {origin.x + dir_x * min_horizontal_m, pos.y, origin.z + dir_z * min_horizontal_m};
+}
+
+/**
+ * Yaw that faces radially away from `origin`, so a freshly spawned camera or
+ * turret never watches (and never aims into) the spawn Safe Zone.
+ */
+[[nodiscard]] double outwardYawRad(const Vec3& pos,
+                                   const Vec3& origin,
+                                   double fallback_yaw_rad) noexcept {
+  const double dx = pos.x - origin.x;
+  const double dz = pos.z - origin.z;
+  if (std::hypot(dx, dz) <= 1e-4) {
+    return fallback_yaw_rad;
+  }
+  return std::atan2(-dx, -dz);
+}
+
 }  // namespace
 
 void SecurityAndEventsSystem::clear() {
@@ -197,53 +244,85 @@ void SecurityAndEventsSystem::spawnDefaultSecurity(
   const double mid_y = (floor_ys.size() >= 2) ? floor_ys[1] : (ground_y + 3.85);
   const double upper_y = (floor_ys.size() >= 3) ? floor_ys.back() : mid_y;
 
+  // Every fixture is clamped outside the 15 m spawn bubble and yawed radially
+  // outward (plus a small lateral lead), so no default camera or turret ever
+  // watches or aims into the spawn camp Safe Zone.
+  constexpr double kCameraLateralLeadRad = 0.52;
+  constexpr double kTurretLateralLeadRad = 0.62;
+
+  auto placeCamera = [&](SecurityCamera& cam,
+                         const Vec3& desired,
+                         double lateral_lead_rad,
+                         double pitch_down_rad) {
+    cam.mount_pos = clampOutsideSpawnBubble(desired, spawn_pos,
+                                            kSpawnBubbleClearanceM,
+                                            cam.base_yaw_rad);
+    cam.base_yaw_rad =
+        outwardYawRad(cam.mount_pos, spawn_pos, cam.base_yaw_rad) + lateral_lead_rad;
+    cam.current_yaw_rad = cam.base_yaw_rad;
+    cam.pitch_down_rad = pitch_down_rad;
+    addCamera(cam);
+  };
+
+  auto placeTurret = [&](AutoTurret& turret,
+                         const Vec3& desired,
+                         double lateral_lead_rad) {
+    turret.base_pos = clampOutsideSpawnBubble(desired, spawn_pos,
+                                              kSpawnBubbleClearanceM,
+                                              turret.yaw_rad);
+    turret.yaw_rad = normalizeAngleRad(
+        outwardYawRad(turret.base_pos, spawn_pos, turret.yaw_rad) + lateral_lead_rad);
+    turret.team_id = kHostileTeamId;
+    addTurret(turret);
+  };
+
   SecurityCamera lobby_cam{};
   lobby_cam.floor_index = 0;
   lobby_cam.label = "GROUND LOBBY CCTV";
-  lobby_cam.mount_pos =
-      spawn_pos + Vec3{-12.5, (ground_y - spawn_pos.y) + kCameraMountHeightAboveGroundM, -13.5};
   lobby_cam.base_yaw_rad = -0.15;
-  lobby_cam.current_yaw_rad = lobby_cam.base_yaw_rad;
-  lobby_cam.pitch_down_rad = -0.32;
-  addCamera(lobby_cam);
+  placeCamera(lobby_cam,
+              spawn_pos + Vec3{-12.5,
+                               (ground_y - spawn_pos.y) + kCameraMountHeightAboveGroundM,
+                               -13.5},
+              -kCameraLateralLeadRad, -0.32);
 
   SecurityCamera mid_cam{};
   mid_cam.floor_index = 1;
   mid_cam.label = "MID DECK CORRIDOR CCTV";
-  mid_cam.mount_pos =
-      spawn_pos + Vec3{12.5, (mid_y - spawn_pos.y) + kCameraMountHeightAboveMidM, -10.5};
   mid_cam.base_yaw_rad = 0.65;
-  mid_cam.current_yaw_rad = mid_cam.base_yaw_rad;
-  mid_cam.pitch_down_rad = -0.34;
-  addCamera(mid_cam);
+  placeCamera(mid_cam,
+              spawn_pos + Vec3{12.5,
+                               (mid_y - spawn_pos.y) + kCameraMountHeightAboveMidM,
+                               -10.5},
+              kCameraLateralLeadRad, -0.34);
 
   SecurityCamera upper_cam{};
   upper_cam.floor_index = (floor_ys.size() >= 3) ? 2 : 1;
   upper_cam.label = "UPPER OVERLOOK CCTV";
-  upper_cam.mount_pos =
-      spawn_pos + Vec3{0.0, (upper_y - spawn_pos.y) + kCameraMountHeightAboveUpperM, -17.8};
   upper_cam.base_yaw_rad = 0.0;
-  upper_cam.current_yaw_rad = upper_cam.base_yaw_rad;
-  upper_cam.pitch_down_rad = -0.28;
-  addCamera(upper_cam);
+  placeCamera(upper_cam,
+              spawn_pos + Vec3{0.0,
+                               (upper_y - spawn_pos.y) + kCameraMountHeightAboveUpperM,
+                               -17.8},
+              -kCameraLateralLeadRad, -0.28);
 
   AutoTurret mid_turret{};
   mid_turret.floor_index = 1;
   mid_turret.label = "MID DECK FLANK TURRET";
-  mid_turret.base_pos = spawn_pos + Vec3{-11.5, mid_y - spawn_pos.y, -11.5};
   mid_turret.yaw_rad = 0.55;
   mid_turret.pitch_rad = -0.08;
-  mid_turret.team_id = kHostileTeamId;
-  addTurret(mid_turret);
+  placeTurret(mid_turret,
+              spawn_pos + Vec3{-11.5, mid_y - spawn_pos.y, -11.5},
+              kTurretLateralLeadRad);
 
   AutoTurret upper_turret{};
   upper_turret.floor_index = (floor_ys.size() >= 3) ? 2 : 1;
   upper_turret.label = "UPPER DECK CHOKE TURRET";
-  upper_turret.base_pos = spawn_pos + Vec3{6.5, upper_y - spawn_pos.y, -18.2};
   upper_turret.yaw_rad = -0.35;
   upper_turret.pitch_rad = -0.08;
-  upper_turret.team_id = kHostileTeamId;
-  addTurret(upper_turret);
+  placeTurret(upper_turret,
+              spawn_pos + Vec3{6.5, upper_y - spawn_pos.y, -18.2},
+              -kTurretLateralLeadRad);
 }
 
 std::uint32_t SecurityAndEventsSystem::addCamera(const SecurityCamera& cam) {
@@ -295,11 +374,26 @@ bool SecurityAndEventsSystem::applyBulletHit(const Vec3& ray_origin,
     if (cam.destroyed) {
       continue;
     }
-    double t = 0.0;
-    if (intersectRaySphere(ray_origin, dir, cam.mount_pos, kCameraHitRadiusM, max_t, t) &&
-        (!hit_any || t < closest_t)) {
+    // Test both the ceiling bracket and the hanging pivot housing (housing + lens),
+    // then keep whichever sphere the ray reaches first. Players aim at the visible
+    // hanging body, while older tests aim at `mount_pos`; both must register.
+    const Vec3 camera_spheres[2] = {
+        cam.mount_pos,
+        cam.mount_pos + Vec3{0.0, -kCameraHousingOffsetYM, 0.0},
+    };
+    double best_t = 0.0;
+    bool camera_hit = false;
+    for (const Vec3& sphere_center : camera_spheres) {
+      double t = 0.0;
+      if (intersectRaySphere(ray_origin, dir, sphere_center, kCameraHitRadiusM, max_t, t) &&
+          (!camera_hit || t < best_t)) {
+        camera_hit = true;
+        best_t = t;
+      }
+    }
+    if (camera_hit && (!hit_any || best_t < closest_t)) {
       hit_any = true;
-      closest_t = t;
+      closest_t = best_t;
       hit_camera = true;
       closest_index = i;
     }

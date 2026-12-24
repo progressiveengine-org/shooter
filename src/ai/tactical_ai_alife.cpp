@@ -37,11 +37,51 @@ constexpr double kPeekLateralOffsetM = 1.1;
 constexpr double kSkirmishContactRangeM = 12.0;
 constexpr double kSkirmishBaseDamage = 18.0;
 
+// Safe Zone guard tuning: squads never materialize on the spawn camp and never
+// keep firing once they are standing on top of it.
+constexpr double kSafeGuardSpawnMarginM = 10.0;
+constexpr double kSafeGuardSpawnPushM = 12.0;
+constexpr double kSafeGuardSelfPaddingM = 2.0;
+
 thread_local const spatial::Bvh3D* g_sync_world_bvh = nullptr;
 
 [[nodiscard]] const spatial::Bvh3D& fallbackEmptyBvh() {
   static const spatial::Bvh3D kEmpty;
   return kEmpty;
+}
+
+[[nodiscard]] double horizontalDistance(const Vec3& a, const Vec3& b) noexcept {
+  return std::hypot(a.x - b.x, a.z - b.z);
+}
+
+/** Safe Zone guard test shared by the spawn push-out and the A-Life fire gate. */
+[[nodiscard]] bool insideSafeGuardVolume(bool guard_enabled,
+                                         const Vec3& center,
+                                         double radius_m,
+                                         const Vec3& p) noexcept {
+  return guard_enabled && horizontalDistance(p, center) <= radius_m;
+}
+
+/**
+ * Pushes `p` radially (XZ) out of the Safe Zone guard bubble to `push_radius_m`.
+ * `fallback_angle_rad` keeps the result deterministic when `p` sits exactly on
+ * the Safe Zone center and no radial direction exists.
+ */
+[[nodiscard]] Vec3 pushOutOfSafeGuard(const Vec3& p,
+                                      const Vec3& center,
+                                      double push_radius_m,
+                                      double fallback_angle_rad) noexcept {
+  double dx = p.x - center.x;
+  double dz = p.z - center.z;
+  const double horiz = std::hypot(dx, dz);
+  if (horiz <= 1e-4) {
+    dx = std::cos(fallback_angle_rad);
+    dz = std::sin(fallback_angle_rad);
+  } else {
+    dx /= horiz;
+    dz /= horiz;
+  }
+  return {center.x + dx * push_radius_m, p.y, center.z + dz * push_radius_m};
 }
 
 [[nodiscard]] bool segmentBlocked(const spatial::Bvh3D& world,
@@ -835,6 +875,15 @@ void ALifeWorldSimulator::syncOnlineOffline(const Vec3& player_pos,
   const spatial::Bvh3D& bvh =
       (g_sync_world_bvh != nullptr) ? *g_sync_world_bvh : fallbackEmptyBvh();
 
+  // Guard test honoured by every online A-Life decision below. When no Safe Zone
+  // guard is configured the predicate is always false, so the offline/online
+  // simulation stays bit-identical for callers that never set a Safe Zone.
+  const auto isInsideSafeGuard = [this](const Vec3& p) noexcept {
+    return insideSafeGuardVolume(safe_zone_guard_enabled_, safe_zone_center_,
+                                 safe_zone_radius_m_, p);
+  };
+  const bool safe_guard_active = safe_zone_guard_enabled_ && safe_zone_radius_m_ > 0.0;
+
   // Phase 1: Offline -> Online materialization.
   for (auto& squad : squads_) {
     if (squad.is_online || squad.member_count <= 0) {
@@ -858,6 +907,17 @@ void ALifeWorldSimulator::syncOnlineOffline(const Vec3& player_pos,
         Vec3 spawn_pos = squad.world_pos +
                          Vec3{std::cos(angle) * ring_r, 0.0, std::sin(angle) * ring_r};
         spawn_pos.y = squad.world_pos.y;
+
+        // A-Life Raiders must never materialize inside the spawn camp or right on
+        // its doorstep: push any member that lands inside radius + 10 m radially
+        // outward to radius + 12 m before it becomes a live entity.
+        if (safe_guard_active &&
+            horizontalDistance(spawn_pos, safe_zone_center_) <=
+                safe_zone_radius_m_ + kSafeGuardSpawnMarginM) {
+          spawn_pos = pushOutOfSafeGuard(spawn_pos, safe_zone_center_,
+                                         safe_zone_radius_m_ + kSafeGuardSpawnPushM,
+                                         angle);
+        }
 
         const EntityId eid = world.spawnPlayer(spawn_pos, team_id);
         squad.online_entity_ids.push_back(eid);
@@ -896,6 +956,20 @@ void ALifeWorldSimulator::syncOnlineOffline(const Vec3& player_pos,
   all_chars.reserve(world.players().size());
   for (const auto& slot : world.players()) {
     all_chars.push_back(slot.character);
+  }
+
+  // Safe Zone guard: characters standing inside the spawn bubble are stripped
+  // from the perception list once per tick, so no online A-Life member can
+  // acquire them as a threat, turn toward them, or open fire on the camp.
+  std::vector<CharacterProxyState> guarded_chars;
+  if (safe_guard_active) {
+    guarded_chars.reserve(all_chars.size());
+    for (const CharacterProxyState& other : all_chars) {
+      if (isInsideSafeGuard(other.position)) {
+        continue;
+      }
+      guarded_chars.push_back(other);
+    }
   }
 
   // Phase 2: Drive online members and handle Online -> Offline dematerialization.
@@ -955,8 +1029,31 @@ void ALifeWorldSimulator::syncOnlineOffline(const Vec3& player_pos,
       TacticalAgentMemory& mem = brain_it->second;
       const weapons::WeaponState& active_weapon =
           (slot->active_slot == 0) ? slot->primary_weapon : slot->secondary_weapon;
-      const InputCmd cmd = TacticalCombatBrain::thinkTick(
-          mem, slot->character, active_weapon, all_chars, bvh, next_tick, kFixedDt);
+
+      // Safe Zone guard: a threat remembered inside the spawn bubble is dropped
+      // outright, so no online A-Life member ever chases the spawn camp.
+      if (safe_guard_active && mem.has_threat &&
+          isInsideSafeGuard(mem.last_known_threat_pos)) {
+        mem.has_threat = false;
+        mem.threat_age_s = kThreatMemoryS + 1.0;
+        mem.active_cover = CoverSpot{};
+      }
+
+      // Guarded perception list (or the raw list when no guard is configured).
+      const std::vector<CharacterProxyState>& brain_chars =
+          safe_guard_active ? guarded_chars : all_chars;
+
+      InputCmd cmd = TacticalCombatBrain::thinkTick(
+          mem, slot->character, active_weapon, brain_chars, bvh, next_tick, kFixedDt);
+
+      // A member standing on the spawn bubble keeps moving but never fires.
+      if (safe_guard_active &&
+          horizontalDistance(slot->character.position, safe_zone_center_) <=
+              safe_zone_radius_m_ + kSafeGuardSelfPaddingM) {
+        cmd.buttons &= static_cast<std::uint16_t>(~InputButton::kFire);
+        cmd.buttons &= static_cast<std::uint16_t>(~InputButton::kThrowGrenade);
+      }
+
       world.submitInput(eid, cmd);
     }
   }

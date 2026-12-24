@@ -711,9 +711,10 @@
       <span><strong>1 / 2 / 3</strong> Redeploy at Beacon (when eliminated)</span>
       <span><strong>Esc</strong> Close Overlay / Release Mouse</span>
       <span><strong>9 / Shift+9</strong> Binos Rangefinder / Cycle 2x-4x-8x</span>
-      <span><strong>0</strong> FPV Recon Drone (WASD + Space / Ctrl)</span>
+      <span><strong>0</strong> FPV Recon Drone (WASD + Shift Turbo + LMB Ping)</span>
       <span><strong>- / =</strong> Tripwire Mine / Plant-Detonate C4</span>
-      <span><strong>F9 / F10 / F11</strong> Thermal / Replay-Killcam / Raid Contract</span>
+      <span><strong>F9 / Shift+N</strong> FLIR Thermal White-Hot</span>
+      <span><strong>F10 / F11</strong> 3D Replay-Killcam / Raid Contract</span>
       <span><strong>Shift+F11</strong> Killhouse Time Trial</span>
       <span><strong>/ or \</strong> Commo-Rose Squad Orders (1..5)</span>
       <span><strong>Replay: Space / [ ] </strong> Play-Pause / Scrub +/-3s</span>
@@ -779,7 +780,7 @@
         <button id="step13-killhouse" class="pill" type="button" aria-label="Start the killhouse time trial">Killhouse Trial</button>
         <button id="step13-commo" class="pill wide" type="button" aria-label="Open the commo-rose squad orders">Commo-Rose [/]</button>
       </div>
-      <div id="step13-hint">9 Binos | 0 Drone | - Tripwire | = C4 | F9 Thermal | F10 Replay | F11 Contract | / Squad Orders</div>
+      <div id="step13-hint">9 Binos | 0 Drone | - Tripwire | = C4 | F9 / Shift+N Thermal | F10 Replay | F11 Contract | / Squad Orders</div>
     </div>
   </aside>
 
@@ -915,6 +916,28 @@
         toggleBtn.textContent = hidden ? 'Hide' : 'Show';
         toggleBtn.setAttribute('aria-expanded', hidden ? 'true' : 'false');
       });
+    })();
+
+    /* Step 13: keep the browser from hijacking the game's function keys. Chrome and
+       Firefox map F9 to Reader View, F10 to the menu bar and F11 to Fullscreen, so
+       every one of them is swallowed before the page sees a single toggle. The WASM
+       client binds its own keydown on window and reads `code`, so preventDefault()
+       alone is enough: the event still reaches the game, the browser chrome does not. */
+    (function functionKeyGuard() {
+      const swallowed = { F9: true, F10: true, F11: true };
+
+      function isTextEntry(el) {
+        if (!el) return false;
+        const tag = String(el.tagName || '').toUpperCase();
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+        return !!el.isContentEditable;
+      }
+
+      window.addEventListener('keydown', function (ev) {
+        if (!swallowed[ev.key] && !swallowed[ev.code]) return;
+        if (isTextEntry(ev.target) || isTextEntry(document.activeElement)) return;
+        ev.preventDefault();
+      }, true);
     })();
 
     /* Step 12: .glb drag & drop raid launcher plus Scenario Editor 2.0 JSON bridges.

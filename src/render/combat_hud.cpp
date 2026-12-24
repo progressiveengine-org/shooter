@@ -3841,23 +3841,51 @@ namespace {
 // widget with the ALPHA-2 ally pill and fighter level / LOD badge.
 // ---------------------------------------------------------------------------
 
-/** Builds the union outline of two equal circles (a "peanut" dual-optic shape). */
-void dualLensPath(fs::Ctx2D& g, double cx, double cy, double sep_m, double radius) {
+/**
+ * Builds the union outline of two equal circles (a "peanut" dual-optic shape).
+ *
+ * With `anticlockwise = false` the outline is walked in the winding direction of a
+ * clockwise screen rect, so it paints solid on its own.
+ * With `anticlockwise = true` the exact same outline is walked in the reversed
+ * direction, so under the standard `"nonzero"` fill rule it subtracts cleanly from
+ * a clockwise `rect(0, 0, fw, fh)` and leaves both optical tubes as true holes
+ * (the shared lens overlap is one single negative-winding lobe, so it stays clear
+ * too). The two cusps make the perimeter identical in both directions.
+ * The caller must already have called `beginPath()`, because the reverse walk has to
+ * live in the same path as the clockwise full-screen rect to subtract from it.
+ */
+void dualLensPath(fs::Ctx2D& g,
+                  double cx,
+                  double cy,
+                  double sep_m,
+                  double radius,
+                  bool anticlockwise = false) {
   const double half = std::clamp(sep_m * 0.5, 0.0, radius * 0.985);
   const double theta = std::acos(std::clamp(half / std::max(1e-3, radius), -1.0, 1.0));
   const double ax = cx - half;
   const double bx = cx + half;
+  const double chord_y = radius * std::sin(theta);
 
-  g.beginPath();
-  g.moveTo(ax + radius * std::cos(theta), cy + radius * std::sin(theta));
-  // Left lobe: outer arc sweep around the left optical tube.
-  g.arc(ax, cy, radius, theta, 2.0 * kPi - theta, false);
-  // Right lobe: outer arc sweep around the right optical tube.
-  g.arc(bx, cy, radius, kPi + theta, 3.0 * kPi - theta, false);
+  if (!anticlockwise) {
+    g.moveTo(ax + radius * std::cos(theta), cy + chord_y);
+    // Left lobe: outer arc sweep around the left optical tube.
+    g.arc(ax, cy, radius, theta, 2.0 * kPi - theta, false);
+    // Right lobe: outer arc sweep around the right optical tube.
+    g.arc(bx, cy, radius, kPi + theta, 3.0 * kPi - theta, false);
+  } else {
+    // Reversed walk: right lobe first, then the left lobe, both counter-clockwise.
+    g.moveTo(cx, cy - chord_y);
+    g.arc(ax, cy, radius, -theta, theta - 2.0 * kPi, true);
+    g.arc(bx, cy, radius, kPi - theta, theta - kPi, true);
+  }
   g.closePath();
 }
 
-/** Cyan FPV drone framing: corner brackets, scan cross, battery bar and label. */
+/**
+ * Cyan FPV downlink framing: thin wide corner brackets with a cleanly open
+ * center (no bulky box over the sight picture), gimbal ticks, battery bar and
+ * the flight-control hint line.
+ */
 void drawDroneHud(fs::Ctx2D& g, const CombatHudState& s, int w, int h) {
   if (!s.drone_active) {
     return;
@@ -3866,66 +3894,48 @@ void drawDroneHud(fs::Ctx2D& g, const CombatHudState& s, int w, int h) {
   const double fh = static_cast<double>(h);
   const double cx = fw * 0.5;
   const double cy = fh * 0.5;
-  const double bw = std::min(fw * 0.62, 460.0);
-  const double bh = std::min(fh * 0.46, 300.0);
-  const double x0 = cx - bw * 0.5;
-  const double y0 = cy - bh * 0.5;
-  const double arm = std::min(26.0, std::min(bw, bh) * 0.16);
+  const double inset = 26.0;
+  const double arm = 30.0;
+  const double x0 = inset;
+  const double y0 = inset;
+  const double x1 = fw - inset;
+  const double y1 = fh - inset;
 
   // Synthetic-aperture framing vignette so the drone feed reads as a downlink.
   const fs::CanvasGradient vig = g.createRadialGradient(
-      cx, cy, std::min(fw, fh) * 0.30, cx, cy, std::hypot(cx, cy));
+      cx, cy, std::min(fw, fh) * 0.34, cx, cy, std::hypot(cx, cy));
   vig.addColorStop(0.0, rgbaCss(2, 20, 26, 0.0));
-  vig.addColorStop(0.72, rgbaCss(2, 16, 22, 0.20));
-  vig.addColorStop(1.0, rgbaCss(1, 8, 12, 0.62));
+  vig.addColorStop(0.72, rgbaCss(2, 16, 22, 0.16));
+  vig.addColorStop(1.0, rgbaCss(1, 8, 12, 0.58));
   g.fillStyle(vig);
   g.fillRect(0.0, 0.0, fw, fh);
 
-  // Four cyan targeting brackets around the tracked subject.
-  g.strokeStyle(rgbaCss(kCyanR, kCyanG, kCyanB, 0.96));
-  g.lineWidth(2.2);
+  // Four thin wide cyan corner L-brackets. Nothing crosses the middle of the
+  // downlink, so the pilot keeps a perfectly unobstructed sight picture.
+  g.strokeStyle(rgbaCss(kCyanR, kCyanG, kCyanB, 0.88));
+  g.lineWidth(2.0);
   g.beginPath();
   g.moveTo(x0, y0 + arm);
   g.lineTo(x0, y0);
   g.lineTo(x0 + arm, y0);
-  g.moveTo(x0 + bw - arm, y0);
-  g.lineTo(x0 + bw, y0);
-  g.lineTo(x0 + bw, y0 + arm);
-  g.moveTo(x0, y0 + bh - arm);
-  g.lineTo(x0, y0 + bh);
-  g.lineTo(x0 + arm, y0 + bh);
-  g.moveTo(x0 + bw - arm, y0 + bh);
-  g.lineTo(x0 + bw, y0 + bh);
-  g.lineTo(x0 + bw, y0 + bh - arm);
+  g.moveTo(x1 - arm, y0);
+  g.lineTo(x1, y0);
+  g.lineTo(x1, y0 + arm);
+  g.moveTo(x0, y1 - arm);
+  g.lineTo(x0, y1);
+  g.lineTo(x0 + arm, y1);
+  g.moveTo(x1 - arm, y1);
+  g.lineTo(x1, y1);
+  g.lineTo(x1, y1 - arm);
   g.stroke();
 
-  // Dashed tracking box inside the brackets.
-  g.strokeStyle(rgbaCss(kCyanR, kCyanG, kCyanB, 0.34));
-  g.lineWidth(1.0);
-  g.setLineDash({6.0, 6.0});
+  // Tiny center dot only: no crosshair arms and no box blocking the flight view.
+  g.fillStyle(rgbaCss(150, 244, 255, 0.92));
   g.beginPath();
-  g.roundRect(x0 + 10.0, y0 + 10.0, bw - 20.0, bh - 20.0, 4.0);
-  g.stroke();
-  g.setLineDash({});
+  g.arc(cx, cy, 1.8, 0.0, kPi * 2.0, false);
+  g.fill();
 
-  // Center scan cross with a small square gimbal marker.
-  g.strokeStyle(rgbaCss(kCyanR, kCyanG, kCyanB, 0.90));
-  g.lineWidth(1.4);
-  g.beginPath();
-  g.moveTo(cx - 26.0, cy);
-  g.lineTo(cx - 7.0, cy);
-  g.moveTo(cx + 7.0, cy);
-  g.lineTo(cx + 26.0, cy);
-  g.moveTo(cx, cy - 26.0);
-  g.lineTo(cx, cy - 7.0);
-  g.moveTo(cx, cy + 7.0);
-  g.lineTo(cx, cy + 26.0);
-  g.stroke();
-  g.beginPath();
-  g.roundRect(cx - 4.0, cy - 4.0, 8.0, 8.0, 1.5);
-  g.stroke();
-
-  // Battery bar + percentage under the left bracket.
+  // Battery bar + percentage docked under the left bracket.
   const double battery = std::clamp(s.drone_battery, 0.0, 1.0);
   int br = kGreenR;
   int bg = kGreenG;
@@ -3940,54 +3950,62 @@ void drawDroneHud(fs::Ctx2D& g, const CombatHudState& s, int w, int h) {
     bb = kAmberB;
   }
   const int pct = static_cast<int>(std::lround(battery * 100.0));
-  const double panel_w = 196.0;
-  const double panel_h = 34.0;
-  const double px = std::max(14.0, x0 - 2.0);
-  const double py = y0 + bh + 10.0;
+  const double panel_w = 150.0;
+  const double px = x0 + 4.0;
+  const double py = y1 - 64.0;
 
-  g.fillStyle("rgba(6, 18, 22, 0.86)");
-  g.beginPath();
-  g.roundRect(px, py, panel_w, panel_h, 4.0);
-  g.fill();
-  g.strokeStyle(rgbaCss(kCyanR, kCyanG, kCyanB, 0.72));
-  g.lineWidth(1.1);
-  g.beginPath();
-  g.roundRect(px, py, panel_w, panel_h, 4.0);
-  g.stroke();
-
-  char bat_buf[48];
+  // Crisp bottom-left telemetry block: no opaque plate, just live readouts.
+  char bat_buf[64];
   std::snprintf(bat_buf, sizeof(bat_buf), "BATTERY %d%%", pct);
   g.font("700 9px ui-monospace, monospace");
   g.textAlign("left");
   g.textBaseline("middle");
-  g.fillStyle(rgbaCss(kCyanR, kCyanG, kCyanB, 0.96));
-  g.fillText(bat_buf, px + 9.0, py + 10.0);
-  drawBar(g, px + 9.0, py + 18.0, panel_w - 18.0, 7.0, battery, br, bg, bb, 0.96);
+  g.fillStyle(rgbaCss(br, bg, bb, 0.98));
+  g.fillText(bat_buf, px, py);
+  drawBar(g, px, py + 8.0, panel_w, 7.0, battery, br, bg, bb, 0.96);
 
-  // Downlink signal label centered under the framing box.
-  const std::string label = "FPV RECON DRONE [0: RECALL]";
-  g.font("700 11px ui-monospace, monospace");
-  const double text_w = g.measureText(label).width;
-  const double lw = std::min(fw - 24.0, text_w + 34.0);
-  const double lx = (fw - lw) * 0.5;
-  const double ly = y0 + bh + 14.0;
-  g.fillStyle("rgba(6, 18, 22, 0.88)");
+  // Compact downlink id badge docked top-left inside the brackets.
+  const std::string id_label = "FPV RECON DRONE [0: RECALL]";
+  g.font("700 9px ui-monospace, monospace");
+  const double id_w = std::min(fw - 28.0, g.measureText(id_label).width + 20.0);
+  const double id_x = x0 + 4.0;
+  const double id_y = y0 + 4.0;
+  g.fillStyle("rgba(6, 18, 22, 0.78)");
   g.beginPath();
-  g.roundRect(lx, ly, lw, 22.0, 4.0);
+  g.roundRect(id_x, id_y, id_w, 18.0, 3.5);
   g.fill();
-  g.strokeStyle(rgbaCss(kCyanR, kCyanG, kCyanB, 0.90));
-  g.lineWidth(1.3);
+  g.strokeStyle(rgbaCss(kCyanR, kCyanG, kCyanB, 0.86));
+  g.lineWidth(1.1);
   g.beginPath();
-  g.roundRect(lx, ly, lw, 22.0, 4.0);
+  g.roundRect(id_x, id_y, id_w, 18.0, 3.5);
   g.stroke();
-  g.textAlign("center");
   g.fillStyle(rgbaCss(198, 248, 252, 0.98));
-  g.fillText(label, lx + lw * 0.5, ly + 11.5, lw - 12.0);
+  g.fillText(id_label, id_x + 7.0, id_y + 9.5, id_w - 12.0);
 
-  // Cyan scanlines travelling through the downlink frame.
-  g.fillStyle(rgbaCss(kCyanR, kCyanG, kCyanB, 0.06));
-  for (double sy = y0; sy < y0 + bh; sy += 5.0) {
-    g.fillRect(x0, sy, bw, 1.0);
+  // Flight-control hint line across the bottom of the downlink frame.
+  const std::string hint =
+      "WASD/MOUSE FLY | SHIFT TURBO | SPACE/CTRL ALT | LMB PING | 0 RECALL";
+  g.font("700 9px ui-monospace, monospace");
+  g.textAlign("center");
+  const double hint_w = std::min(fw - 28.0, g.measureText(hint).width + 22.0);
+  const double hint_x = (fw - hint_w) * 0.5;
+  const double hint_y = y1 - 26.0;
+  g.fillStyle("rgba(6, 18, 22, 0.80)");
+  g.beginPath();
+  g.roundRect(hint_x, hint_y, hint_w, 20.0, 4.0);
+  g.fill();
+  g.strokeStyle(rgbaCss(kCyanR, kCyanG, kCyanB, 0.72));
+  g.lineWidth(1.1);
+  g.beginPath();
+  g.roundRect(hint_x, hint_y, hint_w, 20.0, 4.0);
+  g.stroke();
+  g.fillStyle(rgbaCss(kCyanR, kCyanG, kCyanB, 0.96));
+  g.fillText(hint, fw * 0.5, hint_y + 10.5, hint_w - 12.0);
+
+  // Faint cyan scanlines travelling through the downlink frame.
+  g.fillStyle(rgbaCss(kCyanR, kCyanG, kCyanB, 0.05));
+  for (double sy = y0 + 20.0; sy < y1 - 46.0; sy += 6.0) {
+    g.fillRect(x0 + 2.0, sy, std::max(0.0, x1 - x0 - 4.0), 1.0);
   }
   g.textAlign("left");
 }
@@ -4004,44 +4022,35 @@ void drawBinocularsHud(fs::Ctx2D& g, const CombatHudState& s, int w, int h) {
   const double lens_r = std::max(90.0, std::min(std::min(fw * 0.40, fh * 0.47), 360.0));
   const double sep = std::min(fw * 0.34, lens_r * 0.98);
 
-  // Optical housing mask: everything outside the two tubes goes near-black.
+  // Optical housing mask: a clockwise full-screen rect plus the identical twin-lens
+  // outline walked counter-clockwise. Under the standard `"nonzero"` fill rule the
+  // reversed inner path is a true hole, so both optical tubes stay 100% crystal
+  // clear with zero dark fill anywhere inside the glass.
   g.fillStyle("rgba(3, 5, 4, 0.97)");
   g.beginPath();
   g.rect(0.0, 0.0, fw, fh);
-  dualLensPath(g, cx, cy, sep, lens_r);
-  g.fillEvenOdd();
-
-  // Tube rims + inner edge vignette.
-  for (int side = -1; side <= 1; side += 2) {
-    const double lx = cx + static_cast<double>(side) * sep * 0.5;
-    g.strokeStyle("rgba(8, 12, 10, 0.98)");
-    g.lineWidth(9.0);
-    g.beginPath();
-    g.arc(lx, cy, lens_r + 2.0, 0.0, kPi * 2.0, false);
-    g.stroke();
-
-    g.strokeStyle(rgbaCss(116, 134, 102, 0.70));
-    g.lineWidth(2.0);
-    g.beginPath();
-    g.arc(lx, cy, lens_r - 1.0, 0.0, kPi * 2.0, false);
-    g.stroke();
-
-    const fs::CanvasGradient edge =
-        g.createRadialGradient(lx, cy, lens_r * 0.68, lx, cy, lens_r);
-    edge.addColorStop(0.0, rgbaCss(0, 0, 0, 0.0));
-    edge.addColorStop(0.84, rgbaCss(4, 8, 6, 0.22));
-    edge.addColorStop(1.0, rgbaCss(0, 0, 0, 0.80));
-    g.fillStyle(edge);
-    g.beginPath();
-    g.arc(lx, cy, lens_r, 0.0, kPi * 2.0, false);
-    g.fill();
-  }
-
-  // Rubber bridge plate between both tubes.
-  g.fillStyle("rgba(5, 8, 6, 0.94)");
-  g.beginPath();
-  g.roundRect(cx - 16.0, cy - lens_r * 0.92, 32.0, lens_r * 1.84, 10.0);
+  dualLensPath(g, cx, cy, sep, lens_r, /*anticlockwise=*/true);
   g.fill();
+
+  // Crisp green optical edge rim: a soft rubber halo just outside the glass plus a
+  // single thin phosphor-green hairline exactly on the aperture perimeter.
+  g.strokeStyle("rgba(6, 10, 8, 0.86)");
+  g.lineWidth(7.0);
+  g.beginPath();
+  dualLensPath(g, cx, cy, sep, lens_r + 4.0, false);
+  g.stroke();
+
+  g.strokeStyle(rgbaCss(126, 214, 142, 0.62));
+  g.lineWidth(1.6);
+  g.beginPath();
+  dualLensPath(g, cx, cy, sep, lens_r, false);
+  g.stroke();
+
+  g.strokeStyle(rgbaCss(186, 252, 202, 0.34));
+  g.lineWidth(1.0);
+  g.beginPath();
+  dualLensPath(g, cx, cy, sep, lens_r + 2.4, false);
+  g.stroke();
 
   // Mil-tick ladder on the shared vertical and horizontal stadia.
   const double tick_span = lens_r * 0.62;
@@ -4133,15 +4142,19 @@ void drawBinocularsHud(fs::Ctx2D& g, const CombatHudState& s, int w, int h) {
   g.fillText(tag, cx, rng_y + 31.0, std::min(fw - 40.0, 420.0));
 
   // Zoom / thermal cycle hint at the very bottom of the optic.
-  const std::string hint = s.thermal_active ? "[WHEEL/PGUP/PGDN] ZOOM | [F9] THERMAL ON"
-                                            : "[WHEEL/PGUP/PGDN] ZOOM | [F9] THERMAL";
+  const std::string hint = s.thermal_active
+                               ? "[WHEEL/PGUP/PGDN] ZOOM | [F9 / SHIFT+N] THERMAL ON"
+                               : "[WHEEL/PGUP/PGDN] ZOOM | [F9 / SHIFT+N] THERMAL";
   g.font("600 8.5px ui-monospace, monospace");
   g.fillStyle(rgbaCss(kMutedR, kMutedG, kMutedB, 0.88));
   g.fillText(hint, cx, std::min(fh - 12.0, cy + lens_r + 16.0), fw - 40.0);
   g.textAlign("left");
 }
 
-/** Subtle dark-blue cold-ground tint with amber thermal scanlines and framing. */
+/**
+ * Cold FLIR world grade: deep-navy thermal wash, scrolling crisp scanlines, a
+ * heavy cold vignette, amber corner brackets and a bright WHITE-HOT header badge.
+ */
 void drawThermalVisionOverlay(fs::Ctx2D& g, const CombatHudState& s, int w, int h) {
   if (!s.thermal_active) {
     return;
@@ -4151,34 +4164,41 @@ void drawThermalVisionOverlay(fs::Ctx2D& g, const CombatHudState& s, int w, int 
   if (fw <= 0.0 || fh <= 0.0) {
     return;
   }
+  const double cx = fw * 0.5;
+  const double cy = fh * 0.5;
 
-  // Cold ambient wash: the world reads blue, warm bodies stay amber.
-  g.fillStyle("rgba(24, 46, 92, 0.30)");
+  // 1) Cool deep-navy FLIR world grade: warm bodies stay bright against the cold.
+  g.fillStyle("rgba(8, 22, 54, 0.44)");
   g.fillRect(0.0, 0.0, fw, fh);
 
-  // Amber thermal scanlines every 4 px.
-  static double thermal_scroll = 0.0;
-  thermal_scroll = std::fmod(thermal_scroll + 1.4, 4.0);
-  for (double y = -4.0; y < fh; y += 4.0) {
-    g.fillStyle(rgbaCss(232, 152, 62, ((static_cast<int>(y) % 8) == 0) ? 0.10 : 0.05));
-    g.fillRect(0.0, y + thermal_scroll, fw, 1.0);
+  // 2) Crisp scanlines: 1 px rows every 3 px with a slow vertical crawl.
+  static double flir_scan_phase = 0.0;
+  flir_scan_phase = std::fmod(flir_scan_phase + 0.65, 3.0);
+  for (double y = -3.0; y < fh; y += 3.0) {
+    g.fillStyle(rgbaCss(4, 12, 32, 0.30));
+    g.fillRect(0.0, y + flir_scan_phase, fw, 1.0);
   }
+  // A brighter sweep line keeps the downlink visibly live.
+  static double flir_sweep = 0.0;
+  flir_sweep = std::fmod(flir_sweep + 2.4, std::max(1.0, fh));
+  g.fillStyle(rgbaCss(210, 240, 255, 0.10));
+  g.fillRect(0.0, flir_sweep, fw, 2.0);
 
-  // Cold-ground edge framing.
-  const fs::CanvasGradient cold = g.createRadialGradient(
-      fw * 0.5, fh * 0.5, std::min(fw, fh) * 0.42, fw * 0.5, fh * 0.5,
-      std::hypot(fw * 0.5, fh * 0.5));
-  cold.addColorStop(0.0, "rgba(12, 28, 62, 0.0)");
-  cold.addColorStop(0.68, "rgba(10, 24, 56, 0.18)");
-  cold.addColorStop(1.0, "rgba(4, 12, 32, 0.62)");
+  // 3) Heavy cold edge vignette so the optic reads as a tube, not a tint.
+  const fs::CanvasGradient cold =
+      g.createRadialGradient(cx, cy, std::min(fw, fh) * 0.34, cx, cy,
+                            std::hypot(cx, cy));
+  cold.addColorStop(0.0, "rgba(6, 16, 40, 0.0)");
+  cold.addColorStop(0.58, "rgba(6, 18, 46, 0.26)");
+  cold.addColorStop(1.0, "rgba(2, 6, 18, 0.80)");
   g.fillStyle(cold);
   g.fillRect(0.0, 0.0, fw, fh);
 
-  // Amber corner brackets + THERMAL tag.
-  const double arm = 26.0;
+  // 4) Amber corner brackets framing the thermal viewport.
+  const double arm = 30.0;
   const double m = 14.0;
-  g.strokeStyle(rgbaCss(236, 158, 66, 0.82));
-  g.lineWidth(1.6);
+  g.strokeStyle(rgbaCss(248, 174, 72, 0.94));
+  g.lineWidth(2.0);
   g.beginPath();
   g.moveTo(m, m + arm);
   g.lineTo(m, m);
@@ -4194,24 +4214,38 @@ void drawThermalVisionOverlay(fs::Ctx2D& g, const CombatHudState& s, int w, int 
   g.lineTo(fw - m, fh - m - arm);
   g.stroke();
 
-  const std::string tag = "THERMAL IMAGING [F9]";
-  g.font("700 9px ui-monospace, monospace");
-  const double tag_w = g.measureText(tag).width + 16.0;
-  const double tx = fw - m - tag_w;
-  const double ty = m + 6.0;
-  g.fillStyle("rgba(28, 18, 8, 0.84)");
-  g.beginPath();
-  g.roundRect(tx, ty, tag_w, 18.0, 3.5);
-  g.fill();
-  g.strokeStyle(rgbaCss(236, 158, 66, 0.88));
-  g.lineWidth(1.1);
-  g.beginPath();
-  g.roundRect(tx, ty, tag_w, 18.0, 3.5);
-  g.stroke();
+  // 5) Bright WHITE-HOT header badge, centered at the top of the optic.
+  const std::string tag = "FLIR THERMAL WHITE-HOT [F9 / SHIFT+N]";
+  g.font("800 11px ui-monospace, monospace");
   g.textAlign("center");
   g.textBaseline("middle");
-  g.fillStyle(rgbaCss(252, 220, 168, 0.98));
-  g.fillText(tag, tx + tag_w * 0.5, ty + 9.5);
+  const double tag_w = std::min(fw - 28.0, g.measureText(tag).width + 30.0);
+  const double tx = (fw - tag_w) * 0.5;
+  const double ty = m + 6.0;
+  g.fillStyle("rgba(8, 18, 40, 0.92)");
+  g.beginPath();
+  g.roundRect(tx, ty, tag_w, 24.0, 4.0);
+  g.fill();
+  g.strokeStyle(rgbaCss(255, 226, 148, 0.98));
+  g.lineWidth(1.4);
+  g.beginPath();
+  g.roundRect(tx, ty, tag_w, 24.0, 4.0);
+  g.stroke();
+  g.fillStyle(rgbaCss(255, 250, 226, 0.99));
+  g.fillText(tag, fw * 0.5, ty + 12.5, tag_w - 14.0);
+
+  // 6) Live rangefinder track line: the mode is never in doubt about its target.
+  char track_buf[96];
+  std::snprintf(track_buf, sizeof(track_buf), "TRACK %s",
+                s.rangefinder_tag.empty() ? "SCANNING" : s.rangefinder_tag.c_str());
+  g.font("700 9px ui-monospace, monospace");
+  g.fillStyle(rgbaCss(176, 214, 255, 0.96));
+  g.fillText(track_buf, cx, ty + 40.0, std::min(fw - 40.0, fw * 0.7));
+
+  // 7) Thin crosshair-free footer readout keeps the sight picture unobstructed.
+  g.font("700 8.5px ui-monospace, monospace");
+  g.fillStyle(rgbaCss(212, 238, 255, 0.76));
+  g.fillText("SENSOR GAIN AUTO | PALETTE WHITE-HOT", cx, fh - m - 10.0, fw - 32.0);
   g.textAlign("left");
 }
 

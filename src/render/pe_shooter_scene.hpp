@@ -245,7 +245,9 @@ struct ShooterPeScene {
   void syncSecurityAndEvents(const gameplay::SecurityAndEventsSystem& sec, double elapsed_s);
 
   /** Synchronizes 3D FPV drone, laser tripwire mines, sticky C4 packs, and shootable ceiling lights. */
-  void syncGadgetsAndLights(const gameplay::GadgetsAndReconSystem& gadgets, double elapsed_s);
+  void syncGadgetsAndLights(const gameplay::GadgetsAndReconSystem& gadgets,
+                            double elapsed_s,
+                            bool hide_drone_mesh = false);
 
   /** Synchronizes 3D Allied Squadmate (`ALPHA-2`), hackable security terminal, and Killhouse targets. */
   void syncSquadAndContracts(const gameplay::SquadAiAndContractsSystem& sc,

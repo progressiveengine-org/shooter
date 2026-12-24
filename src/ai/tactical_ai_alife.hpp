@@ -147,6 +147,14 @@ class ALifeWorldSimulator {
 
   void setOnlineSwitchDistances(double switch_online_m, double switch_offline_m) noexcept;
 
+  /** Keeps online A-Life squads from spawning inside or firing into a Safe Zone. */
+  void setSafeZoneGuard(const Vec3& center, double radius_m) noexcept {
+    safe_zone_guard_enabled_ = (radius_m > 0.0);
+    safe_zone_center_ = center;
+    safe_zone_radius_m_ = radius_m;
+  }
+  void clearSafeZoneGuard() noexcept { safe_zone_guard_enabled_ = false; }
+
   /**
    * Advances offline squad movement, node captures, offline faction skirmishes,
    * and evaluates online/offline transitions relative to `player_pos`.
@@ -169,6 +177,9 @@ class ALifeWorldSimulator {
   double sim_time_s_ = 0.0;
   double switch_online_m_ = 60.0;
   double switch_offline_m_ = 75.0;  // Hysteresis gap prevents border flicker.
+  bool safe_zone_guard_enabled_ = false;
+  Vec3 safe_zone_center_{};
+  double safe_zone_radius_m_ = 0.0;
   std::uint32_t next_node_id_ = 1;
   std::uint32_t next_squad_id_ = 1;
   std::uint64_t rng_state_ = 0xA11FE20261223ULL;

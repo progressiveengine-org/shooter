@@ -3302,7 +3302,9 @@ bool isSkippedLodNode(const fs::Object3D& obj, const GroupPtr& dynamic_group) {
 }  // namespace
 
 void ShooterPeScene::syncGadgetsAndLights(
-    const gameplay::GadgetsAndReconSystem& gadgets, double elapsed_s) {
+    const gameplay::GadgetsAndReconSystem& gadgets,
+    double elapsed_s,
+    bool hide_drone_mesh) {
   if (!scene || !dynamic_group) {
     return;
   }
@@ -3315,7 +3317,7 @@ void ShooterPeScene::syncGadgetsAndLights(
   }
   {
     const gameplay::FpvReconDrone& d = gadgets.drone();
-    drone_group->visible = d.active;
+    drone_group->visible = d.active && !hide_drone_mesh;
     drone_group->userData["active"] = d.active ? 1.0 : 0.0;
     drone_group->userData["battery_ratio"] = d.battery_ratio;
     drone_group->userData["spotted_count"] =
@@ -3495,7 +3497,10 @@ void ShooterPeScene::syncGadgetsAndLights(
       pl->position.set(l.position.x, l.position.y - 0.18, l.position.z);
       if (l.destroyed) {
         pl->intensity = 0.0;
-        pl->visible = false;
+        // Keep pl->visible = true so numPointLights stays constant; toggling
+        // light visibility changes the shader permutation and forces WebGL 2
+        // to synchronously recompile every lit GLSL shader on the main thread.
+        pl->visible = true;
         if (grp->children.size() >= 2u && grp->children[1]) {
           grp->children[1]->scale.set(1.0, 0.35, 0.85);
           if (auto diffuser = std::dynamic_pointer_cast<fs::Mesh>(grp->children[1])) {

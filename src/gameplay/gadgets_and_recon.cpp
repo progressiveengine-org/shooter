@@ -27,10 +27,13 @@ constexpr double kDroneBatteryDrainPerS = 0.022;
 constexpr double kDroneBatteryRechargePerS = 0.08;
 constexpr double kDroneMinPitchRad = -1.25;
 constexpr double kDroneMaxPitchRad = 1.1;
-constexpr double kDroneSpotRangeM = 38.0;
+constexpr double kDroneSpotRangeM = 45.0;
 constexpr double kDroneMaxStepDtS = 0.1;
 constexpr double kDroneSlideRetention = 0.85;
 constexpr int kDroneSlideIterations = 3;
+// Shift turbo pushes the forward axis past 1.0; the axial clamp must allow it.
+constexpr double kDroneMaxAxialInput = 2.0;
+constexpr double kDroneVelocityBlendPerS = 11.0;
 constexpr std::uint32_t kFlyCollisionMask =
     CollisionLayer::kWorldStatic | CollisionLayer::kPenetrableCover |
     CollisionLayer::kDrivable;
@@ -63,6 +66,12 @@ constexpr double kLightDarknessBonus = 0.34;
 constexpr double kLightDarknessRadiusM = 9.0;
 constexpr double kLightDarknessFloorBandM = 2.5;
 constexpr std::uint32_t kLightWarmColorHex = 0xfff0d4u;
+
+// Total WebGL 2 fragment-light budget: 4 fixtures = 2 per floor band on the two
+// lowest reachable bands. Keeping the default count at 4 keeps per-pixel light
+// looping cheap on mobile GPUs while the corridor still reads as lit.
+constexpr std::size_t kLightDefaultBandCount = 2;
+constexpr std::size_t kLightFixturesPerBand = 2;
 
 // Two fixtures per floor band, offset along the corridor / parking decks.
 constexpr double kLightBandOffsetXM[2] = {-3.4, 3.4};
@@ -244,23 +253,29 @@ void GadgetsAndReconSystem::spawnDefaultLights(const Vec3& spawn_pos,
   next_light_id_ = 1;
 
   std::vector<double> bands;
-  bands.reserve(floor_ys.size() + 1);
+  bands.reserve(kLightDefaultBandCount);
   for (double floor_y : floor_ys) {
-    if (std::isfinite(floor_y)) {
-      bands.push_back(floor_y);
+    if (!std::isfinite(floor_y)) {
+      continue;
     }
+    if (bands.size() >= kLightDefaultBandCount) {
+      break;
+    }
+    bands.push_back(floor_y);
   }
   if (bands.empty()) {
     bands.push_back(spawn_pos.y);
   }
-  // Every reachable floor must own a shootable pair, so guarantee two bands.
-  while (bands.size() < 2) {
+  // The lowest band and the next (upper) band must each own a shootable pair,
+  // so guarantee two bands even when the arena only reports a single floor.
+  while (bands.size() < kLightDefaultBandCount) {
     bands.push_back(bands.back() + kLightFallbackFloorStepM);
   }
 
-  for (std::size_t band = 0; band < bands.size(); ++band) {
+  // Hard cap of 4 default fixtures (2 lower band + 2 upper band).
+  for (std::size_t band = 0; band < kLightDefaultBandCount; ++band) {
     const double floor_y = bands[band];
-    for (int slot = 0; slot < 2; ++slot) {
+    for (std::size_t slot = 0; slot < kLightFixturesPerBand; ++slot) {
       DestructibleLightFixture light{};
       light.floor_index = static_cast<int>(band);
       light.position = spawn_pos + Vec3{kLightBandOffsetXM[slot],
@@ -331,16 +346,28 @@ void GadgetsAndReconSystem::stepDrone(double dt_s,
   drone_.pitch_rad =
       std::clamp(drone_.pitch_rad + dpitch, kDroneMinPitchRad, kDroneMaxPitchRad);
 
-  const double in_fwd = std::isfinite(move_fwd) ? std::clamp(move_fwd, -1.0, 1.0) : 0.0;
+  // Forward (axial) input accepts up to 2.0 so holding Shift turbo flies at 1.8x
+  // while ordinary keyboard/gamepad callers stay inside the [-1, 1] range.
+  const double in_fwd = std::isfinite(move_fwd)
+                            ? std::clamp(move_fwd, -kDroneMaxAxialInput, kDroneMaxAxialInput)
+                            : 0.0;
   const double in_right = std::isfinite(move_right) ? std::clamp(move_right, -1.0, 1.0) : 0.0;
   const double in_up = std::isfinite(move_up) ? std::clamp(move_up, -1.0, 1.0) : 0.0;
 
+  // True 3D FPV gimbal: the forward vector follows the camera pitch, so W climbs
+  // while looking up and dives while looking down. Strafe stays horizontal and
+  // vertical translation is a separate axis, exactly like an FPV quad.
   const Vec3 forward = lookDirection(drone_.yaw_rad, drone_.pitch_rad);
   const Vec3 right = horizontalRight(drone_.yaw_rad);
-  const Vec3 velocity = forward * (in_fwd * kDroneSpeedMps) +
-                        right * (in_right * kDroneSpeedMps) +
-                        Vec3{0.0, in_up * kDroneSpeedMps, 0.0};
-  drone_.velocity = velocity;
+  const Vec3 up{0.0, 1.0, 0.0};
+  const Vec3 target_velocity = forward * (in_fwd * kDroneSpeedMps) +
+                               right * (in_right * kDroneSpeedMps) +
+                               up * (in_up * kDroneSpeedMps);
+
+  // Inertial blend keeps stick input crisp without jittering on single-frame taps.
+  const double velocity_blend = std::min(1.0, dt * kDroneVelocityBlendPerS);
+  drone_.velocity = lerp(drone_.velocity, target_velocity, velocity_blend);
+  const Vec3 velocity = drone_.velocity;
 
   // Swept-sphere flight with tangential sliding so the drone never tunnels
   // through walls, ceilings, or parking-deck slabs.

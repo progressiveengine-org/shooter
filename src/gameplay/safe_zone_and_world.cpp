@@ -369,6 +369,19 @@ void WorldCombatDirector::stepTacticalBots(net::AuthoritativeCellWorld& world,
 
   const Tick next_tick = world.currentTick() + 1u;
 
+  // Opposing characters standing inside a Safe Zone are invisible to every
+  // tactical bot: they never enter `all_chars`, so the brain can neither acquire
+  // them as a threat nor turn toward / fire at the spawn camp.
+  std::vector<CharacterProxyState> all_chars;
+  all_chars.reserve(world.players().size());
+  for (const auto& other_slot : world.players()) {
+    const CharacterProxyState& other = other_slot.character;
+    if (isInsideAnySafeZone(other.position)) {
+      continue;
+    }
+    all_chars.push_back(other);
+  }
+
   for (auto& [bot_id, entry] : bot_brains_) {
     const auto sit = slot_by_id.find(bot_id);
     if (sit == slot_by_id.end() || sit->second == nullptr) {
@@ -385,14 +398,14 @@ void WorldCombatDirector::stepTacticalBots(net::AuthoritativeCellWorld& world,
 
     // Run TacticalCombatBrain over the un-modified world BVH, then audit LOS
     // against active smoke clouds when tactical_util is supplied.
-    std::vector<CharacterProxyState> all_chars;
-    all_chars.reserve(world.players().size());
-    for (const auto& other_slot : world.players()) {
-      all_chars.push_back(other_slot.character);
+    ai::TacticalAgentMemory& bot_memory = g_director_bot_memories[this][bot_id];
+    if (bot_memory.has_threat && isInsideAnySafeZone(bot_memory.last_known_threat_pos)) {
+      bot_memory.has_threat = false;
+      bot_memory.threat_age_s = 999.0;
+      bot_memory.active_cover = ai::CoverSpot{};
     }
     InputCmd cmd = ai::TacticalCombatBrain::thinkTick(
-        g_director_bot_memories[this][bot_id], self, wstate, all_chars, *active_bvh,
-        next_tick, dt_s);
+        bot_memory, self, wstate, all_chars, *active_bvh, next_tick, dt_s);
     cmd.sequence = entry.input_seq++;
 
     // Exclude players inside Safe Zones: find nearest eligible opposing entity

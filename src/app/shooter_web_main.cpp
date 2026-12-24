@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <sstream>
@@ -1473,6 +1474,29 @@ struct WebShooterApp {
     }
   }
 
+  /**
+   * Plays a registered clip as a 3D source at `pos` (silently skipped when the clip
+   * is missing), so impact audio is anchored to the surface that was actually hit.
+   */
+  void playClipAt(const char* clip_name, const shooter::Vec3& pos, double gain) {
+    if (!audio || !audio->initialized() || clip_name == nullptr) {
+      return;
+    }
+    if (!audio->hasClip(clip_name)) {
+      return;
+    }
+    fs::audio::SpatialSourceParams params{};
+    params.position = fs::Vector3(static_cast<float>(pos.x),
+                                  static_cast<float>(pos.y),
+                                  static_cast<float>(pos.z));
+    params.gain = std::clamp(gain, 0.0, 2.0);
+    params.refDistance = 2.0;
+    params.maxDistance = 70.0;
+    params.enableDoppler = false;
+    params.indoorFactor = acoustic_zone.indoor_factor;
+    audio->playClip3D(clip_name, params);
+  }
+
   void registerProceduralSfxClips() {
     if (!audio || !audio->initialized()) {
       return;
@@ -1490,6 +1514,8 @@ struct WebShooterApp {
         {"sfx_hit_armor", 1420.0, 980.0, 0.075, 0.52, false},
         {"sfx_hit_head", 1760.0, 2240.0, 0.095, 0.62, false},
         {"sfx_kill", 1320.0, 660.0, 0.16, 0.72, false},
+        // Shattering light diffuser: a brittle high glass burst with noise debris.
+        {"sfx_impact_glass", 2640.0, 1480.0, 0.11, 0.58, true},
         {"sfx_bolt_cycle", 340.0, 210.0, 0.11, 0.48, true},
         {"sfx_jam", 190.0, 110.0, 0.14, 0.55, true},
         {"sfx_barrel_boom", 120.0, 38.0, 0.55, 0.95, true},
@@ -3666,8 +3692,36 @@ struct WebShooterApp {
     } else {
       hud_state.pushKillFeed("[DRONE] RECALLED - BATTERY RECHARGING");
     }
+    // Any recall (manual, battery, or binos taking over) restores eye optics.
+    if (!gadgets.drone().active && pe_scene.camera &&
+        std::abs(pe_scene.camera->fov - 75.0) > 1e-4 &&
+        !gadgets.binoculars().active) {
+      pe_scene.camera->fov = 75.0;
+      pe_scene.camera->updateProjectionMatrix();
+    }
     playSfxTone("ui_click");
     syncStep13Buttons();
+  }
+
+  /** `LMB` while piloting the drone: drops a live 3D squad ping at the crosshair. */
+  void placeDroneSquadPing() {
+    const auto& drone = gadgets.drone();
+    const shooter::Vec3 eye{drone.position.x, drone.position.y, drone.position.z};
+    const shooter::Vec3 dir = shooter::lookDirection(drone.yaw_rad, drone.pitch_rad);
+    const shooter::gameplay::SquadPing ping = squad.placePingRaycast(
+        local_player_id,
+        0,
+        shooter::gameplay::PingKind::Enemy,
+        eye,
+        dir,
+        bvh,
+        180.0);
+    const double dist = shooter::distance(eye, ping.position);
+    hud_state.pushKillFeed("[DRONE] 3D SQUAD PING MARKED " +
+                           std::to_string(static_cast<int>(std::lround(dist))) + "M");
+    ensureExtendedCombatAudio();
+    playRadioClick(false);
+    playRadioClick(true);
   }
 
   /** `Digit9`: laser rangefinder binoculars (`Shift+Digit9` cycles 2x/4x/8x). */
@@ -3902,6 +3956,38 @@ struct WebShooterApp {
   /** Local bullet forwarded into gadgets (lights / tripwires) and the Killhouse. */
   void forwardLocalShotToStep13(const shooter::Vec3& muzzle,
                                 const shooter::Vec3& dir) {
+    if (shooter::lengthSq(dir) <= 1e-12) {
+      return;
+    }
+
+    // 1) Security hardware takes the bullet straight off the muzzle: one clean
+    // rifle round (45 dmg) shatters a 35 HP CCTV camera, three wreck a turret.
+    // The hardware is ray-tested on the shot itself (never from a delayed wall
+    // impact), but a static wall in front of it still stops the round.
+    if (const shooter::Vec3 hardware = hardwareHitPoint(muzzle, dir, 140.0);
+        !hardwareOccluded(muzzle, hardware)) {
+      std::string sec_log;
+      if (security_events.applyBulletHit(muzzle, dir, 140.0, 45.0, &sec_log)) {
+        const shooter::Vec3 hit_point = hardware;
+        pe_scene.vfx.spawnImpact(hit_point,
+                                 shooter::Vec3{-dir.x, -dir.y, -dir.z},
+                                 shooter::MaterialSurfaceId::SteelRha);
+        pe_scene.vfx.spawnImpact(hit_point,
+                                 shooter::Vec3{-dir.x, -dir.y, -dir.z},
+                                 shooter::MaterialSurfaceId::GlassSodaLime);
+        playClipAt("sfx_hit_armor", hit_point, 0.85);
+        hud_state.triggerHitMarker(shooter::render::HitMarkerKind::Armor);
+        if (!sec_log.empty()) {
+          hud_state.pushKillFeed("[SECURITY] " + sec_log);
+        }
+        addReplayMarker("security",
+                        sec_log.empty() ? std::string("SECURITY HARDWARE DOWN")
+                                        : sec_log,
+                        3);
+      }
+    }
+
+    // 2) Ceiling lights, armed tripwires and sticky C4 packs.
     shooter::gameplay::GadgetTickOutput gout{};
     if (gadgets.applyBulletHit(muzzle,
                                dir,
@@ -3914,9 +4000,18 @@ struct WebShooterApp {
         hud_state.pushKillFeed(msg);
       }
       if (gout.light_shattered) {
+        // Crisp glass burst + tumbling armor-panel ring so the shatter never
+        // reads as a frozen frame, and the hit marker confirms the connect.
+        const shooter::Vec3 shatter_normal{0.0, -1.0, 0.0};
         pe_scene.vfx.spawnImpact(gout.shattered_light_pos,
-                                 shooter::Vec3{0.0, -1.0, 0.0},
+                                 shatter_normal,
                                  shooter::MaterialSurfaceId::GlassSodaLime);
+        pe_scene.vfx.spawnImpact(gout.shattered_light_pos,
+                                 shatter_normal,
+                                 shooter::MaterialSurfaceId::SteelRha);
+        playClipAt("sfx_impact_glass", gout.shattered_light_pos, 0.80);
+        playClipAt("sfx_hit_armor", gout.shattered_light_pos, 0.55);
+        hud_state.triggerHitMarker(shooter::render::HitMarkerKind::Body);
         addReplayMarker("light", "CEILING LIGHT SHATTERED", 1);
       }
       for (const auto& det : gout.detonations) {
@@ -3924,11 +4019,79 @@ struct WebShooterApp {
         addReplayMarker("tripwire", det.summary, 2);
       }
     }
+
+    // 3) Killhouse plate course.
     std::string killhouse_log;
     if (squad_contracts.recordKillhouseShot(muzzle, dir, 90.0, &killhouse_log) &&
         !killhouse_log.empty()) {
       hud_state.pushKillFeed(killhouse_log);
     }
+  }
+
+  /** True when static world geometry stops the muzzle -> hardware segment. */
+  bool hardwareOccluded(const shooter::Vec3& muzzle,
+                        const shooter::Vec3& point) const {
+    const shooter::Vec3 delta = point - muzzle;
+    const double dist = shooter::length(delta);
+    if (bvh.empty() || dist <= 0.5) {
+      return false;
+    }
+    shooter::RayQuery q{};
+    q.origin = muzzle;
+    q.dir = delta * (1.0 / dist);
+    q.t_min = 0.05;
+    q.t_max = std::max(0.10, dist - 0.45);
+    q.layer_mask = shooter::CollisionLayer::kWorldStatic;
+    return bvh.raycast(q).hit;
+  }
+
+  /** Nearest live camera / turret pivot along `dir`, else the BVH stop point. */
+  shooter::Vec3 hardwareHitPoint(const shooter::Vec3& muzzle,
+                                 const shooter::Vec3& dir,
+                                 double max_t) const {
+    const shooter::Vec3 d = shooter::normalized(dir, {0.0, 0.0, -1.0});
+    double best_t = std::numeric_limits<double>::infinity();
+    bool found = false;
+    auto consider = [&](const shooter::Vec3& center, double radius_m) {
+      const shooter::Vec3 to_center = center - muzzle;
+      const double proj = shooter::dot(to_center, d);
+      if (proj <= 0.0 || proj > max_t) {
+        return;
+      }
+      const double perp_sq = shooter::lengthSq(to_center) - proj * proj;
+      if (perp_sq > radius_m * radius_m) {
+        return;
+      }
+      const double back = std::sqrt(std::max(0.0, radius_m * radius_m - perp_sq));
+      const double t = std::max(0.0, proj - back);
+      if (t < best_t) {
+        best_t = t;
+        found = true;
+      }
+    };
+    for (const auto& cam : security_events.cameras()) {
+      if (!cam.destroyed) {
+        consider(cam.mount_pos, 0.42);
+      }
+    }
+    for (const auto& tur : security_events.turrets()) {
+      if (!tur.destroyed) {
+        consider(shooter::Vec3{tur.base_pos.x, tur.base_pos.y + 0.72, tur.base_pos.z},
+                 0.58);
+      }
+    }
+    if (found && std::isfinite(best_t)) {
+      return muzzle + d * best_t;
+    }
+    shooter::RayQuery q{};
+    q.origin = muzzle;
+    q.dir = d;
+    q.t_min = 0.0;
+    q.t_max = max_t;
+    if (const shooter::RayHit hit = bvh.raycast(q); hit.hit) {
+      return hit.point;
+    }
+    return muzzle + d * std::min(max_t, 12.0);
   }
 
   /** Steps every Step-13 system once per authoritative fixed tick. */
@@ -3962,17 +4125,23 @@ struct WebShooterApp {
     // 2) FPV drone flight from the live movement/look input.
     if (gadgets.drone().active) {
       const std::pair<double, double> look = tick_look_delta_;
+      // `Shift` turbo: stepDrone clamps the stick axes to [-1, 1], so the boost is
+      // applied to the integration step instead (1.8x airspeed, 1.8x battery draw).
+      const bool turbo = action_map.isDown("sprint");
+      const double drone_dt = turbo ? dt_s * 1.8 : dt_s;
       const double move_fwd = action_map.axis("move_forward");
       const double move_right = action_map.axis("move_right");
       const double move_up = (action_map.isDown("jump") ? 1.0 : 0.0) -
                              (action_map.isDown("crouch") ? 1.0 : 0.0);
-      gadgets.stepDrone(dt_s,
+      // Crisp agile steering: yaw / pitch are applied straight from the mouse
+      // delta, so the 2.2x gain gives the pilot a snappy action-cam feel.
+      gadgets.stepDrone(drone_dt,
                         player_pos,
                         move_fwd,
                         move_right,
                         move_up,
-                        look.first * 1.35,
-                        look.second * 1.35,
+                        look.first * 2.2,
+                        look.second * 2.2,
                         bvh,
                         ws_live ? nullptr : &server);
     }
@@ -3988,6 +4157,11 @@ struct WebShooterApp {
     }
 
     // 4) ALPHA-2 squadmate, Raid Contract stages and the Killhouse timer.
+    // While the operator stands inside the permanent Safe Zone the squad holds its
+    // fire (no live world is handed over), so ALPHA-2 never opens a loud firefight
+    // inside camp the moment the operator spawns. Movement, revive and the contract
+    // stages keep running; combat support resumes one step out of the Safe Zone.
+    const bool operator_in_camp = director.isInsideAnySafeZone(player_pos);
     const shooter::gameplay::SquadContractTickOutput squad_out = squad_contracts.step(
         dt_s,
         player_pos,
@@ -3995,7 +4169,7 @@ struct WebShooterApp {
         player_downed,
         bvh,
         &interactive_world,
-        ws_live ? nullptr : &server);
+        (ws_live || operator_in_camp) ? nullptr : &server);
     if (squad_out.squadmate_fired) {
       pe_scene.vfx.spawnMuzzleFlash(
           squad_out.squadmate_muzzle,
@@ -5349,6 +5523,12 @@ struct WebShooterApp {
         } else if (ev.code == "KeyK") {
           toggleFlashlight();
         } else if (ev.code == "KeyN") {
+          // Step 13: Shift+N sits right on the NVG key and toggles FLIR thermal too.
+          if (ev.shiftKey) {
+            toggleThermalVision();
+            ev.preventDefault();
+            return;
+          }
           toggleNvg();
         } else if (ev.code == "KeyY") {
           cycleAmmoType();
@@ -5499,6 +5679,16 @@ struct WebShooterApp {
       }
       if (commo_rose_open) {
         toggleCommoRose();
+        ev.preventDefault();
+        return;
+      }
+      // Step 13: while the FPV drone feeds the camera, `LMB` drops a live 3D squad
+      // ping at the BVH crosshair instead of pulling the operator's trigger.
+      if (gadgets.drone().active && ev.button == 0) {
+        if (fs::dom::pointerLockElement() != canvas) {
+          canvas.requestPointerLock();
+        }
+        placeDroneSquadPing();
         ev.preventDefault();
         return;
       }
@@ -5678,43 +5868,9 @@ struct WebShooterApp {
         toggleGasMask();
       });
     }
-    // Step 13: compact quick-action pills inside the collapsible web menu.
-    if (auto btn = fs::dom::getElementById("step13-replay")) {
-      btn.onclick([this]() {
-        unlockAudio();
-        toggleReplayViewer();
-      });
-    }
-    if (auto btn = fs::dom::getElementById("step13-drone")) {
-      btn.onclick([this]() {
-        unlockAudio();
-        toggleDrone();
-      });
-    }
-    if (auto btn = fs::dom::getElementById("step13-thermal")) {
-      btn.onclick([this]() {
-        unlockAudio();
-        toggleThermalVision();
-      });
-    }
-    if (auto btn = fs::dom::getElementById("step13-contract")) {
-      btn.onclick([this]() {
-        unlockAudio();
-        startRaidContract();
-      });
-    }
-    if (auto btn = fs::dom::getElementById("step13-killhouse")) {
-      btn.onclick([this]() {
-        unlockAudio();
-        startKillhouseTrial();
-      });
-    }
-    if (auto btn = fs::dom::getElementById("step13-commo")) {
-      btn.onclick([this]() {
-        unlockAudio();
-        toggleCommoRose();
-      });
-    }
+    // Step 13 quick-action pills are bound ONCE, by `web/index.html`, which calls
+    // the `SH_WASM_EXPORT` bridge functions below (`sh_toggle_thermal`, ...).
+    // Binding them here as well toggled every pill ON and immediately OFF.
     // Step 11: live chat input + channel selector (ALL / SQUAD / TRADE).
     if (auto ch_sel = fs::dom::getElementById("chat-channel")) {
       ch_sel.onchange([this, ch_sel]() {
@@ -5979,15 +6135,20 @@ struct WebShooterApp {
     match_stats = shooter::gameplay::PlayerMatchStats{};
     pending_barrel_blasts.clear();
 
-    // Permanent spawn Safe Zone around spawn_pos (radius 6.5m, stash access enabled).
+    // Permanent spawn Safe Zone around spawn_pos, generous enough that nothing
+    // hostile can reach the operator before they step out of camp.
     shooter::gameplay::SafeZoneVolume sz{};
     sz.id = 1u;
     sz.center = spawn_pos;
-    sz.radius_m = 6.5;
+    sz.radius_m = 8.5;
     sz.min_y = spawn_pos.y - 2.0;
     sz.max_y = spawn_pos.y + 8.0;
     sz.stash_access = true;
     director.addSafeZone(sz);
+
+    // Online A-Life squads may neither materialize inside nor shoot into the
+    // safe zone, so no Raider patrol can open fire on a spawning operator.
+    alife.setSafeZoneGuard(spawn_pos, 10.5);
 
     if (is_parkhaus_map) {
       // 5 explosive red barrels distributed across ground floor & mid deck.
@@ -6036,6 +6197,46 @@ struct WebShooterApp {
       }
       director.registerTacticalBot(slot.character.entity_id, slot.character.position);
       prev_bot_phases.push_back(slot.primary_weapon.phase);
+    }
+
+    // No hostile may stand (and therefore shoot) inside the spawn Safe Zone: any
+    // enemy that spawned or strayed into camp is pushed back out to its edge.
+    evictHostilesFromSpawnSafeZone(spawn_pos, sz.radius_m);
+  }
+
+  /**
+   * Bug 2 guard: shoves any hostile combatant out of the spawn Safe Zone instead of
+   * letting it camp the operator's feet. A-Life squads keep their roster (nothing is
+   * deleted), so materialize/dematerialize bookkeeping stays consistent.
+   */
+  void evictHostilesFromSpawnSafeZone(const shooter::Vec3& safe_center,
+                                      double safe_radius_m) {
+    if (isWsLive() || safe_radius_m <= 0.0) {
+      return;
+    }
+    const double push_m = safe_radius_m + 3.0;
+    for (auto& slot : server.playersMut()) {
+      if (slot.character.entity_id == local_player_id) {
+        continue;
+      }
+      if (slot.character.team_id == 0) {
+        continue;
+      }
+      const shooter::Vec3 delta{slot.character.position.x - safe_center.x,
+                                0.0,
+                                slot.character.position.z - safe_center.z};
+      const double dist_h = shooter::length(delta);
+      // Only campers are pushed out: a hostile already outside the bubble on any
+      // deck is left exactly where it is.
+      if (dist_h >= safe_radius_m) {
+        continue;
+      }
+      const shooter::Vec3 dir_h =
+          (dist_h > 1e-4) ? delta * (1.0 / dist_h)
+                          : shooter::Vec3{0.0, 0.0, 1.0};
+      slot.character.position.x = safe_center.x + dir_h.x * push_m;
+      slot.character.position.z = safe_center.z + dir_h.z * push_m;
+      slot.character.velocity = {};
     }
   }
 
@@ -9912,72 +10113,217 @@ struct WebShooterApp {
       return chip_w;
     };
 
-    // 1) Thermal Vision white-hot / black-cold grade over the whole viewport.
+    // 1) Thermal Vision: unmistakable FLIR white-hot grade over the whole viewport.
     if (gadgets.binoculars().thermal_active) {
-      g.fillStyle("rgba(16, 30, 44, 0.30)");
+      // Deep cold-navy / indigo FLIR tint: everything reads as "cold sensor glass".
+      g.fillStyle("rgba(8, 22, 52, 0.54)");
       g.fillRect(0.0, 0.0, fw, fh);
       const double cx = fw * 0.5;
       const double cy = fh * 0.5;
       const double outer_r = std::hypot(cx, cy);
       const fs::CanvasGradient thermal = g.createRadialGradient(
           cx, cy, outer_r * 0.24, cx, cy, outer_r);
-      thermal.addColorStop(0.0, rgbaCss(248, 226, 132, 0.13));
-      thermal.addColorStop(0.55, rgbaCss(120, 66, 148, 0.22));
-      thermal.addColorStop(1.0, rgbaCss(8, 12, 26, 0.72));
+      thermal.addColorStop(0.0, rgbaCss(64, 92, 150, 0.16));
+      thermal.addColorStop(0.55, rgbaCss(18, 38, 84, 0.26));
+      thermal.addColorStop(1.0, rgbaCss(4, 10, 28, 0.80));
       g.fillStyle(thermal);
       g.fillRect(0.0, 0.0, fw, fh);
 
-      char th_buf[96];
-      std::snprintf(th_buf,
-                    sizeof(th_buf),
-                    "THERMAL WHITE-HOT | %s",
-                    gadgets.binoculars().target_label.empty()
-                        ? "SCANNING"
-                        : gadgets.binoculars().target_label.c_str());
-      g.font("700 9.5px ui-monospace, monospace");
-      const double th_w = g.measureText(th_buf).width + 20.0;
-      g.fillStyle("rgba(24, 12, 34, 0.88)");
+      // Crisp FLIR sensor scanlines: faint horizontal lines every 4 px.
+      g.strokeStyle("rgba(126, 168, 226, 0.10)");
+      g.lineWidth(1.0);
       g.beginPath();
-      g.roundRect((fw - th_w) * 0.5, 24.0, th_w, 20.0, 4.0);
+      for (double sy = 0.0; sy < fh; sy += 4.0) {
+        g.moveTo(0.0, sy + 0.5);
+        g.lineTo(fw, sy + 0.5);
+      }
+      g.stroke();
+
+      // Bright amber / white FLIR header so the mode is never in doubt.
+      g.font("700 11px ui-monospace, monospace");
+      const char* kFlirHeader = "FLIR THERMAL WHITE-HOT [F9 / SHIFT+N]";
+      const double th_w = g.measureText(kFlirHeader).width + 22.0;
+      g.fillStyle("rgba(8, 18, 40, 0.92)");
+      g.beginPath();
+      g.roundRect((fw - th_w) * 0.5, 22.0, th_w, 22.0, 4.0);
       g.fill();
-      g.strokeStyle("rgba(248, 196, 96, 0.94)");
-      g.lineWidth(1.2);
+      g.strokeStyle("rgba(255, 214, 132, 0.96)");
+      g.lineWidth(1.3);
       g.beginPath();
-      g.roundRect((fw - th_w) * 0.5, 24.0, th_w, 20.0, 4.0);
+      g.roundRect((fw - th_w) * 0.5, 22.0, th_w, 22.0, 4.0);
       g.stroke();
       g.textAlign("center");
       g.textBaseline("middle");
-      g.fillStyle("rgba(252, 234, 172, 0.98)");
-      g.fillText(th_buf, fw * 0.5, 34.5, th_w - 10.0);
+      g.fillStyle("rgba(255, 246, 214, 0.99)");
+      g.fillText(kFlirHeader, fw * 0.5, 33.5, th_w - 12.0);
       g.textAlign("left");
+
+      // Second line: live rangefinder target label (or SCANNING while idle).
+      char th_buf[96];
+      std::snprintf(th_buf,
+                    sizeof(th_buf),
+                    "TRACK %s",
+                    gadgets.binoculars().target_label.empty()
+                        ? "SCANNING"
+                        : gadgets.binoculars().target_label.c_str());
+      g.font("700 9px ui-monospace, monospace");
+      g.textAlign("center");
+      g.textBaseline("middle");
+      g.fillStyle("rgba(176, 214, 255, 0.96)");
+      g.fillText(fitTextLabel(th_buf, 44u), fw * 0.5, 54.0, fw * 0.6);
+      g.textAlign("left");
+
+      // Project glowing white-hot / orange-hot heat signatures onto every live
+      // thermal source in front of the camera (bodies, powered hardware, fuel).
+      struct ThermalSource {
+        shooter::Vec3 world{};
+        double heat_c = 36.0;
+        const char* tag = "BOT";
+      };
+      std::vector<ThermalSource> thermal_sources;
+      {
+        std::vector<shooter::CharacterProxyState> bodies;
+        collectEnemyTargets(bodies);
+        for (const auto& b : bodies) {
+          if (!b.alive) {
+            continue;
+          }
+          thermal_sources.push_back(ThermalSource{
+              shooter::Vec3{b.position.x, b.position.y + 1.05, b.position.z},
+              37.0 + 1.4 * static_cast<double>(b.health / 100.0f),
+              "BOT"});
+        }
+        const auto& ally = squad_contracts.squadmate();
+        if (ally.active && ally.alive) {
+          thermal_sources.push_back(ThermalSource{
+              shooter::Vec3{ally.position.x, ally.position.y + 1.05, ally.position.z},
+              36.8,
+              "ALLY"});
+        }
+        for (const auto& cam : security_events.cameras()) {
+          if (cam.destroyed || !cam.powered) {
+            continue;
+          }
+          thermal_sources.push_back(ThermalSource{
+              cam.mount_pos, 41.5, "CAM"});
+        }
+        for (const auto& tur : security_events.turrets()) {
+          if (tur.destroyed || !tur.powered) {
+            continue;
+          }
+          thermal_sources.push_back(ThermalSource{
+              shooter::Vec3{tur.base_pos.x, tur.base_pos.y + 0.72, tur.base_pos.z},
+              58.0,
+              "TUR"});
+        }
+        for (const auto& barrel : director.barrels()) {
+          if (barrel.exploded) {
+            continue;
+          }
+          thermal_sources.push_back(ThermalSource{
+              shooter::Vec3{barrel.position.x, barrel.position.y + 0.45, barrel.position.z},
+              24.0,
+              "BARREL"});
+        }
+        if (security_events.airdrop().active) {
+          thermal_sources.push_back(ThermalSource{
+              security_events.airdrop().position, 31.0, "DROP"});
+        }
+      }
+      const shooter::Vec3 thermal_eye{
+          pe_scene.camera ? pe_scene.camera->position.x : 0.0,
+          pe_scene.camera ? pe_scene.camera->position.y : 0.0,
+          pe_scene.camera ? pe_scene.camera->position.z : 0.0};
+      for (const auto& src : thermal_sources) {
+        double hx = 0.0;
+        double hy = 0.0;
+        if (!projectWorldToHud(src.world, hx, hy)) {
+          continue;
+        }
+        if (hx < -24.0 || hx > fw + 24.0 || hy < -24.0 || hy > fh + 24.0) {
+          continue;
+        }
+        const double dist_m = shooter::distance(thermal_eye, src.world);
+        const double heat01 = std::clamp((src.heat_c - 20.0) / 45.0, 0.0, 1.0);
+        const double core_r = std::clamp(9.5 - dist_m * 0.035, 3.2, 9.5);
+        const double halo_r = core_r * 3.1;
+
+        // Orange-yellow heat halo.
+        const fs::CanvasGradient halo =
+            g.createRadialGradient(hx, hy, core_r * 0.4, hx, hy, halo_r);
+        halo.addColorStop(0.0, rgbaCss(255, 236, 168, 0.62));
+        halo.addColorStop(0.42, rgbaCss(255, 148, 42, 0.34));
+        halo.addColorStop(1.0, rgbaCss(255, 96, 24, 0.0));
+        g.fillStyle(halo);
+        g.beginPath();
+        g.arc(hx, hy, halo_r, 0.0, kPi * 2.0, false);
+        g.fill();
+
+        // Blown-out white-hot core.
+        g.fillStyle(rgbaCss(255, 255, 255, 0.94 - 0.22 * (1.0 - heat01)));
+        g.beginPath();
+        g.arc(hx, hy, core_r * 0.46, 0.0, kPi * 2.0, false);
+        g.fill();
+
+        // Crisp HEAT tag so every signature reads as a live temperature contact.
+        char heat_buf[64];
+        std::snprintf(heat_buf,
+                      sizeof(heat_buf),
+                      "HEAT %dC %dM %s",
+                      static_cast<int>(std::lround(src.heat_c)),
+                      static_cast<int>(std::lround(dist_m)),
+                      src.tag);
+        g.font("700 8px ui-monospace, monospace");
+        g.textAlign("center");
+        g.textBaseline("middle");
+        g.fillStyle("rgba(255, 244, 210, 0.97)");
+        g.fillText(fitTextLabel(heat_buf, 22u), hx, hy - halo_r * 0.72, 128.0);
+        g.textAlign("left");
+      }
     }
 
     // 2) Binoculars rangefinder overlay (dual lenses, reticle, laser readout).
     if (gadgets.binoculars().active) {
       const double cx = fw * 0.5;
       const double cy = fh * 0.5;
-      const double radius = std::min(fw * 0.19, fh * 0.30);
-      const double half = radius * 0.86;
-
-      // Black masks outside the twin lens ports.
-      g.fillStyle("rgba(4, 7, 6, 0.90)");
-      g.beginPath();
-      g.rect(0.0, 0.0, fw, fh);
+      const double radius = std::min(fw * 0.23, fh * 0.36);
+      const double half = radius * 0.80;
       const double theta = std::acos(std::clamp(half / std::max(1e-3, radius),
                                                 -1.0, 1.0));
       const double ax = cx - half;
       const double bx = cx + half;
+
+      // Opaque mask outside the twin lens ports. `rect()` winds clockwise in the
+      // Y-down canvas frame (winding +1) while both lens arcs are traced
+      // counter-clockwise (winding -1), so the nonzero rule leaves the inside of
+      // BOTH lenses at +1 + (-1) = 0: a fully clear, un-dimmed optical window.
+      g.fillStyle("rgba(4, 7, 6, 0.94)");
+      g.beginPath();
+      g.rect(0.0, 0.0, fw, fh);
+      // Right lens: counter-clockwise from the bottom intersection (pi - theta)
+      // through the outer right edge (angle 0) up to the top intersection.
       g.moveTo(ax + radius * std::cos(theta), cy + radius * std::sin(theta));
-      g.arc(ax, cy, radius, theta, 2.0 * kPi - theta, false);
-      g.arc(bx, cy, radius, kPi + theta, 3.0 * kPi - theta, false);
+      g.arc(bx, cy, radius, kPi - theta, theta - kPi, true);
+      // Left lens: counter-clockwise from the top intersection (-theta) through
+      // the outer left edge (-pi) back down to the bottom intersection.
+      g.arc(ax, cy, radius, -theta, theta - 2.0 * kPi, true);
       g.closePath();
       g.fill();
 
-      g.strokeStyle("rgba(150, 214, 160, 0.72)");
+      // Thin crisp lens rims so the twin optics read as real glass.
+      g.strokeStyle("rgba(150, 214, 160, 0.78)");
       g.lineWidth(1.4);
       for (int side = -1; side <= 1; side += 2) {
         g.beginPath();
         g.arc(cx + static_cast<double>(side) * half, cy, radius, 0.0, kPi * 2.0,
+              false);
+        g.stroke();
+      }
+      g.strokeStyle("rgba(96, 148, 108, 0.42)");
+      g.lineWidth(3.0);
+      for (int side = -1; side <= 1; side += 2) {
+        g.beginPath();
+        g.arc(cx + static_cast<double>(side) * half, cy, radius + 1.6, 0.0, kPi * 2.0,
               false);
         g.stroke();
       }
@@ -10041,87 +10387,169 @@ struct WebShooterApp {
       g.textAlign("left");
     }
 
-    // 3) FPV drone downlink framing: cyan brackets, scan cross and battery bar.
+    // 3) FPV drone downlink: 4 thin corner brackets, a tiny center dot, crisp
+    // bottom-left telemetry, and 3D red/amber targeting diamonds on every live
+    // hostile bot / camera / turret / airdrop inside the drone's frustum.
     if (gadgets.drone().active) {
       const double cx = fw * 0.5;
       const double cy = fh * 0.5;
-      const double bw = std::min(fw * 0.62, 460.0);
-      const double bh = std::min(fh * 0.46, 300.0);
-      const double x0 = cx - bw * 0.5;
-      const double y0 = cy - bh * 0.5;
-      const double arm = std::min(26.0, std::min(bw, bh) * 0.16);
+      const double inset = 26.0;
+      const double arm = 30.0;
+      const double x0 = inset;
+      const double y0 = inset;
+      const double x1 = fw - inset;
+      const double y1 = fh - inset;
 
-      g.strokeStyle("rgba(96, 224, 244, 0.96)");
-      g.lineWidth(2.2);
+      // Unobtrusive corner L-brackets: the center of the downlink stays clear.
+      g.strokeStyle("rgba(96, 224, 244, 0.88)");
+      g.lineWidth(2.0);
       g.beginPath();
       g.moveTo(x0, y0 + arm);
       g.lineTo(x0, y0);
       g.lineTo(x0 + arm, y0);
-      g.moveTo(x0 + bw - arm, y0);
-      g.lineTo(x0 + bw, y0);
-      g.lineTo(x0 + bw, y0 + arm);
-      g.moveTo(x0, y0 + bh - arm);
-      g.lineTo(x0, y0 + bh);
-      g.lineTo(x0 + arm, y0 + bh);
-      g.moveTo(x0 + bw - arm, y0 + bh);
-      g.lineTo(x0 + bw, y0 + bh);
-      g.lineTo(x0 + bw, y0 + bh - arm);
+      g.moveTo(x1 - arm, y0);
+      g.lineTo(x1, y0);
+      g.lineTo(x1, y0 + arm);
+      g.moveTo(x0, y1 - arm);
+      g.lineTo(x0, y1);
+      g.lineTo(x0 + arm, y1);
+      g.moveTo(x1 - arm, y1);
+      g.lineTo(x1, y1);
+      g.lineTo(x1, y1 - arm);
       g.stroke();
 
-      g.strokeStyle("rgba(96, 224, 244, 0.90)");
-      g.lineWidth(1.4);
+      // Tiny center dot only: no crosshair arms blocking the flight view.
+      g.fillStyle("rgba(150, 244, 255, 0.92)");
       g.beginPath();
-      g.moveTo(cx - 26.0, cy);
-      g.lineTo(cx - 7.0, cy);
-      g.moveTo(cx + 7.0, cy);
-      g.lineTo(cx + 26.0, cy);
-      g.moveTo(cx, cy - 26.0);
-      g.lineTo(cx, cy - 7.0);
-      g.moveTo(cx, cy + 7.0);
-      g.lineTo(cx, cy + 26.0);
-      g.stroke();
-      g.beginPath();
-      g.roundRect(cx - 4.0, cy - 4.0, 8.0, 8.0, 1.5);
-      g.stroke();
-
-      const auto& drone = gadgets.drone();
-      const double battery = std::clamp(drone.battery_ratio, 0.0, 1.0);
-      const double bx0 = x0 + 14.0;
-      const double by0 = y0 + bh - 30.0;
-      const double bar_w = std::min(180.0, bw * 0.46);
-      g.fillStyle("rgba(6, 16, 20, 0.86)");
-      g.beginPath();
-      g.roundRect(bx0, by0, bar_w, 16.0, 3.5);
+      g.arc(cx, cy, 1.8, 0.0, kPi * 2.0, false);
       g.fill();
+
+      // 3D live targeting diamonds projected through the shared HUD projector.
+      const auto& drone = gadgets.drone();
+      struct DroneContact {
+        shooter::Vec3 world{};
+        const char* tag = "BOT";
+        int r = 255;
+        int gr = 84;
+        int b = 72;
+      };
+      std::vector<DroneContact> contacts;
+      {
+        std::vector<shooter::CharacterProxyState> hostiles;
+        collectEnemyTargets(hostiles);
+        for (const auto& h : hostiles) {
+          if (!h.alive) {
+            continue;
+          }
+          contacts.push_back(DroneContact{
+              shooter::Vec3{h.position.x, h.position.y + 1.05, h.position.z},
+              "BOT",
+              255,
+              84,
+              72});
+        }
+        for (const auto& cam : security_events.cameras()) {
+          if (cam.destroyed) {
+            continue;
+          }
+          contacts.push_back(DroneContact{cam.mount_pos, "CAM", 248, 176, 72});
+        }
+        for (const auto& tur : security_events.turrets()) {
+          if (tur.destroyed) {
+            continue;
+          }
+          contacts.push_back(DroneContact{
+              shooter::Vec3{tur.base_pos.x, tur.base_pos.y + 0.72, tur.base_pos.z},
+              "TUR",
+              248,
+              176,
+              72});
+        }
+        if (security_events.airdrop().active) {
+          contacts.push_back(DroneContact{
+              security_events.airdrop().position, "DROP", 96, 224, 244});
+        }
+      }
+      const shooter::Vec3 drone_eye{drone.position.x, drone.position.y, drone.position.z};
+      for (const auto& c : contacts) {
+        double px = 0.0;
+        double py = 0.0;
+        if (!projectWorldToHud(c.world, px, py)) {
+          continue;
+        }
+        if (px < x0 || px > x1 || py < y0 || py > y1) {
+          continue;
+        }
+        const double dist_m = shooter::distance(drone_eye, c.world);
+        const double d = std::clamp(16.0 - dist_m * 0.06, 6.0, 16.0);
+
+        g.strokeStyle(rgbaCss(c.r, c.gr, c.b, 0.96));
+        g.lineWidth(1.5);
+        g.beginPath();
+        g.moveTo(px, py - d);
+        g.lineTo(px + d, py);
+        g.lineTo(px, py + d);
+        g.lineTo(px - d, py);
+        g.closePath();
+        g.stroke();
+
+        char tag_buf[64];
+        std::snprintf(tag_buf,
+                      sizeof(tag_buf),
+                      "%s %dM",
+                      c.tag,
+                      static_cast<int>(std::lround(dist_m)));
+        g.font("700 8px ui-monospace, monospace");
+        g.textAlign("center");
+        g.textBaseline("middle");
+        g.fillStyle(rgbaCss(c.r, c.gr, c.b, 0.98));
+        g.fillText(fitTextLabel(tag_buf, 16u), px, py - d - 7.0, 96.0);
+        g.textAlign("left");
+      }
+
+      // Crisp bottom-left telemetry block (battery bar + live flight readout).
+      const double battery = std::clamp(drone.battery_ratio, 0.0, 1.0);
+      const double bx0 = x0 + 12.0;
+      const double by0 = y1 - 34.0;
+      const double bar_w = std::min(184.0, fw * 0.24);
+      g.fillStyle("rgba(6, 16, 20, 0.88)");
+      g.beginPath();
+      g.roundRect(bx0, by0, bar_w, 22.0, 3.5);
+      g.fill();
+      g.strokeStyle("rgba(96, 224, 244, 0.72)");
+      g.lineWidth(1.1);
+      g.beginPath();
+      g.roundRect(bx0, by0, bar_w, 22.0, 3.5);
+      g.stroke();
       g.fillStyle("rgba(255, 255, 255, 0.12)");
       g.beginPath();
-      g.roundRect(bx0 + 4.0, by0 + 10.0, bar_w - 8.0, 4.0, 2.0);
+      g.roundRect(bx0 + 5.0, by0 + 15.0, bar_w - 10.0, 3.5, 1.75);
       g.fill();
       g.fillStyle(battery > 0.3 ? "rgba(126, 244, 176, 0.96)"
                                 : "rgba(248, 128, 96, 0.96)");
       g.beginPath();
-      g.roundRect(bx0 + 4.0, by0 + 10.0, std::max(2.0, (bar_w - 8.0) * battery), 4.0,
-                  2.0);
+      g.roundRect(bx0 + 5.0, by0 + 15.0,
+                  std::max(2.0, (bar_w - 10.0) * battery), 3.5, 1.75);
       g.fill();
       char drone_buf[96];
       std::snprintf(drone_buf,
                     sizeof(drone_buf),
-                    "FPV DRONE %d%% | %dM | %zu SPOTTED",
+                    "FPV %d%% | %dM | %zu SPOTTED",
                     static_cast<int>(std::lround(battery * 100.0)),
                     static_cast<int>(std::lround(
                         shooter::distance(drone.position, currentLocalPlayerPos()))),
                     drone.spotted_entities.size());
-      g.font("700 8px ui-monospace, monospace");
+      g.font("700 8.5px ui-monospace, monospace");
       g.textAlign("left");
       g.textBaseline("middle");
       g.fillStyle("rgba(176, 244, 252, 0.98)");
-      g.fillText(drone_buf, bx0 + 4.0, by0 + 5.0, bar_w - 10.0);
+      g.fillText(drone_buf, bx0 + 5.0, by0 + 7.5, bar_w - 10.0);
+
       g.font("600 8px ui-monospace, monospace");
-      g.textAlign("right");
       g.fillStyle("rgba(140, 210, 226, 0.94)");
-      g.fillText("WASD + SPACE / CTRL TO FLY | [0] RECALL", x0 + bw - 14.0, by0 + 5.0,
-                 bw * 0.56);
-      g.textAlign("left");
+      g.fillText("WASD FLY | SHIFT TURBO | LMB PING | [0] RECALL",
+                 bx0, by0 - 9.0,
+                 fw - bx0 - 20.0);
     }
 
     // 4) Contract / Killhouse objective badge docked under the objective bar.
@@ -10462,7 +10890,7 @@ struct WebShooterApp {
       double bx = 14.0;
       const double by = narrow ? 268.0 : 264.0;
       if (gadgets.binoculars().thermal_active) {
-        bx += drawChip(bx, by, "[THERMAL F9]", 248, 196, 96, true) + 5.0;
+        bx += drawChip(bx, by, "[FLIR F9/^N]", 248, 196, 96, true) + 5.0;
       }
       if (gadgets.drone().active) {
         bx += drawChip(bx, by, "[DRONE 0]", 96, 224, 244, true) + 5.0;
@@ -11205,7 +11633,7 @@ struct WebShooterApp {
     const bool scope_active = (has_scope_4x && ads_alpha >= 0.72 &&
                                !hud_state.inventory_open && !hud_state.player_dead &&
                                !dev_state.third_person && !in_editor_overlay);
-    if (pe_scene.camera) {
+    if (pe_scene.camera && !gadgets.drone().active) {
       constexpr double kBaseFovDeg = 75.0;
       const double fov_scale = scope_active
                                    ? 0.28
@@ -11406,6 +11834,11 @@ struct WebShooterApp {
         pe_scene.camera->rotation.order(fs::Euler::YXZ);
         pe_scene.camera->rotation.set(
             std::clamp(drone.pitch_rad, -1.45, 1.45), drone.yaw_rad, 0.0);
+        // Wide action-cam FOV so the downlink reads like a real FPV feed.
+        if (std::abs(pe_scene.camera->fov - 88.0) > 1e-4) {
+          pe_scene.camera->fov = 88.0;
+          pe_scene.camera->updateProjectionMatrix();
+        }
         pe_scene.camera->updateMatrixWorld(true);
       } else if (gadgets.binoculars().active) {
         const auto& binos = gadgets.binoculars();
@@ -11489,7 +11922,10 @@ struct WebShooterApp {
     stepSecurityAndEvents(dt_s);
 
     // Step 13: 3D FPV drone, tripwires, C4 packs and shootable ceiling lights.
-    pe_scene.syncGadgetsAndLights(gadgets, sim_time_s);
+    // The drone's own carbon body and lens are hidden while it feeds the camera,
+    // so the FPV downlink is never blocked by the airframe itself.
+    const bool hide_drone_mesh = (gadgets.drone().active && !replay_open);
+    pe_scene.syncGadgetsAndLights(gadgets, sim_time_s, /*hide_drone_mesh=*/hide_drone_mesh);
     // Step 13: 3D ALPHA-2 rig, hackable terminal and Killhouse plate course.
     pe_scene.syncSquadAndContracts(squad_contracts, sim_time_s, dt_s);
 
@@ -11944,6 +12380,7 @@ SH_WASM_EXPORT int sh_toggle_replay() {
   if (g_web_app == nullptr) {
     return 0;
   }
+  g_web_app->unlockAudio();
   g_web_app->toggleReplayViewer();
   return g_web_app->replayViewerOpen() ? 1 : 0;
 }
@@ -11953,15 +12390,17 @@ SH_WASM_EXPORT int sh_toggle_drone() {
   if (g_web_app == nullptr) {
     return 0;
   }
+  g_web_app->unlockAudio();
   g_web_app->toggleDrone();
   return g_web_app->droneActive() ? 1 : 0;
 }
 
-/** `F9`: toggles the thermal vision overlay. Returns 1 when thermal is on. */
+/** `F9` / `Shift+N`: toggles thermal vision. Returns 1 when thermal is on. */
 SH_WASM_EXPORT int sh_toggle_thermal() {
   if (g_web_app == nullptr) {
     return 0;
   }
+  g_web_app->unlockAudio();
   g_web_app->toggleThermalVision();
   return g_web_app->thermalActive() ? 1 : 0;
 }
@@ -11971,6 +12410,7 @@ SH_WASM_EXPORT int sh_start_contract() {
   if (g_web_app == nullptr) {
     return 0;
   }
+  g_web_app->unlockAudio();
   g_web_app->startRaidContract();
   return g_web_app->contractStageIndex();
 }
@@ -11980,6 +12420,7 @@ SH_WASM_EXPORT int sh_start_killhouse() {
   if (g_web_app == nullptr) {
     return 0;
   }
+  g_web_app->unlockAudio();
   g_web_app->startKillhouseTrial();
   return g_web_app->killhouseActive() ? 1 : 0;
 }
@@ -11989,6 +12430,7 @@ SH_WASM_EXPORT int sh_toggle_commo_rose() {
   if (g_web_app == nullptr) {
     return 0;
   }
+  g_web_app->unlockAudio();
   g_web_app->toggleCommoRose();
   return g_web_app->commoRoseOpen() ? 1 : 0;
 }
