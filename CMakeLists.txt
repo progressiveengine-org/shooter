@@ -45,11 +45,14 @@ if(SH_WASM)
     src/net/bitstream.cpp
     src/net/hitbox_history.cpp
     src/net/sim_loopback.cpp
+    src/net/client_interp.cpp
     src/net/net_protocol.cpp
     src/net/ws_bridge.cpp
     src/net/cell_cluster.cpp
     src/ai/tactical_ai_alife.cpp
     src/gameplay/inventory_and_modes.cpp
+    src/gameplay/squad_and_tactical.cpp
+    src/gameplay/mod_pack.cpp
     src/adapters/ecosystem_bridges.cpp
     src/render/combat_vfx.cpp
     src/render/combat_hud.cpp
@@ -142,14 +145,18 @@ add_library(shooter_core STATIC
   src/net/bitstream.cpp
   src/net/hitbox_history.cpp
   src/net/sim_loopback.cpp
+  src/net/client_interp.cpp
   src/net/udp_transport.cpp
   src/net/net_protocol.cpp
   src/net/dedicated_server.cpp
   src/net/ws_bridge.cpp
   src/net/cell_cluster.cpp
   src/net/mmo_cluster_net.cpp
+  src/net/match_replay.cpp
   src/ai/tactical_ai_alife.cpp
   src/gameplay/inventory_and_modes.cpp
+  src/gameplay/squad_and_tactical.cpp
+  src/gameplay/mod_pack.cpp
   src/adapters/ecosystem_bridges.cpp
   src/render/combat_vfx.cpp
   src/render/combat_hud.cpp
@@ -214,8 +221,11 @@ if(SH_TESTS)
       ws_bridge_crossplay_test
       mmo_cell_cluster_test
       mmo_multiprocess_cluster_test
+      mmo_ws_2d_stash_replay_test
+      interp_squad_tactical_test
       tactical_ai_alife_test
       inventory_modes_test
+      mod_pack_test
       ecosystem_bridges_test
       combat_hud_test
       pe_sandbox_render_test

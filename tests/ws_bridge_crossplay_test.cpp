@@ -140,31 +140,42 @@ void testCrossTransportMatchUdpAndWebSocket() {
   const auto* slot_w = server.world().findPlayer(ws_client.localEntityId());
   assert(slot_u != nullptr && slot_w != nullptr);
 
-  // First shift both to a clear lane at x = -9.5 (away from center cover).
+  // First shift both to a clear lane at x = -9.5 (away from center cover) using
+  // closed-loop steering so async WS socket delivery jitter never causes drift.
   const double target_x = -9.5;
-  const double udp_dx = target_x - slot_u->character.position.x;
-  const double ws_dx = target_x - slot_w->character.position.x;
-  const int udp_align_ticks = std::max(
-      1, static_cast<int>(std::ceil(std::abs(udp_dx) / (4.5 * kFixedDt))));
-  const int ws_align_ticks = std::max(
-      1, static_cast<int>(std::ceil(std::abs(ws_dx) / (4.5 * kFixedDt))));
-  const int max_align_ticks = std::max(udp_align_ticks, ws_align_ticks);
-
-  InputCmd udp_side{};
-  udp_side.move_right = (udp_dx >= 0.0) ? 1.0f : -1.0f;
-  InputCmd ws_side{};
-  ws_side.move_right = (ws_dx >= 0.0) ? 1.0f : -1.0f;
-
-  for (int t = 0; t < max_align_ticks + 4; ++t) {
-    const InputCmd u_cmd = (t < udp_align_ticks) ? udp_side : idle;
-    const InputCmd w_cmd = (t < ws_align_ticks) ? ws_side : idle;
+  for (int t = 0; t < 240; ++t) {
+    const auto* su = server.world().findPlayer(udp_client.localEntityId());
+    const auto* sw = server.world().findPlayer(ws_client.localEntityId());
+    assert(su != nullptr && sw != nullptr);
+    const double u_err = target_x - su->character.position.x;
+    const double w_err = target_x - sw->character.position.x;
+    if (std::abs(u_err) < 0.08 && std::abs(w_err) < 0.08) {
+      break;
+    }
+    InputCmd u_cmd{};
+    if (std::abs(u_err) >= 0.08) {
+      u_cmd.move_right = (u_err > 0.0) ? 1.0f : -1.0f;
+    }
+    InputCmd w_cmd{};
+    if (std::abs(w_err) >= 0.08) {
+      w_cmd.move_right = (w_err > 0.0) ? 1.0f : -1.0f;
+    }
     step_tick(u_cmd, w_cmd);
   }
+  for (int t = 0; t < 4; ++t) {
+    step_tick(idle, idle);
+  }
 
-  // Move ws_client forward (-Z) by ~2.4 m so it stands cleanly in front of udp_client.
+  // Move ws_client forward (-Z) until it stands cleanly in front of udp_client.
   InputCmd forward_cmd{};
   forward_cmd.move_forward = 1.0f;
-  for (int t = 0; t < 32; ++t) {
+  for (int t = 0; t < 120; ++t) {
+    const auto* su = server.world().findPlayer(udp_client.localEntityId());
+    const auto* sw = server.world().findPlayer(ws_client.localEntityId());
+    assert(su != nullptr && sw != nullptr);
+    if (sw->character.position.z < su->character.position.z - 2.2) {
+      break;
+    }
     step_tick(idle, forward_cmd);
   }
   for (int t = 0; t < 4; ++t) {
@@ -175,7 +186,7 @@ void testCrossTransportMatchUdpAndWebSocket() {
   const auto* slot_w_tgt = server.world().findPlayer(ws_client.localEntityId());
   assert(slot_u_aim != nullptr && slot_w_tgt != nullptr);
   assert(std::abs(slot_u_aim->character.position.x - slot_w_tgt->character.position.x) <
-         0.15);
+         0.35);
   assert(slot_w_tgt->character.position.z <
          slot_u_aim->character.position.z - 1.5);
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "net/mmo_cluster_net.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <csignal>
 #include <cstdint>
@@ -18,10 +19,14 @@ void handleStopSignal(int) { g_stop_requested = 1; }
 void printUsage() {
   std::printf(
       "Usage: sh_base_router [--client-port <N>] [--cluster-port <N>] "
+      "[--ws-port <N>] [--stash-file <path>] [--rebalance-2d] "
       "[--rebalance-interval <sec>] [--max-ticks <N>] [--loopback]\n"
       "  --client-port <N>         Client-facing UDP port (default 27015)\n"
       "  --cluster-port <N>        CellApp cluster UDP port (default 27020)\n"
-      "  --rebalance-interval <sec> Seconds between X-boundary rebalances (default 2.0)\n"
+      "  --ws-port <N>             Optional binary WebSocket port (default 0 = disabled)\n"
+      "  --stash-file <path>       Persistent player stash file loaded/saved on start/shutdown\n"
+      "  --rebalance-2d            Use 2D X+Z boundary rebalancing instead of 1D X-only\n"
+      "  --rebalance-interval <sec> Seconds between boundary rebalances (default 2.0)\n"
       "  --max-ticks <N>           Stop after N ticks (default 0 = run until SIGINT)\n"
       "  --loopback                Bind to 127.0.0.1 only\n");
 }
@@ -31,6 +36,9 @@ void printUsage() {
 int main(int argc, char** argv) {
   std::uint16_t client_port = 27015u;
   std::uint16_t cluster_port = 27020u;
+  std::uint16_t ws_port = 0u;
+  std::string stash_file;
+  bool rebalance_2d = false;
   double rebalance_interval_s = 2.0;
   std::uint64_t max_ticks = 0u;
   bool loopback_only = false;
@@ -53,6 +61,18 @@ int main(int argc, char** argv) {
         return 1;
       }
       cluster_port = static_cast<std::uint16_t>(v);
+    } else if (arg == "--ws-port" && i + 1 < argc) {
+      const long v = std::atol(argv[++i]);
+      if (v < 0 || v > 65535) {
+        std::fprintf(stderr, "[sh_base_router] invalid --ws-port: %s\n",
+                     argv[i]);
+        return 1;
+      }
+      ws_port = static_cast<std::uint16_t>(v);
+    } else if (arg == "--stash-file" && i + 1 < argc) {
+      stash_file = argv[++i];
+    } else if (arg == "--rebalance-2d") {
+      rebalance_2d = true;
     } else if (arg == "--rebalance-interval" && i + 1 < argc) {
       rebalance_interval_s = std::max(0.0, std::strtod(argv[++i], nullptr));
     } else if (arg == "--max-ticks" && i + 1 < argc) {
@@ -76,17 +96,28 @@ int main(int argc, char** argv) {
 
   shooter::net::BaseAppRouter router;
   std::string why;
-  if (!router.start(client_port, cluster_port, loopback_only, &why)) {
+  if (!router.start(client_port, cluster_port, loopback_only, &why, ws_port)) {
     std::fprintf(stderr, "[sh_base_router] failed to start: %s\n",
                  why.c_str());
     return 1;
   }
 
+  if (!stash_file.empty()) {
+    std::string stash_why;
+    if (router.stashStore().loadFromFile(stash_file, &stash_why)) {
+      std::printf("[sh_base_router] loaded stash file=%s profiles=%zu\n",
+                  stash_file.c_str(), router.stashStore().profileCount());
+    }
+  }
+
   std::printf(
-      "[sh_base_router] listening on %s client_port=%u cluster_port=%u rebalance_interval=%.2fs\n",
+      "[sh_base_router] listening on %s client_port=%u cluster_port=%u "
+      "ws_port=%u rebalance_2d=%s rebalance_interval=%.2fs\n",
       loopback_only ? "127.0.0.1" : "0.0.0.0",
       static_cast<unsigned int>(router.clientPort()),
-      static_cast<unsigned int>(router.clusterPort()), rebalance_interval_s);
+      static_cast<unsigned int>(router.clusterPort()),
+      static_cast<unsigned int>(router.wsPort()),
+      rebalance_2d ? "true" : "false", rebalance_interval_s);
   std::fflush(stdout);
 
   using Clock = std::chrono::steady_clock;
@@ -109,7 +140,11 @@ int main(int argc, char** argv) {
     router.pollAndTick(now_s);
     if (rebalance_interval_s > 0.0 &&
         (now_s - last_rebalance_s) >= rebalance_interval_s) {
-      (void)router.rebalanceBoundariesX(10.0, 20.0);
+      if (rebalance_2d) {
+        (void)router.rebalanceBoundaries2D(10.0, 20.0);
+      } else {
+        (void)router.rebalanceBoundariesX(10.0, 20.0);
+      }
       last_rebalance_s = now_s;
     }
     total_ticks += 1u;
@@ -123,12 +158,20 @@ int main(int argc, char** argv) {
     }
   }
 
+  if (!stash_file.empty()) {
+    std::string stash_why;
+    if (!router.stashStore().saveToFile(stash_file, &stash_why)) {
+      std::fprintf(stderr, "[sh_base_router] failed to save stash file=%s: %s\n",
+                   stash_file.c_str(), stash_why.c_str());
+    }
+  }
+
   std::printf(
       "[sh_base_router] shutdown: ticks=%llu cells=%zu clients=%zu "
-      "packets_in=%llu packets_out=%llu snapshots_pushed=%llu "
+      "ws_clients=%zu packets_in=%llu packets_out=%llu snapshots_pushed=%llu "
       "handoffs=%llu rebalances=%llu\n",
       static_cast<unsigned long long>(total_ticks), router.cells().size(),
-      router.connectedClientCount(),
+      router.connectedClientCount(), router.connectedWsClientCount(),
       static_cast<unsigned long long>(router.metrics().packets_received),
       static_cast<unsigned long long>(router.metrics().packets_sent),
       static_cast<unsigned long long>(router.metrics().snapshots_pushed),

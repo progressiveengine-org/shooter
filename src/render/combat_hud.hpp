@@ -45,12 +45,55 @@ struct HudZoneBadge {
   bool contested = false;
 };
 
+enum class RadarBlipKind : std::uint8_t {
+  Friendly = 0,
+  Hostile = 1,
+  Objective = 2,
+  Extraction = 3,
+  Loot = 4,
+  Ping = 5,
+};
+
+struct HudRadarBlip {
+  double rel_right_m = 0.0;    // +right relative to player yaw
+  double rel_forward_m = 0.0;  // +forward relative to player yaw
+  RadarBlipKind kind = RadarBlipKind::Friendly;
+  std::string tag;
+};
+
+struct HudSquadMember {
+  std::string callsign;
+  float health_ratio = 1.0f;
+  float armor_ratio = 0.5f;
+  double distance_m = 0.0;
+  bool alive = true;
+  bool is_leader = false;
+};
+
+struct HudQuickSlot {
+  int slot_number = 1;  // 1..6
+  std::string label;
+  int count = -1;       // <0 hides badge
+  bool active = false;
+  double cooldown_ratio = 0.0;  // [0, 1]
+};
+
+struct HudInventoryCell {
+  std::string label;
+  std::uint16_t quantity = 1;
+  std::uint32_t value_credits = 0;
+  std::uint8_t category = 0;  // 0=ammo, 1=armor, 2=med, 3=att, 4=intel
+};
+
 struct CombatHudState {
   float health = 100.0f;
   float max_health = 100.0f;
   float armor = 50.0f;
   float max_armor = 50.0f;
+  float stamina = 100.0f;
+  float max_stamina = 100.0f;
   std::string weapon_name = "CARBINE 5.56";
+  std::string caliber_label = "5.56x45";
   weapons::FireMode fire_mode = weapons::FireMode::Auto;
   weapons::WeaponPhase weapon_phase = weapons::WeaponPhase::Ready;
   std::uint16_t ammo_in_mag = 30;
@@ -80,6 +123,20 @@ struct CombatHudState {
   std::uint32_t backpack_credits = 0;
   std::uint32_t extracted_credits = 0;
   double extraction_progress = 0.0;  // [0, 1] when inside extraction zone
+
+  // Step 6: Tactical Survival MMO HUD (compass, radar, squad, quickbar, grid inventory).
+  double heading_deg = 0.0;         // [0, 360) 0=N, 90=E, 180=S, 270=W
+  double radar_range_m = 60.0;
+  std::string cluster_cell_label = "CELL 0";
+  std::vector<HudRadarBlip> radar_blips;
+  std::vector<HudSquadMember> squad_members;
+  std::vector<HudQuickSlot> quick_slots;
+  bool inventory_open = false;
+  double carry_weight_kg = 8.4;
+  double max_carry_weight_kg = 35.0;
+  std::vector<HudInventoryCell> backpack_cells;
+  double flash_blind_alpha = 0.0;    // [0, 1]
+  double suppression_alpha = 0.0;    // [0, 1]
 
   HitMarkerKind hit_marker = HitMarkerKind::None;
   double hit_marker_timer_s = 0.0;

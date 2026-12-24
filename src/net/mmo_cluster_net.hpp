@@ -11,6 +11,7 @@
 #include "combat/ballistics_and_grenades.hpp"
 #include "core/shooter_types.hpp"
 #include "net/cell_cluster.hpp"
+#include "net/match_replay.hpp"
 #include "net/net_protocol.hpp"
 #include "net/sim_loopback.hpp"
 #include "net/udp_transport.hpp"
@@ -174,7 +175,8 @@ class BaseAppRouter {
   bool start(std::uint16_t client_port,
              std::uint16_t cluster_port,
              bool loopback_only = true,
-             std::string* why = nullptr);
+             std::string* why = nullptr,
+             std::uint16_t ws_port = 0);
   void stop();
 
   [[nodiscard]] bool isRunning() const noexcept {
@@ -182,8 +184,12 @@ class BaseAppRouter {
   }
   [[nodiscard]] std::uint16_t clientPort() const noexcept { return client_socket_.localPort(); }
   [[nodiscard]] std::uint16_t clusterPort() const noexcept { return cluster_socket_.localPort(); }
+  [[nodiscard]] bool isWsRunning() const noexcept { return ws_listen_fd_ >= 0; }
+  [[nodiscard]] std::uint16_t wsPort() const noexcept { return ws_local_port_; }
 
   void setDefaultSpawnPositions(std::vector<Vec3> spawns) { spawn_positions_ = std::move(spawns); }
+  [[nodiscard]] PlayerStashStore& stashStore() noexcept { return stash_store_; }
+  [[nodiscard]] const PlayerStashStore& stashStore() const noexcept { return stash_store_; }
 
   void pollAndTick(double now_s);
 
@@ -193,9 +199,18 @@ class BaseAppRouter {
    */
   bool rebalanceBoundariesX(double max_shift_m = 10.0, double min_cell_width_m = 20.0);
 
+  /**
+   * Performs 2D boundary load rebalancing across both X and Z internal borders
+   * (supporting 2x1, 1x2, and 2x2 cell grids) and pushes updated topology over UDP.
+   */
+  bool rebalanceBoundaries2D(double max_shift_m = 10.0, double min_cell_extent_m = 20.0);
+
   [[nodiscard]] const std::vector<CellDescriptor>& cells() const noexcept { return cells_; }
   [[nodiscard]] CellId ownerCellOf(EntityId entity_id) const noexcept;
-  [[nodiscard]] std::size_t connectedClientCount() const noexcept { return clients_.size(); }
+  [[nodiscard]] std::size_t connectedClientCount() const noexcept {
+    return clients_.size() + ws_clients_.size();
+  }
+  [[nodiscard]] std::size_t connectedWsClientCount() const noexcept;
   [[nodiscard]] const ClusterNetMetrics& metrics() const noexcept { return metrics_; }
 
  private:
@@ -210,8 +225,23 @@ class BaseAppRouter {
     std::deque<WorldSnapshotPacket> sent_snapshots;
   };
 
+  struct WsClientProxy {
+    int fd = -1;
+    bool handshake_done = false;
+    std::uint16_t client_id = 0;
+    EntityId entity_id = kInvalidEntityId;
+    CellId owner_cell = kInvalidCellId;
+    std::uint8_t team_id = 0;
+    double last_heard_s = 0.0;
+    Tick acked_snapshot_tick = 0;
+    std::vector<std::uint8_t> rx_buf;
+    std::deque<WorldSnapshotPacket> sent_snapshots;
+  };
+
   UdpSocket client_socket_{};
   UdpSocket cluster_socket_{};
+  int ws_listen_fd_ = -1;
+  std::uint16_t ws_local_port_ = 0;
   std::uint16_t next_client_id_ = 1;
   EntityId next_entity_id_ = 1;
 
@@ -225,25 +255,34 @@ class BaseAppRouter {
 
   std::vector<CellDescriptor> cells_;
   std::unordered_map<std::uint16_t, ClientProxy> clients_;
+  std::vector<WsClientProxy> ws_clients_;
   std::unordered_map<UdpEndpoint, std::uint16_t, UdpEndpointHash> ep_to_client_;
   std::unordered_map<EntityId, std::uint16_t> entity_to_client_;
   std::unordered_map<EntityId, CellId> entity_owner_;
+  PlayerStashStore stash_store_{};
   ClusterNetMetrics metrics_{};
 
   void sendClientPacket(const UdpEndpoint& dst,
                         std::uint16_t client_id,
                         PacketType type,
                         const BitWriter& body);
+  void sendWsClientPacket(WsClientProxy& c, PacketType type, const BitWriter& body);
   void sendClusterPacket(const UdpEndpoint& dst,
                          ClusterPacketType type,
                          const BitWriter& body);
   void broadcastTopology();
   void pollClientSocket(double now_s);
+  void pollWsSocket(double now_s);
   void pollClusterSocket(double now_s);
+  void handleWsHandshake(WsClientProxy& c);
+  bool parseWsFrames(WsClientProxy& c, double now_s);
+  void handleWsBinaryPayload(WsClientProxy& c,
+                             const std::vector<std::uint8_t>& payload,
+                             double now_s);
   [[nodiscard]] const CellDescriptor* findCellById(CellId id) const noexcept;
   [[nodiscard]] const CellDescriptor* findCellContainingXZ(const Vec3& p) const noexcept;
-  [[nodiscard]] const WorldSnapshotPacket* findBaseline(const ClientProxy& c,
-                                                        Tick tick) const noexcept;
+  [[nodiscard]] const WorldSnapshotPacket* findBaseline(
+      const std::deque<WorldSnapshotPacket>& sent, Tick tick) const noexcept;
 };
 
 }  // namespace shooter::net

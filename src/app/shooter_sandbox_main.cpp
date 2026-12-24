@@ -19,8 +19,11 @@
 #include "engine/engine.h"
 #include "engine/renderer.h"
 #include "gameplay/inventory_and_modes.hpp"
+#include "gameplay/mod_pack.hpp"
+#include "gameplay/squad_and_tactical.hpp"
 #include "input/actionmap.h"
 #include "net/bitstream.hpp"
+#include "net/client_interp.hpp"
 #include "net/dedicated_server.hpp"
 #include "net/sim_loopback.hpp"
 #include "platform/dom.h"
@@ -140,6 +143,13 @@ struct SandboxApp {
   shooter::gameplay::PlayerInventory inventory;
   shooter::gameplay::WorldLootRegistry loot_registry;
   shooter::gameplay::GameModeController game_modes;
+  shooter::gameplay::ModPack active_mod_pack =
+      shooter::gameplay::ModPackLoader::makeDefaultPack();
+  shooter::net::SnapshotInterpolator interpolator;
+  shooter::gameplay::SquadCoordinator squad;
+  shooter::gameplay::TacticalUtilitySystem tactical;
+  shooter::Vec3 friendly_member_pos{};
+  float local_stamina = 100.0f;
   shooter::gameplay::GameModeKind initial_mode = shooter::gameplay::GameModeKind::Domination;
   bool use_parkhaus = false;
   shooter::spatial::ParkhausArenaInfo parkhaus_info;
@@ -192,11 +202,47 @@ struct SandboxApp {
     action_map.bindKey("on_foot", "use_plate", "Digit4");
     action_map.bindKey("on_foot", "use_medkit", "Digit5");
     action_map.bindKey("on_foot", "toggle_mode", "KeyM");
+    action_map.bindKey("on_foot", "ping", "KeyZ");
+    action_map.bindKey("on_foot", "smoke", "KeyX");
+    action_map.bindKey("on_foot", "flashbang", "KeyC");
+    action_map.bindKey("on_foot", "inventory", "Tab");
+    action_map.bindKey("on_foot", "inventory", "KeyI");
     fs::input::LookSettings look{};
     look.sensitivity = kMouseSensitivity;
     look.adsSensitivityScale = 0.55;
     look.invertY = false;
     action_map.setLookSettings(look);
+  }
+
+  void setupSquadRoster(const shooter::Vec3& spawn_pos) {
+    squad.clear();
+    friendly_member_pos = spawn_pos + shooter::Vec3{2.4, 0.0, -1.5};
+
+    shooter::gameplay::SquadMemberStatus local_member{};
+    local_member.entity_id = local_player_id;
+    local_member.callsign = "OPERATOR";
+    local_member.health = 100.0f;
+    local_member.max_health = 100.0f;
+    local_member.armor = 50.0f;
+    local_member.max_armor = 50.0f;
+    local_member.position = spawn_pos;
+    local_member.alive = true;
+    local_member.is_leader = true;
+    local_member.distance_m = 0.0;
+    squad.setMember(local_member);
+
+    shooter::gameplay::SquadMemberStatus friendly{};
+    friendly.entity_id = 9001u;
+    friendly.callsign = "VANGUARD";
+    friendly.health = 92.0f;
+    friendly.max_health = 100.0f;
+    friendly.armor = 38.0f;
+    friendly.max_armor = 50.0f;
+    friendly.position = friendly_member_pos;
+    friendly.alive = true;
+    friendly.is_leader = false;
+    friendly.distance_m = shooter::distance(friendly_member_pos, spawn_pos);
+    squad.setMember(friendly);
   }
 
   void applyAttachmentPreset(std::size_t idx) {
@@ -401,14 +447,16 @@ struct SandboxApp {
                                                  : "A-LIFE: SIMULATION PAUSED");
           }
         } else if (code == "Escape") {
-          if (fs::dom::pointerLockElement() == canvas) {
+          if (hud_state.inventory_open) {
+            hud_state.inventory_open = false;
+          } else if (fs::dom::pointerLockElement() == canvas) {
             fs::dom::exitPointerLock();
           } else {
             escape_requested = true;
           }
         }
       }
-      if (code == "Space") {
+      if (code == "Space" || code == "Tab") {
         ev.preventDefault();
       }
     };
@@ -658,13 +706,55 @@ struct SandboxApp {
   }
 
   void handleGameplayActions() {
+    if (action_map.wasPressed("inventory")) {
+      hud_state.inventory_open = !hud_state.inventory_open;
+      if (hud_state.inventory_open && fs::dom::pointerLockElement() == canvas) {
+        fs::dom::exitPointerLock();
+      }
+      hud_state.pushKillFeed(hud_state.inventory_open
+                                 ? "INVENTORY: OPEN"
+                                 : "INVENTORY: CLOSED");
+    }
+
+    const shooter::Vec3 player_pos =
+        (udp_client && udp_client->isSocketOpen())
+            ? udp_client->predicted().localPredictedState().position
+            : ((findLocalCharacterMut() != nullptr)
+                   ? findLocalCharacterMut()->position
+                   : shooter::Vec3{});
+    const shooter::Vec3 eye_pos{player_pos.x, player_pos.y + 1.62, player_pos.z};
+    const shooter::Vec3 look_dir = shooter::lookDirection(
+        static_cast<double>(yaw_rad), static_cast<double>(pitch_rad));
+
+    if (action_map.wasPressed("ping")) {
+      const shooter::gameplay::SquadPing ping = squad.placePingRaycast(
+          local_player_id, 0, shooter::gameplay::PingKind::Enemy, eye_pos,
+          look_dir, bvh, 180.0);
+      char buf[96];
+      std::snprintf(buf, sizeof(buf), "[SQUAD] Ping placed at (%.1f, %.1f)",
+                    ping.position.x, ping.position.z);
+      hud_state.pushKillFeed(buf);
+    }
+
+    if (action_map.wasPressed("smoke")) {
+      const double sy = std::sin(static_cast<double>(yaw_rad));
+      const double cy = std::cos(static_cast<double>(yaw_rad));
+      const shooter::Vec3 smoke_pos{player_pos.x - sy * 6.5, player_pos.y + 0.2,
+                                    player_pos.z - cy * 6.5};
+      (void)tactical.deploySmoke(smoke_pos, 4.5, 14.0);
+      hud_state.pushKillFeed("[TACTICAL] Smoke deployed");
+    }
+
+    if (action_map.wasPressed("flashbang")) {
+      const shooter::Vec3 flash_pos = eye_pos + look_dir * 5.0;
+      const shooter::gameplay::FlashbangResult res =
+          shooter::gameplay::TacticalUtilitySystem::evaluateFlashbang(
+              flash_pos, eye_pos, look_dir, bvh, 16.0);
+      tactical.applyFlash(res);
+      hud_state.pushKillFeed("[TACTICAL] Flashbang detonated");
+    }
+
     if (action_map.wasPressed("interact")) {
-      const shooter::Vec3 player_pos =
-          (udp_client && udp_client->isSocketOpen())
-              ? udp_client->predicted().localPredictedState().position
-              : ((findLocalCharacterMut() != nullptr)
-                     ? findLocalCharacterMut()->position
-                     : shooter::Vec3{});
       shooter::gameplay::LootItem picked{};
       if (loot_registry.tryPickupNearest(player_pos, 3.0, inventory, &picked)) {
         hud_state.pushKillFeed("LOOT: " + picked.label);
@@ -709,6 +799,33 @@ struct SandboxApp {
       inventory.stepConsumables(*ch, dt_s);
     }
 
+    // Step-6 squad, tactical utility, and stamina simulation.
+    {
+      const shooter::CharacterProxyState* local_ch = findLocalCharacterMut();
+      if (local_ch != nullptr) {
+        squad.updateMemberFromState(*local_ch, local_ch->position);
+        shooter::CharacterProxyState ally_state{};
+        ally_state.entity_id = 9001u;
+        ally_state.position = friendly_member_pos;
+        ally_state.health = 92.0f;
+        ally_state.armor = 38.0f;
+        ally_state.alive = true;
+        squad.updateMemberFromState(ally_state, local_ch->position);
+
+        const double horiz_speed = std::hypot(
+            static_cast<double>(local_ch->velocity.x),
+            static_cast<double>(local_ch->velocity.z));
+        const bool sprinting = action_map.isDown("sprint") && horiz_speed > 2.0;
+        if (sprinting) {
+          local_stamina = std::max(0.0f, local_stamina - 22.0f * static_cast<float>(dt_s));
+        } else {
+          local_stamina = std::min(100.0f, local_stamina + 16.0f * static_cast<float>(dt_s));
+        }
+      }
+      squad.step(dt_s);
+      tactical.step(dt_s);
+    }
+
     const std::vector<shooter::CharacterProxyState> chars = collectCharactersForModes();
     if (game_modes.mode() == shooter::gameplay::GameModeKind::Domination) {
       game_modes.stepDomination(chars, dt_s);
@@ -751,10 +868,16 @@ struct SandboxApp {
       const shooter::EntityId local_id = udp_client->localEntityId();
       const shooter::CharacterProxyState& local_state =
           udp_client->predicted().localPredictedState();
+      const shooter::Vec3 listener_eye{local_state.position.x,
+                                       local_state.position.y + 1.62,
+                                       local_state.position.z};
       for (std::size_t ei = before; ei < pending_combat_events.size(); ++ei) {
         const auto& ev = pending_combat_events[ei];
         total_impacts += ev.impacts.size();
         total_detonations += ev.detonations.size();
+        for (const auto& tracer : ev.tracers) {
+          tactical.registerNearMiss(tracer.start, tracer.end, listener_eye, 3.0);
+        }
         for (const auto& imp : ev.impacts) {
           if (imp.hit_character) {
             ++total_character_hits;
@@ -841,7 +964,7 @@ struct SandboxApp {
     prev_local_health = local_state.health;
     total_detonations += server.lastTickDetonations().size();
 
-    // Feed local authoritative combat events into 3D VFX and spatial audio.
+    // Feed local authoritative combat events into 3D VFX, spatial audio, and suppression.
     {
       const shooter::Vec3 eye_pos{
           local_state.position.x,
@@ -849,6 +972,9 @@ struct SandboxApp {
           local_state.position.z};
       const shooter::Vec3 fwd = shooter::lookDirection(
           static_cast<double>(yaw_rad), static_cast<double>(pitch_rad));
+      for (const auto& tracer : server.lastTickTracers()) {
+        tactical.registerNearMiss(tracer.start, tracer.end, eye_pos, 3.0);
+      }
       pe_scene.processCombatEvents(server.lastTickShots(),
                                    server.lastTickTracers(),
                                    server.lastTickImpacts(),
@@ -873,6 +999,7 @@ struct SandboxApp {
         shooter::net::BitReader reader(pkt);
         shooter::net::WorldSnapshotPacket decoded{};
         if (shooter::net::decodeSnapshot(reader, decoded)) {
+          interpolator.pushSnapshot(decoded, sim_time_s);
           client.applyServerSnapshot(decoded, bvh);
         }
       }
@@ -901,16 +1028,24 @@ struct SandboxApp {
     hud_state.max_health = 100.0f;
     hud_state.armor = ch.armor;
     hud_state.max_armor = 50.0f;
+    hud_state.stamina = local_stamina;
+    hud_state.max_stamina = 100.0f;
+    const double yaw_for_heading = static_cast<double>(ch.yaw_rad);
+    const double raw_heading_deg = (-yaw_for_heading * 180.0 / kPi);
+    hud_state.heading_deg = std::fmod(std::fmod(raw_heading_deg, 360.0) + 360.0, 360.0);
     switch (ws.weapon_id) {
       case 2:
         hud_state.weapon_name = "PISTOL 9MM";
+        hud_state.caliber_label = "9x19";
         break;
       case 3:
         hud_state.weapon_name = "DMR 7.62";
+        hud_state.caliber_label = "7.62x51";
         break;
       case 1:
       default:
         hud_state.weapon_name = "CARBINE 5.56";
+        hud_state.caliber_label = "5.56x45";
         break;
     }
     hud_state.fire_mode = ws.fire_mode;
@@ -992,6 +1127,153 @@ struct SandboxApp {
         hud_state.extraction_progress =
             std::clamp(it->second / ez.hold_required_s, 0.0, 1.0);
       }
+    }
+
+    // Step-6 Tactical Survival MMO HUD population.
+    hud_state.cluster_cell_label = "CELL 0";
+    hud_state.radar_range_m = 60.0;
+    hud_state.flash_blind_alpha = tactical.flashAlpha();
+    hud_state.suppression_alpha = tactical.suppressionAlpha();
+    hud_state.max_carry_weight_kg =
+        std::max(1.0, active_mod_pack.rules.max_carry_weight_kg);
+    {
+      double weight = 4.2 + static_cast<double>(inventory.armor_plates) * 2.5 +
+                      static_cast<double>(inventory.medkits) * 1.5;
+      for (const auto& item : inventory.backpack) {
+        weight += static_cast<double>(item.quantity) * 0.4;
+      }
+      hud_state.carry_weight_kg = std::clamp(weight, 0.0, hud_state.max_carry_weight_kg);
+    }
+
+    // Radar blips relative to player yaw (yaw=0 faces -Z; +right = +X).
+    hud_state.radar_blips.clear();
+    {
+      const double sy = std::sin(yaw_for_heading);
+      const double cy = std::cos(yaw_for_heading);
+      const shooter::Vec3 fwd{-sy, 0.0, -cy};
+      const shooter::Vec3 right{cy, 0.0, -sy};
+      auto pushWorldBlip = [&](const shooter::Vec3& world_pos,
+                               shooter::render::RadarBlipKind kind,
+                               std::string tag) {
+        const shooter::Vec3 delta = world_pos - ch.position;
+        shooter::render::HudRadarBlip blip{};
+        blip.rel_forward_m = delta.x * fwd.x + delta.z * fwd.z;
+        blip.rel_right_m = delta.x * right.x + delta.z * right.z;
+        blip.kind = kind;
+        blip.tag = std::move(tag);
+        hud_state.radar_blips.push_back(std::move(blip));
+      };
+
+      if (networked) {
+        for (const auto& rem : pred.remoteEntities()) {
+          if (!rem.alive) {
+            continue;
+          }
+          pushWorldBlip(rem.position,
+                        rem.team_id == 0
+                            ? shooter::render::RadarBlipKind::Friendly
+                            : shooter::render::RadarBlipKind::Hostile,
+                        "");
+        }
+      } else {
+        for (const auto& slot : server.players()) {
+          if (slot.character.entity_id == local_player_id || !slot.character.alive) {
+            continue;
+          }
+          pushWorldBlip(slot.character.position,
+                        slot.character.team_id == 0
+                            ? shooter::render::RadarBlipKind::Friendly
+                            : shooter::render::RadarBlipKind::Hostile,
+                        "");
+        }
+      }
+
+      for (const auto& z : game_modes.captureZones()) {
+        pushWorldBlip(z.position, shooter::render::RadarBlipKind::Objective, z.label);
+      }
+      for (const auto& ez : game_modes.extractionZones()) {
+        pushWorldBlip(ez.position, shooter::render::RadarBlipKind::Extraction, ez.label);
+      }
+      for (const auto& drop : loot_registry.drops()) {
+        if (!drop.picked_up) {
+          pushWorldBlip(drop.position, shooter::render::RadarBlipKind::Loot, "");
+        }
+      }
+      for (const auto& ping : squad.pings()) {
+        pushWorldBlip(ping.position, shooter::render::RadarBlipKind::Ping, ping.label);
+      }
+    }
+
+    // Squad party frame.
+    hud_state.squad_members.clear();
+    for (const auto& m : squad.members()) {
+      shooter::render::HudSquadMember out{};
+      out.callsign = m.callsign;
+      out.health_ratio = m.max_health > 0.0f ? m.health / m.max_health : 0.0f;
+      out.armor_ratio = m.max_armor > 0.0f ? m.armor / m.max_armor : 0.0f;
+      out.distance_m = m.distance_m;
+      out.alive = m.alive;
+      out.is_leader = m.is_leader;
+      hud_state.squad_members.push_back(std::move(out));
+    }
+
+    // 6-slot quick-access hotbar.
+    hud_state.quick_slots.clear();
+    const bool smoke_cd = !tactical.smokeClouds().empty();
+    hud_state.quick_slots = {
+        shooter::render::HudQuickSlot{1, "CARBINE", -1, ws.weapon_id == 1, 0.0},
+        shooter::render::HudQuickSlot{2, "PISTOL", -1, ws.weapon_id == 2, 0.0},
+        shooter::render::HudQuickSlot{3, "DMR", -1, ws.weapon_id == 3, 0.0},
+        shooter::render::HudQuickSlot{4, "PLATE", static_cast<int>(inventory.armor_plates), false,
+                                     inventory.using_plate
+                                         ? std::clamp(1.0 - inventory.plate_timer_s / 1.8, 0.0, 1.0)
+                                         : 0.0},
+        shooter::render::HudQuickSlot{5, "MEDKIT", static_cast<int>(inventory.medkits), false,
+                                     inventory.using_medkit
+                                         ? std::clamp(1.0 - inventory.medkit_timer_s / 2.5, 0.0, 1.0)
+                                         : 0.0},
+        shooter::render::HudQuickSlot{6, "SMOKE", smoke_cd ? 1 : 2, tactical.flashAlpha() > 0.05, tactical.flashAlpha()},
+    };
+
+    // Grid Inventory 5x4 cells.
+    hud_state.backpack_cells.clear();
+    for (const auto& mod_item : active_mod_pack.loot_table) {
+      if (hud_state.backpack_cells.size() >= 20u) {
+        break;
+      }
+      shooter::render::HudInventoryCell cell{};
+      cell.label = mod_item.label;
+      cell.quantity = mod_item.quantity;
+      cell.value_credits = mod_item.value_credits;
+      switch (mod_item.kind) {
+        case shooter::gameplay::LootItemKind::AmmoBox:
+          cell.category = 0;
+          break;
+        case shooter::gameplay::LootItemKind::ArmorPlate:
+          cell.category = 1;
+          break;
+        case shooter::gameplay::LootItemKind::Medkit:
+          cell.category = 2;
+          break;
+        case shooter::gameplay::LootItemKind::Attachment:
+          cell.category = 3;
+          break;
+        case shooter::gameplay::LootItemKind::ValuableIntel:
+          cell.category = 4;
+          break;
+      }
+      hud_state.backpack_cells.push_back(std::move(cell));
+    }
+    for (const auto& item : inventory.backpack) {
+      if (hud_state.backpack_cells.size() >= 20u) {
+        break;
+      }
+      shooter::render::HudInventoryCell cell{};
+      cell.label = item.label;
+      cell.quantity = item.quantity;
+      cell.value_credits = item.value_credits;
+      cell.category = 4;
+      hud_state.backpack_cells.push_back(std::move(cell));
     }
 
     hud_state.step(dt_s);
@@ -1082,6 +1364,8 @@ struct SandboxApp {
       pending_combat_events.clear();
       pe_scene.syncFromRemoteEntities(pred, &bvh, show_hitboxes, 0.0, dt_s);
     } else {
+      std::vector<shooter::net::InterpEntityView> interp_views;
+      interpolator.sample(sim_time_s, local_player_id, interp_views);
       pe_scene.syncFromWorld(server, client, show_hitboxes, rewind_preview_s, dt_s);
     }
 
@@ -1138,6 +1422,7 @@ int main(int argc, char** argv) {
   int headless_frames = 0;
   bool use_parkhaus = false;
   std::string mode_arg = "domination";
+  std::string mod_path;
 
   for (int i = 1; i < argc; ++i) {
     const std::string arg = argv[i];
@@ -1151,9 +1436,11 @@ int main(int argc, char** argv) {
       use_parkhaus = true;
     } else if (arg == "--mode" && i + 1 < argc) {
       mode_arg = argv[++i];
+    } else if (arg == "--mod" && i + 1 < argc) {
+      mod_path = argv[++i];
     } else if (arg == "--help" || arg == "-h") {
       std::printf(
-          "Usage: sh_sandbox [--glb <path.glb>] [--parkhaus] [--mode domination|extraction] [--connect <host:port>] [--headless-frames N]\n");
+          "Usage: sh_sandbox [--glb <path.glb>] [--parkhaus] [--mode domination|extraction] [--mod <path.json>] [--connect <host:port>] [--headless-frames N]\n");
       return 0;
     }
   }
@@ -1243,6 +1530,24 @@ int main(int argc, char** argv) {
 
   app->setupInputActionMap();
   app->applyAttachmentPreset(0);
+  if (!mod_path.empty()) {
+    shooter::gameplay::ModPack loaded_pack{};
+    std::string mod_why;
+    if (shooter::gameplay::ModPackLoader::loadFromFile(mod_path, loaded_pack, &mod_why)) {
+      app->active_mod_pack = std::move(loaded_pack);
+      std::printf("[sh_sandbox] loaded mod pack '%s' v%s (weapons=%zu loot=%zu)\n",
+                  app->active_mod_pack.pack_id.c_str(),
+                  app->active_mod_pack.version.c_str(),
+                  app->active_mod_pack.weapons.size(),
+                  app->active_mod_pack.loot_table.size());
+    } else {
+      std::fprintf(stderr, "[sh_sandbox] mod pack load failed (%s); using default pack\n",
+                   mod_why.c_str());
+      app->active_mod_pack = shooter::gameplay::ModPackLoader::makeDefaultPack();
+    }
+  } else {
+    app->active_mod_pack = shooter::gameplay::ModPackLoader::makeDefaultPack();
+  }
   app->populateArenaGameplayData();
 
   if (!connect_addr.empty()) {
@@ -1279,6 +1584,10 @@ int main(int argc, char** argv) {
     app->server.spawnPatrolBot(spec.bot_patrol_40m_a, spec.bot_patrol_40m_b, 4.0, 1);
     app->server.spawnPatrolBot(spec.bot_patrol_65m_a, spec.bot_patrol_65m_b, 4.8, 1);
     app->client.init(app->local_player_id, spec.player_spawn_pos);
+    shooter::net::InterpolatorConfig interp_cfg{};
+    app->interpolator.configure(interp_cfg);
+    app->interpolator.clear();
+    app->setupSquadRoster(spec.player_spawn_pos);
     app->configureNetworkLatency(0);
     app->initALife(spec);
   }

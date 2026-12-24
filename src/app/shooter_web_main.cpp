@@ -23,8 +23,11 @@
 #include "engine/engine.h"
 #include "engine/renderer.h"
 #include "gameplay/inventory_and_modes.hpp"
+#include "gameplay/mod_pack.hpp"
+#include "gameplay/squad_and_tactical.hpp"
 #include "input/actionmap.h"
 #include "net/bitstream.hpp"
+#include "net/client_interp.hpp"
 #include "net/sim_loopback.hpp"
 #include "net/ws_bridge.hpp"
 #include "platform/canvas.h"
@@ -40,6 +43,60 @@ namespace {
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kPlateActionDurationS = 1.8;
 constexpr double kMedkitActionDurationS = 2.5;
+constexpr double kSmokeCooldownS = 2.5;
+constexpr double kFlashCooldownS = 2.0;
+
+std::string fitTextLabel(const std::string& text, std::size_t max_chars) {
+  if (text.size() <= max_chars) {
+    return text;
+  }
+  if (max_chars <= 1u) {
+    return text.substr(0, max_chars);
+  }
+  return text.substr(0, max_chars - 1u) + ".";
+}
+
+const char* compassCardinalLabel(int deg) noexcept {
+  const int d = ((deg % 360) + 360) % 360;
+  switch (d) {
+    case 0:
+      return "N";
+    case 45:
+      return "NE";
+    case 90:
+      return "E";
+    case 135:
+      return "SE";
+    case 180:
+      return "S";
+    case 225:
+      return "SW";
+    case 270:
+      return "W";
+    case 315:
+      return "NW";
+    default:
+      return "";
+  }
+}
+
+double wrapHeadingDeg(double deg) noexcept {
+  double h = std::fmod(deg, 360.0);
+  if (h < 0.0) {
+    h += 360.0;
+  }
+  return h;
+}
+
+double angleDiffDeg(double a_deg, double b_deg) noexcept {
+  double d = std::fmod(a_deg - b_deg, 360.0);
+  if (d > 180.0) {
+    d -= 360.0;
+  } else if (d < -180.0) {
+    d += 360.0;
+  }
+  return d;
+}
 
 struct EntityHealthSnapshot {
   float health = 100.0f;
@@ -214,6 +271,23 @@ struct WebShooterApp {
   shooter::weapons::WeaponSpec active_carbine_spec;
   int attachment_loadout_index = 0;
 
+  // Step 6 tactical survival state: snapshot interpolation, squad pings, utility, mod pack.
+  shooter::net::SnapshotInterpolator interpolator;
+  shooter::gameplay::SquadCoordinator squad;
+  shooter::gameplay::TacticalUtilitySystem tactical;
+  shooter::gameplay::ModPack mod_pack = shooter::gameplay::ModPackLoader::makeDefaultPack();
+
+  double stamina = 100.0;
+  int frag_grenades = 2;
+  int smoke_charges = 3;
+  double smoke_cooldown_s = 0.0;
+  double flash_cooldown_s = 0.0;
+  bool interp_was_live = false;
+  shooter::Vec3 player_spawn_pos{};
+  shooter::EntityId squadmate_entity_id = 9001ULL;
+  shooter::CharacterProxyState squadmate_state{};
+  double squadmate_patrol_phase = 0.0;
+
   std::vector<shooter::Vec3> capture_zone_positions;
   shooter::Vec3 extraction_zone_pos{};
   bool is_parkhaus_map = false;
@@ -296,6 +370,15 @@ struct WebShooterApp {
     action_map.bindKey("on_foot", "use_plate", "Digit4");
     action_map.bindKey("on_foot", "use_medkit", "Digit5");
     action_map.bindKey("on_foot", "toggle_mode", "KeyM");
+    action_map.bindKey("on_foot", "ping", "KeyZ");
+    action_map.clearActionBindings("on_foot", "smoke");
+    action_map.bindKey("on_foot", "smoke", "KeyX");
+    action_map.bindKey("on_foot", "smoke", "Digit6");
+    action_map.clearActionBindings("on_foot", "flashbang");
+    action_map.bindKey("on_foot", "flashbang", "KeyC");
+    action_map.clearActionBindings("on_foot", "inventory");
+    action_map.bindKey("on_foot", "inventory", "Tab");
+    action_map.bindKey("on_foot", "inventory", "KeyI");
     action_map.defineAxis("move_forward", "move_forward", "move_back");
     action_map.defineAxis("move_right", "move_right", "move_left");
   }
@@ -416,7 +499,7 @@ struct WebShooterApp {
       if (!ev.repeat) {
         if (ev.code == "KeyR") {
           pending_tap_buttons |= shooter::InputButton::kReload;
-        } else if (ev.code == "KeyG") {
+        } else if (ev.code == "KeyG" || ev.code == "Digit3") {
           pending_tap_buttons |= shooter::InputButton::kThrowGrenade;
         } else if (ev.code == "KeyB") {
           pending_tap_buttons |= shooter::InputButton::kToggleFireMode;
@@ -428,10 +511,10 @@ struct WebShooterApp {
           const std::uint16_t next_rtt =
               (emulated_rtt_ms == 0) ? 50 : (emulated_rtt_ms == 50 ? 150 : 0);
           configureNetworkLatency(next_rtt);
-          hud_state.pushKillFeed("LOOPBACK RTT: " + std::to_string(next_rtt) + " ms");
+          hud_state.pushKillFeed("[ALL] LOOPBACK RTT: " + std::to_string(next_rtt) + " ms");
         } else if (ev.code == "KeyH") {
           show_hitboxes = !show_hitboxes;
-          hud_state.pushKillFeed(show_hitboxes ? "HITBOXES: ON" : "HITBOXES: OFF");
+          hud_state.pushKillFeed(show_hitboxes ? "[ALL] HITBOXES: ON" : "[ALL] HITBOXES: OFF");
         } else if (ev.code == "KeyT") {
           if (alife_initialized) {
             alife_enabled = true;
@@ -441,21 +524,23 @@ struct WebShooterApp {
                              target_node,
                              3,
                              shooter::ai::SquadGoal::AssaultNode);
-            hud_state.pushKillFeed("A-LIFE: Raider assault squad triggered");
+            hud_state.pushKillFeed("[ALL] A-LIFE: Raider assault squad triggered");
           }
         } else if (ev.code == "KeyL") {
           if (alife_initialized) {
             alife_enabled = !alife_enabled;
-            hud_state.pushKillFeed(alife_enabled ? "A-LIFE: SIMULATION ON"
-                                                 : "A-LIFE: SIMULATION PAUSED");
+            hud_state.pushKillFeed(alife_enabled ? "[ALL] A-LIFE: SIMULATION ON"
+                                                 : "[ALL] A-LIFE: SIMULATION PAUSED");
           }
         } else if (ev.code == "Escape") {
-          if (fs::dom::pointerLockElement() == canvas) {
+          if (hud_state.inventory_open) {
+            hud_state.inventory_open = false;
+          } else if (fs::dom::pointerLockElement() == canvas) {
             fs::dom::exitPointerLock();
           }
         }
       }
-      if (ev.code == "Space") {
+      if (ev.code == "Space" || ev.code == "Tab") {
         ev.preventDefault();
       }
     };
@@ -712,8 +797,8 @@ struct WebShooterApp {
     const bool next_extraction =
         (game_modes.mode() != shooter::gameplay::GameModeKind::Extraction);
     configureGameMode(next_extraction);
-    hud_state.pushKillFeed(next_extraction ? "MODE: EXTRACTION RAID"
-                                           : "MODE: DOMINATION");
+    hud_state.pushKillFeed(next_extraction ? "[ALL] MODE: EXTRACTION RAID"
+                                           : "[ALL] MODE: DOMINATION");
   }
 
   void recordHitFeedback(const shooter::CharacterProxyState& local_state,
@@ -733,7 +818,8 @@ struct WebShooterApp {
         kind = shooter::render::HitMarkerKind::Kill;
         hud_state.triggerHitMarker(kind, 0.34);
         const std::string text =
-            headshot ? "YOU [HEADSHOT] -> TARGET" : "YOU -> TARGET";
+            headshot ? "[COMBAT] YOU [HEADSHOT] -> TARGET"
+                     : "[COMBAT] YOU -> TARGET";
         hud_state.pushKillFeed(text, headshot);
       } else if (headshot) {
         kind = shooter::render::HitMarkerKind::Headshot;
@@ -806,6 +892,13 @@ struct WebShooterApp {
     pe_scene.processCombatEvents(
         kNoShots, tracers, impacts, detonations, bvh, eye_pos, fwd, audio.get());
 
+    // Register enemy near-miss tracers for tactical suppression feedback.
+    for (const auto& tracer : tracers) {
+      if (shooter::distance(tracer.start, eye_pos) > 2.2) {
+        tactical.registerNearMiss(tracer.start, tracer.end, eye_pos, 3.0);
+      }
+    }
+
     const bool audio_ready = (audio && audio->initialized());
     for (const auto& shot : shots) {
       pe_scene.vfx.spawnMuzzleFlash(shot.muzzle_pos, shot.dir);
@@ -847,12 +940,104 @@ struct WebShooterApp {
     }
   }
 
-  void tickGameplaySystems(const shooter::Vec3& player_pos, bool ws_live) {
+  void tickStep6TacticalSystems(const shooter::Vec3& player_pos, double dt_s) {
+    const shooter::Vec3 eye_pos{player_pos.x, player_pos.y + 1.62, player_pos.z};
+    const shooter::Vec3 fwd =
+        shooter::lookDirection(static_cast<double>(yaw_rad), static_cast<double>(pitch_rad));
+
+    // Tab / KeyI: toggle Grid Inventory & Stash modal.
+    if (action_map.wasPressed("inventory")) {
+      hud_state.inventory_open = !hud_state.inventory_open;
+      hud_state.pushKillFeed(hud_state.inventory_open
+                                 ? "[ALL] INVENTORY & STASH OPENED"
+                                 : "[ALL] INVENTORY & STASH CLOSED");
+    }
+
+    // KeyZ: BVH-raycasted 3D squad ping.
+    if (action_map.wasPressed("ping")) {
+      const shooter::gameplay::SquadPing ping = squad.placePingRaycast(
+          local_player_id,
+          0,
+          shooter::gameplay::PingKind::Enemy,
+          eye_pos,
+          fwd,
+          bvh,
+          180.0);
+      const double dist = shooter::distance(eye_pos, ping.position);
+      hud_state.pushKillFeed("[SQUAD] PING MARKED " +
+                             std::to_string(static_cast<int>(std::lround(dist))) + "M");
+    }
+
+    // KeyX / Digit6: deploy smoke cloud ahead of player.
+    if (action_map.wasPressed("smoke")) {
+      if (smoke_cooldown_s <= 0.0 && smoke_charges > 0) {
+        const shooter::Vec3 fwd_flat =
+            shooter::normalized(shooter::Vec3{fwd.x, 0.0, fwd.z}, {0.0, 0.0, -1.0});
+        const shooter::Vec3 smoke_pos = player_pos + fwd_flat * 6.5;
+        (void)tactical.deploySmoke(smoke_pos, 4.5, 14.0);
+        --smoke_charges;
+        smoke_cooldown_s = kSmokeCooldownS;
+        hud_state.pushKillFeed("[TACTICAL] SMOKE SCREEN DEPLOYED (" +
+                               std::to_string(smoke_charges) + " LEFT)");
+      } else if (smoke_charges <= 0) {
+        hud_state.pushKillFeed("[TACTICAL] NO SMOKE CHARGES");
+      } else {
+        hud_state.pushKillFeed("[TACTICAL] SMOKE RELOADING");
+      }
+    }
+
+    // KeyC: trigger flashbang forward and evaluate concussion into tactical system.
+    if (action_map.wasPressed("flashbang")) {
+      if (flash_cooldown_s <= 0.0) {
+        const shooter::Vec3 fwd_flat =
+            shooter::normalized(shooter::Vec3{fwd.x, 0.0, fwd.z}, {0.0, 0.0, -1.0});
+        const shooter::Vec3 flash_pos = player_pos + fwd_flat * 7.0 + shooter::Vec3{0.0, 1.1, 0.0};
+        const shooter::gameplay::FlashbangResult flash_res =
+            shooter::gameplay::TacticalUtilitySystem::evaluateFlashbang(
+                flash_pos, eye_pos, fwd, bvh, 16.0);
+        tactical.applyFlash(flash_res);
+        flash_cooldown_s = kFlashCooldownS;
+        pe_scene.vfx.spawnExplosion(flash_pos, 3.2);
+        hud_state.pushKillFeed("[TACTICAL] FLASHBANG DETONATED");
+      } else {
+        hud_state.pushKillFeed("[TACTICAL] FLASH RELOADING");
+      }
+    }
+
+    (void)dt_s;
+  }
+
+  void tickGameplaySystems(const shooter::Vec3& player_pos, bool ws_live, double dt_s = shooter::kFixedDt) {
+    // Step 6 tactical utility & inventory modal keys.
+    tickStep6TacticalSystems(player_pos, dt_s);
+
+    // Step 6 utility cooldowns and squad/ping aging.
+    if (smoke_cooldown_s > 0.0) {
+      smoke_cooldown_s = std::max(0.0, smoke_cooldown_s - dt_s);
+    }
+    if (flash_cooldown_s > 0.0) {
+      flash_cooldown_s = std::max(0.0, flash_cooldown_s - dt_s);
+    }
+    tactical.step(dt_s);
+    squad.step(dt_s);
+
+    // Step 6 sprint stamina telemetry (0..100).
+    const shooter::CharacterProxyState& local_ch =
+        ws_live ? ws_client->predicted().localPredictedState() : client.localPredictedState();
+    const bool moving_fwd = (action_map.isDown("move_forward") || action_map.axis("move_forward") > 0.15);
+    const bool sprinting =
+        local_ch.alive && action_map.isDown("sprint") && moving_fwd && stamina > 1.0;
+    if (sprinting) {
+      stamina = std::max(0.0, stamina - 18.0 * dt_s);
+    } else if (!action_map.isDown("sprint")) {
+      stamina = std::min(100.0, stamina + 16.0 * dt_s);
+    }
+
     // KeyE: pickup nearest loot drop within 3.0 m.
     if (action_map.wasPressed("interact")) {
       shooter::gameplay::LootItem picked{};
       if (loot_registry.tryPickupNearest(player_pos, 3.0, player_inventory, &picked)) {
-        hud_state.pushKillFeed("LOOT: " + picked.label);
+        hud_state.pushKillFeed("[LOOT] PICKED: " + picked.label);
         if (picked.kind == shooter::gameplay::LootItemKind::AmmoBox) {
           pickup_ammo_bonus = static_cast<std::uint16_t>(std::min<int>(
               9999,
@@ -868,13 +1053,13 @@ struct WebShooterApp {
             }
           }
         } else if (picked.kind == shooter::gameplay::LootItemKind::ArmorPlate) {
-          hud_state.pushKillFeed("+ARMOR PLATE (" +
+          hud_state.pushKillFeed("[LOOT] +ARMOR PLATE (" +
                                  std::to_string(player_inventory.armor_plates) + ")");
         } else if (picked.kind == shooter::gameplay::LootItemKind::Medkit) {
-          hud_state.pushKillFeed("+MEDKIT (" +
+          hud_state.pushKillFeed("[LOOT] +MEDKIT (" +
                                  std::to_string(player_inventory.medkits) + ")");
         } else if (picked.kind == shooter::gameplay::LootItemKind::ValuableIntel) {
-          hud_state.pushKillFeed("+INTEL " + std::to_string(picked.value_credits) +
+          hud_state.pushKillFeed("[LOOT] +INTEL " + std::to_string(picked.value_credits) +
                                  " CR");
         }
       }
@@ -917,30 +1102,30 @@ struct WebShooterApp {
     // Digit4: start inserting armor plate.
     if (action_map.wasPressed("use_plate")) {
       if (player_inventory.startInsertArmorPlate(consumable_ch)) {
-        hud_state.pushKillFeed("APPLYING ARMOR PLATE...");
+        hud_state.pushKillFeed("[ALL] APPLYING ARMOR PLATE...");
       } else if (player_inventory.using_plate) {
-        hud_state.pushKillFeed("ALREADY APPLYING PLATE");
+        hud_state.pushKillFeed("[ALL] ALREADY APPLYING PLATE");
       } else if (player_inventory.armor_plates == 0) {
-        hud_state.pushKillFeed("NO ARMOR PLATES");
+        hud_state.pushKillFeed("[ALL] NO ARMOR PLATES");
       } else if (consumable_ch.armor >= 99.5f) {
-        hud_state.pushKillFeed("ARMOR ALREADY FULL");
+        hud_state.pushKillFeed("[ALL] ARMOR ALREADY FULL");
       } else if (player_inventory.using_medkit) {
-        hud_state.pushKillFeed("BUSY USING MEDKIT");
+        hud_state.pushKillFeed("[ALL] BUSY USING MEDKIT");
       }
     }
 
     // Digit5: start using medkit.
     if (action_map.wasPressed("use_medkit")) {
       if (player_inventory.startUseMedkit(consumable_ch)) {
-        hud_state.pushKillFeed("USING MEDKIT...");
+        hud_state.pushKillFeed("[ALL] USING MEDKIT...");
       } else if (player_inventory.using_medkit) {
-        hud_state.pushKillFeed("ALREADY USING MEDKIT");
+        hud_state.pushKillFeed("[ALL] ALREADY USING MEDKIT");
       } else if (player_inventory.medkits == 0) {
-        hud_state.pushKillFeed("NO MEDKITS");
+        hud_state.pushKillFeed("[ALL] NO MEDKITS");
       } else if (consumable_ch.health >= 99.5f) {
-        hud_state.pushKillFeed("HEALTH ALREADY FULL");
+        hud_state.pushKillFeed("[ALL] HEALTH ALREADY FULL");
       } else if (player_inventory.using_plate) {
-        hud_state.pushKillFeed("BUSY INSERTING PLATE");
+        hud_state.pushKillFeed("[ALL] BUSY INSERTING PLATE");
       }
     }
 
@@ -994,7 +1179,7 @@ struct WebShooterApp {
       for (const auto& receipt : receipts) {
         if (receipt.player_id == local_player_id) {
           hud_state.pushKillFeed(
-              "EXTRACTED: " + std::to_string(receipt.credits_extracted) + " CR (" +
+              "[LOOT] EXTRACTED: " + std::to_string(receipt.credits_extracted) + " CR (" +
               std::to_string(receipt.items_extracted) + " ITEMS)");
         }
       }
@@ -1018,6 +1203,29 @@ struct WebShooterApp {
       const shooter::EntityId local_id = ws_client->localEntityId();
       const shooter::CharacterProxyState& local_state =
           ws_client->predicted().localPredictedState();
+      {
+        shooter::net::WorldSnapshotPacket ws_snap{};
+        ws_snap.server_tick = sim_tick;
+        ws_snap.server_time_s = sim_time_s;
+        if (local_state.entity_id != shooter::kInvalidEntityId) {
+          shooter::net::ReplicatedEntityState le{};
+          le.entity_id = local_state.entity_id;
+          le.position = local_state.position;
+          le.velocity = local_state.velocity;
+          le.yaw_rad = local_state.yaw_rad;
+          le.pitch_rad = local_state.pitch_rad;
+          le.stance = local_state.stance;
+          le.health = local_state.health;
+          le.armor = local_state.armor;
+          le.alive = local_state.alive;
+          le.team_id = local_state.team_id;
+          ws_snap.entities.push_back(le);
+        }
+        for (const auto& re : ws_client->predicted().remoteEntities()) {
+          ws_snap.entities.push_back(re);
+        }
+        interpolator.pushSnapshot(ws_snap, sim_time_s);
+      }
       for (std::size_t ei = before; ei < pending_combat_events.size(); ++ei) {
         const auto& ev = pending_combat_events[ei];
         total_impacts += ev.impacts.size();
@@ -1036,7 +1244,7 @@ struct WebShooterApp {
           recordHitFeedback(local_state, local_id, imp, false, headshot);
         }
       }
-      tickGameplaySystems(local_state.position, true);
+      tickGameplaySystems(local_state.position, true, shooter::kFixedDt);
       updatePrevHealthMaps();
       ++sim_tick;
       sim_time_s += shooter::kFixedDt;
@@ -1109,7 +1317,7 @@ struct WebShooterApp {
     const auto* local_slot = server.findPlayer(local_player_id);
     const shooter::Vec3 local_pos =
         (local_slot != nullptr) ? local_slot->character.position : local_state.position;
-    tickGameplaySystems(local_pos, false);
+    tickGameplaySystems(local_pos, false, shooter::kFixedDt);
 
     // Feed local authoritative combat events into 3D VFX and spatial audio.
     {
@@ -1152,6 +1360,7 @@ struct WebShooterApp {
         shooter::net::WorldSnapshotPacket decoded{};
         if (shooter::net::decodeSnapshot(reader, decoded)) {
           client.applyServerSnapshot(decoded, bvh);
+          interpolator.pushSnapshot(decoded, sim_time_s);
         }
       }
     }
@@ -1159,6 +1368,39 @@ struct WebShooterApp {
     updatePrevHealthMaps();
     ++sim_tick;
     sim_time_s += shooter::kFixedDt;
+  }
+
+  void drawScreenOverlays(fs::Ctx2D& g, int w, int h) {
+    const double sw = static_cast<double>(w);
+    const double sh = static_cast<double>(h);
+    const double supp = std::clamp(hud_state.suppression_alpha, 0.0, 1.0);
+    if (supp > 0.01) {
+      const double cx = sw * 0.5;
+      const double cy = sh * 0.5;
+      const double inner_r = std::min(sw, sh) * 0.24;
+      const double outer_r = std::hypot(cx, cy);
+      const fs::CanvasGradient grad =
+          g.createRadialGradient(cx, cy, inner_r, cx, cy, outer_r);
+      grad.addColorStop(0.0, "rgba(8, 10, 9, 0.0)");
+      grad.addColorStop(0.65, rgbaCss(8, 10, 9, 0.38 * supp));
+      grad.addColorStop(1.0, rgbaCss(4, 6, 5, 0.86 * supp));
+      g.fillStyle(grad);
+      g.fillRect(0.0, 0.0, sw, sh);
+    }
+
+    const double flash = std::clamp(hud_state.flash_blind_alpha, 0.0, 1.0);
+    if (flash > 0.01) {
+      const double cx = sw * 0.5;
+      const double cy = sh * 0.5;
+      const double outer_r = std::hypot(cx, cy);
+      const fs::CanvasGradient grad =
+          g.createRadialGradient(cx, cy, outer_r * 0.08, cx, cy, outer_r);
+      grad.addColorStop(0.0, rgbaCss(255, 255, 250, 0.96 * flash));
+      grad.addColorStop(0.55, rgbaCss(248, 246, 236, 0.82 * flash));
+      grad.addColorStop(1.0, rgbaCss(230, 226, 210, 0.58 * flash));
+      g.fillStyle(grad);
+      g.fillRect(0.0, 0.0, sw, sh);
+    }
   }
 
   void drawCrosshair(fs::Ctx2D& g, int w, int h) {
@@ -1181,7 +1423,7 @@ struct WebShooterApp {
 
     g.lineCap("round");
 
-    g.strokeStyle("rgba(4, 10, 16, 0.55)");
+    g.strokeStyle("rgba(6, 10, 8, 0.65)");
     g.lineWidth(3.4);
     g.beginPath();
     g.moveTo(cx, y0);
@@ -1194,7 +1436,7 @@ struct WebShooterApp {
     g.lineTo(x3, cy);
     g.stroke();
 
-    g.strokeStyle("rgba(232, 246, 255, 0.92)");
+    g.strokeStyle("rgba(232, 238, 224, 0.92)");
     g.lineWidth(1.6);
     g.beginPath();
     g.moveTo(cx, y0);
@@ -1208,7 +1450,7 @@ struct WebShooterApp {
     g.stroke();
 
     if (ads > 0.5) {
-      g.fillStyle(rgbaCss(255, 76, 72, 0.95));
+      g.fillStyle(rgbaCss(216, 169, 72, 0.96));
       g.beginPath();
       g.arc(cx, cy, 1.8, 0.0, kPi * 2.0, false);
       g.fill();
@@ -1230,8 +1472,8 @@ struct WebShooterApp {
     const double fade = std::clamp(hud_state.hit_marker_timer_s / 0.22, 0.35, 1.0);
 
     int r = 245;
-    int gr = 250;
-    int b = 255;
+    int gr = 248;
+    int b = 238;
     double alpha = fade * 0.95;
     double line_width = 2.6;
 
@@ -1239,15 +1481,15 @@ struct WebShooterApp {
       case shooter::render::HitMarkerKind::Body:
         break;
       case shooter::render::HitMarkerKind::Armor:
-        r = 255;
-        gr = 190;
-        b = 48;
+        r = 216;
+        gr = 169;
+        b = 72;
         break;
       case shooter::render::HitMarkerKind::Headshot:
       case shooter::render::HitMarkerKind::Kill:
         r = 255;
-        gr = 28;
-        b = 36;
+        gr = 56;
+        b = 60;
         alpha = fade;
         line_width = 3.0;
         break;
@@ -1294,14 +1536,14 @@ struct WebShooterApp {
       const double start_angle = center_angle - half_sweep;
       const double end_angle = center_angle + half_sweep;
 
-      g.strokeStyle(rgbaCss(235, 42, 44, alpha * 0.72));
+      g.strokeStyle(rgbaCss(235, 52, 48, alpha * 0.72));
       g.lineWidth(11.0);
       g.lineCap("round");
       g.beginPath();
       g.arc(cx, cy, radius, start_angle, end_angle, false);
       g.stroke();
 
-      g.strokeStyle(rgbaCss(255, 108, 104, alpha * 0.95));
+      g.strokeStyle(rgbaCss(255, 116, 108, alpha * 0.95));
       g.lineWidth(3.2);
       g.beginPath();
       g.arc(cx, cy, radius, start_angle, end_angle, false);
@@ -1309,229 +1551,693 @@ struct WebShooterApp {
     }
   }
 
-  void drawVitalsPanel(fs::Ctx2D& g, int w, int h) {
-    (void)w;
-    const double px = 16.0;
-    const double pw = 252.0;
-    const double ph = 98.0;
-    const double py = std::max(16.0, static_cast<double>(h) - ph - 16.0);
+  void drawCompassStrip(fs::Ctx2D& g, int w) {
+    const double cw = std::max(260.0, std::min(540.0, static_cast<double>(w) - 36.0));
+    const double ch = 32.0;
+    const double cx = static_cast<double>(w) * 0.5;
+    const double x = cx - cw * 0.5;
+    const double y = 8.0;
+    const double half_span_deg = 75.0;
+    const double px_per_deg = (cw * 0.5) / half_span_deg;
+    const double heading = wrapHeadingDeg(hud_state.heading_deg);
 
-    g.fillStyle("rgba(10, 16, 24, 0.68)");
+    g.fillStyle("rgba(15, 20, 18, 0.78)");
     g.beginPath();
-    g.roundRect(px, py, pw, ph, 8.0);
+    g.roundRect(x, y, cw, ch, 5.0);
     g.fill();
 
-    g.strokeStyle("rgba(130, 185, 220, 0.35)");
-    g.lineWidth(1.2);
+    g.strokeStyle("rgba(116, 134, 102, 0.55)");
+    g.lineWidth(1.1);
     g.beginPath();
-    g.roundRect(px, py, pw, ph, 8.0);
+    g.roundRect(x, y, cw, ch, 5.0);
+    g.stroke();
+
+    // Clip compass tape content cleanly inside the strip.
+    g.save();
+    g.beginPath();
+    g.rect(x + 1.0, y + 1.0, cw - 2.0, ch - 2.0);
+    g.clip();
+
+    g.textBaseline("middle");
+    const int base_deg = static_cast<int>(std::floor(heading / 5.0)) * 5;
+    for (int offset = -90; offset <= 90; offset += 5) {
+      const int deg = ((base_deg + offset) % 360 + 360) % 360;
+      const double diff = angleDiffDeg(static_cast<double>(deg), heading);
+      if (std::abs(diff) > half_span_deg + 5.0) {
+        continue;
+      }
+      const double tx = cx + diff * px_per_deg;
+      const double edge_fade =
+          std::clamp(1.0 - std::abs(diff) / (half_span_deg * 0.96), 0.15, 1.0);
+      const bool major = (deg % 15 == 0);
+      const char* card = compassCardinalLabel(deg);
+
+      if (card[0] != '\0') {
+        const bool is_north = (deg == 0);
+        g.font("700 11px ui-monospace, monospace");
+        g.textAlign("center");
+        g.fillStyle(is_north ? rgbaCss(216, 169, 72, edge_fade)
+                             : rgbaCss(218, 226, 208, edge_fade));
+        g.fillText(card, tx, y + 10.5);
+      } else if (deg % 30 == 0) {
+        g.font("600 9px ui-monospace, monospace");
+        g.textAlign("center");
+        g.fillStyle(rgbaCss(154, 168, 146, edge_fade * 0.9));
+        g.fillText(std::to_string(deg), tx, y + 10.5);
+      }
+
+      const double tick_top = major ? (y + 20.0) : (y + 23.0);
+      g.strokeStyle(major ? rgbaCss(196, 208, 184, edge_fade * 0.85)
+                          : rgbaCss(126, 142, 114, edge_fade * 0.55));
+      g.lineWidth(major ? 1.3 : 1.0);
+      g.beginPath();
+      g.moveTo(tx, tick_top);
+      g.lineTo(tx, y + ch - 3.0);
+      g.stroke();
+    }
+
+    // Projected zone objective blips along compass strip.
+    for (const auto& zone : game_modes.captureZones()) {
+      const double bearing = wrapHeadingDeg(
+          std::atan2(zone.position.x, -zone.position.z) * 180.0 / kPi);
+      const double diff = angleDiffDeg(bearing, heading);
+      if (std::abs(diff) > half_span_deg) {
+        continue;
+      }
+      const double bx = cx + diff * px_per_deg;
+      const std::string lbl = zone.label.empty() ? "Z" : zone.label;
+      g.fillStyle((zone.owner_team == 0)
+                      ? "rgba(72, 188, 248, 0.92)"
+                      : (zone.owner_team == 1 ? "rgba(242, 86, 78, 0.92)"
+                                              : "rgba(216, 169, 72, 0.92)"));
+      g.beginPath();
+      g.roundRect(bx - 7.0, y + 2.0, 14.0, 11.0, 2.0);
+      g.fill();
+      g.font("700 8px ui-monospace, monospace");
+      g.textAlign("center");
+      g.fillStyle("#0b0f0d");
+      g.fillText(lbl, bx, y + 8.0);
+    }
+
+    // Projected squad ping blips along compass strip.
+    for (const auto& ping : squad.pings()) {
+      const double bearing = wrapHeadingDeg(
+          std::atan2(ping.position.x, -ping.position.z) * 180.0 / kPi);
+      const double diff = angleDiffDeg(bearing, heading);
+      if (std::abs(diff) > half_span_deg) {
+        continue;
+      }
+      const double bx = cx + diff * px_per_deg;
+      g.fillStyle("rgba(255, 198, 72, 0.98)");
+      g.beginPath();
+      g.arc(bx, y + 22.0, 3.5, 0.0, kPi * 2.0, false);
+      g.fill();
+      g.strokeStyle("rgba(255, 198, 72, 0.55)");
+      g.lineWidth(1.2);
+      g.beginPath();
+      g.arc(bx, y + 22.0, 6.0, 0.0, kPi * 2.0, false);
+      g.stroke();
+    }
+
+    g.restore();
+
+    // Center notch and numeric bearing readout.
+    g.fillStyle("rgba(216, 169, 72, 0.98)");
+    g.beginPath();
+    g.moveTo(cx, y + ch - 1.0);
+    g.lineTo(cx - 5.0, y + ch - 7.0);
+    g.lineTo(cx + 5.0, y + ch - 7.0);
+    g.closePath();
+    g.fill();
+
+    const std::string bearing_txt =
+        std::to_string(static_cast<int>(std::lround(heading)) % 360) + " DEG";
+    g.font("700 10px ui-monospace, monospace");
+    g.textAlign("center");
+    g.fillStyle("rgba(15, 20, 18, 0.88)");
+    g.beginPath();
+    g.roundRect(cx - 28.0, y + ch - 17.0, 56.0, 13.0, 2.5);
+    g.fill();
+    g.strokeStyle("rgba(216, 169, 72, 0.85)");
+    g.lineWidth(1.0);
+    g.beginPath();
+    g.roundRect(cx - 28.0, y + ch - 17.0, 56.0, 13.0, 2.5);
+    g.stroke();
+    g.fillStyle("rgba(242, 214, 138, 0.98)");
+    g.fillText(bearing_txt, cx, y + ch - 10.2);
+    g.textAlign("left");
+  }
+
+  void drawSquadFrame(fs::Ctx2D& g, int w, int h) {
+    (void)w;
+    (void)h;
+    const double px = 12.0;
+    const double py = 10.0;
+    const double pw = 204.0;
+    const std::size_t member_count =
+        std::min<std::size_t>(hud_state.squad_members.size(), 3u);
+    const double row_h = 28.0;
+    const double ph = 22.0 + static_cast<double>(member_count) * row_h + 4.0;
+
+    g.fillStyle("rgba(15, 20, 18, 0.80)");
+    g.beginPath();
+    g.roundRect(px, py, pw, ph, 6.0);
+    g.fill();
+
+    g.strokeStyle("rgba(116, 134, 102, 0.55)");
+    g.lineWidth(1.1);
+    g.beginPath();
+    g.roundRect(px, py, pw, ph, 6.0);
+    g.stroke();
+
+    g.font("700 10px ui-monospace, monospace");
+    g.textBaseline("middle");
+    g.textAlign("left");
+    g.fillStyle("rgba(216, 169, 72, 0.95)");
+    g.fillText("SQUAD // ALPHA-1", px + 9.0, py + 11.0);
+
+    g.textAlign("right");
+    g.fillStyle("rgba(154, 168, 146, 0.85)");
+    g.fillText(hud_state.cluster_cell_label, px + pw - 9.0, py + 11.0);
+
+    double ry = py + 22.0;
+    for (std::size_t i = 0; i < member_count; ++i) {
+      const auto& m = hud_state.squad_members[i];
+      const bool is_op = (i == 0u);
+      const double hp_frac = std::clamp(static_cast<double>(m.health_ratio), 0.0, 1.0);
+      const double ar_frac = std::clamp(static_cast<double>(m.armor_ratio), 0.0, 1.0);
+
+      if (is_op) {
+        g.fillStyle("rgba(216, 169, 72, 0.12)");
+        g.beginPath();
+        g.roundRect(px + 4.0, ry, pw - 8.0, row_h - 2.0, 4.0);
+        g.fill();
+      }
+
+      g.font("700 10px ui-monospace, monospace");
+      g.textAlign("left");
+      g.fillStyle(m.alive ? (is_op ? "rgba(242, 214, 138, 0.98)"
+                                   : "rgba(224, 232, 214, 0.96)")
+                          : "rgba(168, 96, 96, 0.80)");
+      const std::string tag =
+          (m.is_leader ? "*" : "") + fitTextLabel(m.callsign, 11u);
+      g.fillText(tag, px + 9.0, ry + 9.0);
+
+      g.textAlign("right");
+      g.font("600 9px ui-monospace, monospace");
+      g.fillStyle("rgba(154, 168, 146, 0.90)");
+      const std::string dist_txt =
+          is_op ? "YOU" : (std::to_string(static_cast<int>(std::lround(m.distance_m))) + "M");
+      g.fillText(dist_txt, px + pw - 9.0, ry + 9.0);
+
+      // HP micro-bar
+      const double bar_x = px + 9.0;
+      const double bar_w = pw - 18.0;
+      const double hp_y = ry + 16.5;
+      g.fillStyle("rgba(255, 255, 255, 0.12)");
+      g.beginPath();
+      g.roundRect(bar_x, hp_y, bar_w, 4.0, 2.0);
+      g.fill();
+      if (hp_frac > 0.0) {
+        const int hr = hp_frac <= 0.30 ? 240 : 98;
+        const int hg = hp_frac <= 0.30 ? 74 : 206;
+        const int hb = hp_frac <= 0.30 ? 74 : 122;
+        g.fillStyle(rgbaCss(hr, hg, hb, 0.95));
+        g.beginPath();
+        g.roundRect(bar_x, hp_y, std::max(2.0, bar_w * hp_frac), 4.0, 2.0);
+        g.fill();
+      }
+
+      // Armor micro-bar
+      const double ar_y = ry + 22.0;
+      g.fillStyle("rgba(255, 255, 255, 0.10)");
+      g.beginPath();
+      g.roundRect(bar_x, ar_y, bar_w, 2.5, 1.25);
+      g.fill();
+      if (ar_frac > 0.0) {
+        g.fillStyle("rgba(94, 176, 206, 0.92)");
+        g.beginPath();
+        g.roundRect(bar_x, ar_y, std::max(2.0, bar_w * ar_frac), 2.5, 1.25);
+        g.fill();
+      }
+
+      ry += row_h;
+    }
+  }
+
+  void drawTacticalRadar(fs::Ctx2D& g, int w, int h) {
+    const bool compact = (w < 920 || h < 520);
+    const double rw = compact ? 142.0 : 164.0;
+    const double rx = std::max(8.0, static_cast<double>(w) - rw - 14.0);
+    const double ry = 54.0;  // Positioned cleanly below slim collapsed Menu / Server pill.
+    const double map_size = rw - 16.0;
+    const double mx = rx + 8.0;
+    const double my = ry + 22.0;
+    const double rh = 22.0 + map_size + 22.0;
+    const double mcx = mx + map_size * 0.5;
+    const double mcy = my + map_size * 0.5;
+    const double max_r = map_size * 0.5 - 4.0;
+    const double range_m = std::max(10.0, hud_state.radar_range_m);
+
+    g.fillStyle("rgba(15, 20, 18, 0.82)");
+    g.beginPath();
+    g.roundRect(rx, ry, rw, rh, 6.0);
+    g.fill();
+
+    g.strokeStyle("rgba(116, 134, 102, 0.55)");
+    g.lineWidth(1.1);
+    g.beginPath();
+    g.roundRect(rx, ry, rw, rh, 6.0);
+    g.stroke();
+
+    // Header
+    g.font("700 9px ui-monospace, monospace");
+    g.textBaseline("middle");
+    g.textAlign("left");
+    g.fillStyle("rgba(216, 169, 72, 0.95)");
+    g.fillText("TACTICAL RADAR", rx + 8.0, ry + 11.0);
+    g.textAlign("right");
+    g.fillStyle("rgba(154, 168, 146, 0.88)");
+    g.fillText(std::to_string(static_cast<int>(std::lround(range_m))) + "M", rx + rw - 8.0, ry + 11.0);
+
+    // Map backdrop
+    g.fillStyle("rgba(9, 13, 11, 0.92)");
+    g.beginPath();
+    g.roundRect(mx, my, map_size, map_size, 4.0);
+    g.fill();
+    g.strokeStyle("rgba(116, 134, 102, 0.40)");
+    g.lineWidth(1.0);
+    g.beginPath();
+    g.roundRect(mx, my, map_size, map_size, 4.0);
+    g.stroke();
+
+    // Grid lines
+    g.strokeStyle("rgba(116, 134, 102, 0.16)");
+    g.lineWidth(1.0);
+    for (int i = 1; i <= 3; ++i) {
+      const double frac = static_cast<double>(i) * 0.25;
+      const double gx = mx + map_size * frac;
+      const double gy = my + map_size * frac;
+      g.beginPath();
+      g.moveTo(gx, my);
+      g.lineTo(gx, my + map_size);
+      g.moveTo(mx, gy);
+      g.lineTo(mx + map_size, gy);
+      g.stroke();
+    }
+    // Range rings
+    g.strokeStyle("rgba(116, 134, 102, 0.22)");
+    g.beginPath();
+    g.arc(mcx, mcy, max_r * 0.5, 0.0, kPi * 2.0, false);
+    g.stroke();
+    g.beginPath();
+    g.arc(mcx, mcy, max_r, 0.0, kPi * 2.0, false);
+    g.stroke();
+
+    // Player FOV cone pointing up (radar rotates with player yaw)
+    const double fov_half = 0.62;
+    g.fillStyle("rgba(216, 169, 72, 0.14)");
+    g.beginPath();
+    g.moveTo(mcx, mcy);
+    g.lineTo(mcx - std::sin(fov_half) * max_r, mcy - std::cos(fov_half) * max_r);
+    g.arc(mcx, mcy, max_r, -kPi * 0.5 - fov_half, -kPi * 0.5 + fov_half, false);
+    g.closePath();
+    g.fill();
+
+    // North indicator tick along radar ring
+    const double north_rad = -wrapHeadingDeg(hud_state.heading_deg) * kPi / 180.0;
+    const double nx = mcx + std::sin(north_rad) * max_r;
+    const double ny = mcy - std::cos(north_rad) * max_r;
+    g.fillStyle("rgba(216, 169, 72, 0.95)");
+    g.beginPath();
+    g.arc(nx, ny, 2.4, 0.0, kPi * 2.0, false);
+    g.fill();
+
+    // Radar blips
+    for (const auto& blip : hud_state.radar_blips) {
+      const double scale = max_r / range_m;
+      double bx = mcx + blip.rel_right_m * scale;
+      double by = mcy - blip.rel_forward_m * scale;
+      // Clamp out-of-range blips to edge of radar circle.
+      const double dx = bx - mcx;
+      const double dy = by - mcy;
+      const double dist = std::hypot(dx, dy);
+      if (dist > max_r) {
+        bx = mcx + dx * (max_r / dist);
+        by = mcy + dy * (max_r / dist);
+      }
+
+      switch (blip.kind) {
+        case shooter::render::RadarBlipKind::Objective:
+          g.fillStyle("rgba(72, 188, 248, 0.95)");
+          g.beginPath();
+          g.roundRect(bx - 4.0, by - 4.0, 8.0, 8.0, 1.5);
+          g.fill();
+          break;
+        case shooter::render::RadarBlipKind::Extraction:
+          g.fillStyle("rgba(88, 224, 152, 0.95)");
+          g.beginPath();
+          g.moveTo(bx, by - 5.0);
+          g.lineTo(bx + 5.0, by + 4.0);
+          g.lineTo(bx - 5.0, by + 4.0);
+          g.closePath();
+          g.fill();
+          break;
+        case shooter::render::RadarBlipKind::Hostile:
+          g.fillStyle("rgba(245, 72, 72, 0.98)");
+          g.beginPath();
+          g.arc(bx, by, 3.4, 0.0, kPi * 2.0, false);
+          g.fill();
+          break;
+        case shooter::render::RadarBlipKind::Friendly:
+          g.fillStyle("rgba(110, 228, 162, 0.95)");
+          g.beginPath();
+          g.arc(bx, by, 3.0, 0.0, kPi * 2.0, false);
+          g.fill();
+          break;
+        case shooter::render::RadarBlipKind::Loot:
+          g.fillStyle("rgba(216, 169, 72, 0.95)");
+          g.fillRect(bx - 2.5, by - 2.5, 5.0, 5.0);
+          break;
+        case shooter::render::RadarBlipKind::Ping:
+          g.strokeStyle("rgba(255, 208, 80, 0.98)");
+          g.lineWidth(1.5);
+          g.beginPath();
+          g.arc(bx, by, 4.5, 0.0, kPi * 2.0, false);
+          g.stroke();
+          g.fillStyle("rgba(255, 208, 80, 0.98)");
+          g.beginPath();
+          g.arc(bx, by, 1.8, 0.0, kPi * 2.0, false);
+          g.fill();
+          break;
+      }
+    }
+
+    // Center player chevron
+    g.fillStyle("rgba(242, 214, 138, 0.98)");
+    g.beginPath();
+    g.moveTo(mcx, mcy - 5.0);
+    g.lineTo(mcx + 3.6, mcy + 4.0);
+    g.lineTo(mcx, mcy + 2.0);
+    g.lineTo(mcx - 3.6, mcy + 4.0);
+    g.closePath();
+    g.fill();
+
+    // Footer: CELL 0 | RTT | FPS
+    const std::string footer =
+        hud_state.cluster_cell_label + " | " +
+        std::to_string(static_cast<int>(std::lround(hud_state.rtt_ms))) + "ms | " +
+        std::to_string(static_cast<int>(std::lround(fps_ema))) + "FPS";
+    g.font("600 9px ui-monospace, monospace");
+    g.textAlign("center");
+    g.fillStyle("rgba(176, 190, 166, 0.90)");
+    g.fillText(footer, rx + rw * 0.5, ry + rh - 10.0);
+    g.textAlign("left");
+  }
+
+  void drawChatLogBox(fs::Ctx2D& g, int w, int h) {
+    const bool compact = (w < 1020 || h < 560);
+    const double cw = compact ? 214.0 : 286.0;
+    const double ch = compact ? 78.0 : 92.0;
+    const double vitals_ph = compact ? 68.0 : 74.0;
+    const double cx = 14.0;
+    const double cy = std::max(44.0, static_cast<double>(h) - vitals_ph - 12.0 - ch - 6.0);
+
+    g.fillStyle("rgba(15, 20, 18, 0.76)");
+    g.beginPath();
+    g.roundRect(cx, cy, cw, ch, 6.0);
+    g.fill();
+
+    g.strokeStyle("rgba(116, 134, 102, 0.45)");
+    g.lineWidth(1.0);
+    g.beginPath();
+    g.roundRect(cx, cy, cw, ch, 6.0);
+    g.stroke();
+
+    // Channel tabs
+    g.font("700 9px ui-monospace, monospace");
+    g.textBaseline("middle");
+    g.textAlign("left");
+    const char* tabs[4] = {"[ALL]", "[SQUAD]", "[COMBAT]", "[LOOT]"};
+    double tx = cx + 8.0;
+    for (int i = 0; i < 4; ++i) {
+      g.fillStyle(i == 0 ? "rgba(216, 169, 72, 0.95)" : "rgba(154, 168, 146, 0.75)");
+      g.fillText(tabs[i], tx, cy + 11.0);
+      tx += (i == 1 || i == 2) ? 48.0 : 36.0;
+    }
+
+    g.strokeStyle("rgba(116, 134, 102, 0.22)");
+    g.lineWidth(1.0);
+    g.beginPath();
+    g.moveTo(cx + 6.0, cy + 21.0);
+    g.lineTo(cx + cw - 6.0, cy + 21.0);
+    g.stroke();
+
+    // Recent log lines (newest at bottom)
+    const double line_h = compact ? 13.0 : 14.5;
+    const int max_lines = compact ? 4 : 4;
+    double ly = cy + ch - 10.0;
+    int drawn = 0;
+    g.font("600 9.5px ui-monospace, monospace");
+    for (auto it = hud_state.kill_feed.rbegin();
+         it != hud_state.kill_feed.rend() && drawn < max_lines;
+         ++it, ++drawn) {
+      const auto& entry = *it;
+      if (entry.lifetime_s <= 0.0 || entry.age_s >= entry.lifetime_s) {
+        continue;
+      }
+      const double rem = std::clamp(1.0 - (entry.age_s / entry.lifetime_s), 0.0, 1.0);
+      const double alpha = std::clamp(rem * 1.4, 0.22, 1.0);
+      const bool is_squad = entry.text.rfind("[SQUAD]", 0) == 0;
+      const bool is_loot = entry.text.rfind("[LOOT]", 0) == 0;
+      const bool is_tac = entry.text.rfind("[TACTICAL]", 0) == 0;
+      if (is_squad) {
+        g.fillStyle(rgbaCss(242, 204, 92, alpha));
+      } else if (is_loot) {
+        g.fillStyle(rgbaCss(112, 226, 164, alpha));
+      } else if (is_tac) {
+        g.fillStyle(rgbaCss(108, 198, 242, alpha));
+      } else if (entry.is_headshot) {
+        g.fillStyle(rgbaCss(255, 112, 108, alpha));
+      } else {
+        g.fillStyle(rgbaCss(212, 222, 202, alpha));
+      }
+      const std::size_t max_ch = compact ? 31u : 44u;
+      g.fillText(fitTextLabel(entry.text, max_ch), cx + 8.0, ly);
+      ly -= line_h;
+    }
+    g.textAlign("left");
+  }
+
+  void drawVitalsPanel(fs::Ctx2D& g, int w, int h) {
+    (void)w;
+    const bool compact = (w < 1020 || h < 560);
+    const double px = 14.0;
+    const double pw = compact ? 190.0 : 236.0;
+    const double ph = compact ? 68.0 : 74.0;
+    const double py = std::max(12.0, static_cast<double>(h) - ph - 12.0);
+
+    g.fillStyle("rgba(15, 20, 18, 0.82)");
+    g.beginPath();
+    g.roundRect(px, py, pw, ph, 6.0);
+    g.fill();
+
+    g.strokeStyle("rgba(116, 134, 102, 0.55)");
+    g.lineWidth(1.1);
+    g.beginPath();
+    g.roundRect(px, py, pw, ph, 6.0);
     g.stroke();
 
     const double hp = std::max(0.0, static_cast<double>(hud_state.health));
     const double max_hp = std::max(0.0, static_cast<double>(hud_state.max_health));
     const double hp_frac = max_hp > 0.0 ? std::clamp(hp / max_hp, 0.0, 1.0) : 0.0;
 
-    int hp_r = 72;
-    int hp_g = 222;
-    int hp_b = 128;
+    int hp_r = 98;
+    int hp_g = 206;
+    int hp_b = 122;
     if (hp_frac <= 0.25) {
-      hp_r = 245;
-      hp_g = 62;
-      hp_b = 70;
+      hp_r = 242;
+      hp_g = 68;
+      hp_b = 68;
     } else if (hp_frac <= 0.50) {
-      hp_r = 255;
-      hp_g = 196;
-      hp_b = 64;
+      hp_r = 224;
+      hp_g = 172;
+      hp_b = 68;
     }
 
     const double ar = std::max(0.0, static_cast<double>(hud_state.armor));
     const double max_ar = std::max(0.0, static_cast<double>(hud_state.max_armor));
     const double ar_frac = max_ar > 0.0 ? std::clamp(ar / max_ar, 0.0, 1.0) : 0.0;
 
-    const double bar_x = px + 58.0;
-    const double bar_w = pw - 110.0;
-    const double bar_h = 10.0;
+    const double st = std::max(0.0, static_cast<double>(hud_state.stamina));
+    const double max_st = std::max(1.0, static_cast<double>(hud_state.max_stamina));
+    const double st_frac = std::clamp(st / max_st, 0.0, 1.0);
 
-    g.font("700 12px ui-monospace, monospace");
+    const double bar_x = px + (compact ? 48.0 : 56.0);
+    const double bar_w = pw - (compact ? 86.0 : 98.0);
+    const double bar_h = 8.0;
+
+    g.font("700 10px ui-monospace, monospace");
     g.textAlign("left");
     g.textBaseline("middle");
 
-    const double hp_row_y = py + 22.0;
-    g.fillStyle("rgba(220, 236, 248, 0.92)");
-    g.fillText("HP", px + 12.0, hp_row_y);
+    const double row_gap = compact ? 19.0 : 21.0;
+    const double hp_row_y = py + 14.0;
+    g.fillStyle("rgba(218, 226, 208, 0.92)");
+    g.fillText("HP", px + 9.0, hp_row_y);
     g.fillStyle("rgba(255, 255, 255, 0.14)");
     g.beginPath();
-    g.roundRect(bar_x, hp_row_y - bar_h * 0.5, bar_w, bar_h, 3.0);
+    g.roundRect(bar_x, hp_row_y - bar_h * 0.5, bar_w, bar_h, 2.5);
     g.fill();
     if (hp_frac > 0.0) {
       g.fillStyle(rgbaCss(hp_r, hp_g, hp_b, 0.95));
       g.beginPath();
-      g.roundRect(bar_x, hp_row_y - bar_h * 0.5, std::max(2.0, bar_w * hp_frac), bar_h, 3.0);
+      g.roundRect(bar_x, hp_row_y - bar_h * 0.5, std::max(2.0, bar_w * hp_frac), bar_h, 2.5);
       g.fill();
     }
     g.textAlign("right");
     g.fillStyle(rgbaCss(hp_r, hp_g, hp_b, 0.98));
-    g.fillText(std::to_string(static_cast<int>(std::lround(hp))), px + pw - 12.0, hp_row_y);
+    g.fillText(std::to_string(static_cast<int>(std::lround(hp))), px + pw - 8.0, hp_row_y);
 
-    const double ar_row_y = py + 48.0;
+    const double ar_row_y = hp_row_y + row_gap;
     g.textAlign("left");
-    g.fillStyle("rgba(220, 236, 248, 0.92)");
-    g.fillText("ARMOR", px + 12.0, ar_row_y);
+    g.fillStyle("rgba(218, 226, 208, 0.92)");
+    g.fillText("ARMOR", px + 9.0, ar_row_y);
     g.fillStyle("rgba(255, 255, 255, 0.14)");
     g.beginPath();
-    g.roundRect(bar_x, ar_row_y - bar_h * 0.5, bar_w, bar_h, 3.0);
+    g.roundRect(bar_x, ar_row_y - bar_h * 0.5, bar_w, bar_h, 2.5);
     g.fill();
     if (ar_frac > 0.0) {
-      g.fillStyle("rgba(64, 214, 250, 0.95)");
+      g.fillStyle("rgba(92, 178, 212, 0.95)");
       g.beginPath();
-      g.roundRect(bar_x, ar_row_y - bar_h * 0.5, std::max(2.0, bar_w * ar_frac), bar_h, 3.0);
+      g.roundRect(bar_x, ar_row_y - bar_h * 0.5, std::max(2.0, bar_w * ar_frac), bar_h, 2.5);
       g.fill();
     }
     g.textAlign("right");
-    g.fillStyle("rgba(104, 224, 255, 0.98)");
-    g.fillText(std::to_string(static_cast<int>(std::lround(ar))), px + pw - 12.0, ar_row_y);
+    g.fillStyle("rgba(126, 210, 242, 0.98)");
+    g.fillText(std::to_string(static_cast<int>(std::lround(ar))), px + pw - 8.0, ar_row_y);
 
-    // Consumable counters: [4] PLATES and [5] MEDKIT.
-    const double pill_y = py + 66.0;
-    const double pill_h = 22.0;
-    const double pill_gap = 8.0;
-    const double pill_w = (pw - 24.0 - pill_gap) * 0.5;
-    const double left_x = px + 12.0;
-    const double right_x = left_x + pill_w + pill_gap;
-
-    const bool plate_active = (hud_state.armor_plates > 0);
-    g.fillStyle(plate_active ? "rgba(64, 160, 255, 0.22)" : "rgba(255, 255, 255, 0.06)");
+    const double st_row_y = ar_row_y + row_gap;
+    g.textAlign("left");
+    g.fillStyle("rgba(218, 226, 208, 0.92)");
+    g.fillText("STAM", px + 9.0, st_row_y);
+    g.fillStyle("rgba(255, 255, 255, 0.14)");
     g.beginPath();
-    g.roundRect(left_x, pill_y, pill_w, pill_h, 4.0);
+    g.roundRect(bar_x, st_row_y - bar_h * 0.5, bar_w, bar_h, 2.5);
     g.fill();
-    g.strokeStyle(plate_active ? "rgba(96, 196, 255, 0.72)" : "rgba(130, 185, 220, 0.24)");
-    g.lineWidth(1.0);
-    g.beginPath();
-    g.roundRect(left_x, pill_y, pill_w, pill_h, 4.0);
-    g.stroke();
-    g.font("700 10px ui-monospace, monospace");
-    g.textAlign("center");
-    g.fillStyle(plate_active ? "rgba(190, 232, 255, 0.98)" : "rgba(154, 180, 203, 0.62)");
-    g.fillText("[4] PLATES: " + std::to_string(hud_state.armor_plates),
-               left_x + pill_w * 0.5,
-               pill_y + pill_h * 0.5 + 0.5);
-
-    const bool med_active = (hud_state.medkits > 0);
-    g.fillStyle(med_active ? "rgba(72, 214, 162, 0.20)" : "rgba(255, 255, 255, 0.06)");
-    g.beginPath();
-    g.roundRect(right_x, pill_y, pill_w, pill_h, 4.0);
-    g.fill();
-    g.strokeStyle(med_active ? "rgba(72, 214, 162, 0.72)" : "rgba(130, 185, 220, 0.24)");
-    g.lineWidth(1.0);
-    g.beginPath();
-    g.roundRect(right_x, pill_y, pill_w, pill_h, 4.0);
-    g.stroke();
-    g.textAlign("center");
-    g.fillStyle(med_active ? "rgba(164, 246, 214, 0.98)" : "rgba(154, 180, 203, 0.62)");
-    g.fillText("[5] MEDKIT: " + std::to_string(hud_state.medkits),
-               right_x + pill_w * 0.5,
-               pill_y + pill_h * 0.5 + 0.5);
+    if (st_frac > 0.0) {
+      g.fillStyle("rgba(216, 169, 72, 0.95)");
+      g.beginPath();
+      g.roundRect(bar_x, st_row_y - bar_h * 0.5, std::max(2.0, bar_w * st_frac), bar_h, 2.5);
+      g.fill();
+    }
+    g.textAlign("right");
+    g.fillStyle("rgba(232, 192, 98, 0.98)");
+    g.fillText(std::to_string(static_cast<int>(std::lround(st))), px + pw - 8.0, st_row_y);
     g.textAlign("left");
   }
 
   void drawWeaponPanel(fs::Ctx2D& g, int w, int h) {
-    const double pw = 244.0;
-    const double ph = 98.0;
-    const double px = std::max(8.0, static_cast<double>(w) - pw - 16.0);
-    const double py = std::max(16.0, static_cast<double>(h) - ph - 16.0);
+    const bool compact = (w < 1020 || h < 560);
+    const double pw = compact ? 240.0 : 276.0;
+    const double ph = compact ? 82.0 : 94.0;
+    const double px = std::max(8.0, static_cast<double>(w) - pw - 14.0);
+    const double py = std::max(12.0, static_cast<double>(h) - ph - 12.0);
 
-    g.fillStyle("rgba(10, 16, 24, 0.68)");
+    g.fillStyle("rgba(15, 20, 18, 0.82)");
     g.beginPath();
-    g.roundRect(px, py, pw, ph, 8.0);
+    g.roundRect(px, py, pw, ph, 6.0);
     g.fill();
 
-    g.strokeStyle("rgba(130, 185, 220, 0.35)");
-    g.lineWidth(1.2);
+    g.strokeStyle("rgba(116, 134, 102, 0.55)");
+    g.lineWidth(1.1);
     g.beginPath();
-    g.roundRect(px, py, pw, ph, 8.0);
+    g.roundRect(px, py, pw, ph, 6.0);
     g.stroke();
 
     g.font("700 12px ui-monospace, monospace");
     g.textBaseline("middle");
     g.textAlign("left");
-    g.fillStyle("rgba(226, 240, 252, 0.95)");
-    g.fillText(hud_state.weapon_name, px + 12.0, py + 16.0);
+    g.fillStyle("rgba(228, 234, 218, 0.96)");
+    g.fillText(hud_state.weapon_name, px + 10.0, py + 14.0);
 
     const std::string mode_text = fireModeLabel(hud_state.fire_mode);
-    const double badge_w = 52.0;
-    const double badge_h = 18.0;
-    const double badge_x = px + pw - badge_w - 12.0;
-    const double badge_y = py + 7.0;
-    g.fillStyle("rgba(64, 160, 255, 0.26)");
+    const double badge_w = 48.0;
+    const double badge_h = 16.0;
+    const double badge_x = px + pw - badge_w - 10.0;
+    const double badge_y = py + 6.0;
+    g.fillStyle("rgba(216, 169, 72, 0.22)");
     g.beginPath();
-    g.roundRect(badge_x, badge_y, badge_w, badge_h, 4.0);
+    g.roundRect(badge_x, badge_y, badge_w, badge_h, 3.5);
     g.fill();
-    g.strokeStyle("rgba(96, 196, 255, 0.85)");
+    g.strokeStyle("rgba(216, 169, 72, 0.82)");
     g.lineWidth(1.0);
     g.beginPath();
-    g.roundRect(badge_x, badge_y, badge_w, badge_h, 4.0);
+    g.roundRect(badge_x, badge_y, badge_w, badge_h, 3.5);
     g.stroke();
-    g.font("700 10px ui-monospace, monospace");
+    g.font("700 9px ui-monospace, monospace");
     g.textAlign("center");
-    g.fillStyle("rgba(176, 228, 255, 0.98)");
+    g.fillStyle("rgba(244, 218, 148, 0.98)");
     g.fillText(mode_text, badge_x + badge_w * 0.5, badge_y + badge_h * 0.5 + 0.5);
 
-    // Equipped attachment loadout badge.
-    const double att_w = pw - 24.0;
-    const double att_h = 18.0;
-    const double att_x = px + 12.0;
-    const double att_y = py + 29.0;
-    g.fillStyle("rgba(72, 214, 162, 0.16)");
+    // Caliber & attachment summary strip
+    const double att_w = pw - 20.0;
+    const double att_h = 16.0;
+    const double att_x = px + 10.0;
+    const double att_y = py + 26.0;
+    g.fillStyle("rgba(28, 36, 30, 0.90)");
     g.beginPath();
-    g.roundRect(att_x, att_y, att_w, att_h, 4.0);
+    g.roundRect(att_x, att_y, att_w, att_h, 3.5);
     g.fill();
-    g.strokeStyle("rgba(72, 214, 162, 0.55)");
+    g.strokeStyle("rgba(116, 134, 102, 0.42)");
     g.lineWidth(1.0);
     g.beginPath();
-    g.roundRect(att_x, att_y, att_w, att_h, 4.0);
+    g.roundRect(att_x, att_y, att_w, att_h, 3.5);
     g.stroke();
-    g.font("700 10px ui-monospace, monospace");
-    g.textAlign("center");
-    g.fillStyle("rgba(176, 244, 222, 0.98)");
-    g.fillText("ATTACH: " + hud_state.attachment_summary,
-               att_x + att_w * 0.5,
-               att_y + att_h * 0.5 + 0.5);
+    g.font("700 9px ui-monospace, monospace");
+    g.textAlign("left");
+    g.fillStyle("rgba(216, 169, 72, 0.95)");
+    g.fillText(hud_state.caliber_label, att_x + 6.0, att_y + att_h * 0.5 + 0.5);
+    g.textAlign("right");
+    g.fillStyle("rgba(188, 204, 178, 0.92)");
+    g.fillText(fitTextLabel(hud_state.attachment_summary, compact ? 19u : 22u),
+               att_x + att_w - 6.0, att_y + att_h * 0.5 + 0.5);
 
     const bool low_ammo = (hud_state.ammo_in_mag <= 5);
     const bool empty_ammo = (hud_state.ammo_in_mag == 0 && !hud_state.round_in_chamber);
-    const int ammo_r = empty_ammo ? 245 : (low_ammo ? 255 : 250);
-    const int ammo_g = empty_ammo ? 62 : (low_ammo ? 196 : 252);
-    const int ammo_b = empty_ammo ? 70 : (low_ammo ? 64 : 255);
+    const int ammo_r = empty_ammo ? 242 : (low_ammo ? 236 : 240);
+    const int ammo_g = empty_ammo ? 68 : (low_ammo ? 180 : 238);
+    const int ammo_b = empty_ammo ? 70 : (low_ammo ? 68 : 216);
 
     std::string mag_text = std::to_string(hud_state.ammo_in_mag);
     if (hud_state.round_in_chamber) {
       mag_text += "+1";
     }
 
-    g.font("700 24px ui-monospace, monospace");
+    g.font("700 26px ui-monospace, monospace");
     g.textAlign("left");
     g.fillStyle(rgbaCss(ammo_r, ammo_g, ammo_b, 0.98));
-    g.fillText(mag_text, px + 12.0, py + 62.0);
+    g.fillText(mag_text, px + 10.0, py + 58.0);
 
     const double mag_w = g.measureText(mag_text).width;
     const std::string reserve_text = "/ " + std::to_string(hud_state.reserve_ammo);
     g.font("600 14px ui-monospace, monospace");
-    g.fillStyle("rgba(176, 200, 220, 0.90)");
-    g.fillText(reserve_text, px + 12.0 + mag_w + 10.0, py + 66.0);
+    g.fillStyle("rgba(176, 192, 166, 0.92)");
+    g.fillText(reserve_text, px + 10.0 + mag_w + 8.0, py + 61.0);
 
     if (isReloadingPhase(hud_state.weapon_phase, hud_state.reload_progress)) {
       const double progress = std::clamp(hud_state.reload_progress, 0.0, 1.0);
-      const double rx = px + 12.0;
-      const double rw = pw - 24.0;
-      const double ry = py + ph - 11.0;
+      const double rx = px + 10.0;
+      const double rw = pw - 20.0;
+      const double ry = py + ph - 9.0;
       g.fillStyle("rgba(255, 255, 255, 0.14)");
       g.beginPath();
-      g.roundRect(rx, ry, rw, 5.0, 2.5);
+      g.roundRect(rx, ry, rw, 4.5, 2.0);
       g.fill();
       if (progress > 0.0) {
-        g.fillStyle("rgba(64, 214, 250, 0.95)");
+        g.fillStyle("rgba(216, 169, 72, 0.96)");
         g.beginPath();
-        g.roundRect(rx, ry, std::max(2.0, rw * progress), 5.0, 2.5);
+        g.roundRect(rx, ry, std::max(2.0, rw * progress), 4.5, 2.0);
         g.fill();
       }
     }
@@ -1540,28 +2246,28 @@ struct WebShooterApp {
 
   void drawObjectiveBar(fs::Ctx2D& g, int w) {
     const bool is_dom = (game_modes.mode() == shooter::gameplay::GameModeKind::Domination);
-    const double bw = 344.0;
-    const double bh = is_dom ? 58.0 : 54.0;
-    const double by = (w < 1280) ? 44.0 : 12.0;
-    const double bx = std::max(12.0, (static_cast<double>(w) - bw) * 0.5);
+    const double bw = 360.0;
+    const double bh = is_dom ? 44.0 : 42.0;
+    const double by = 44.0;  // Positioned cleanly below the 360-deg Bearing Compass Strip.
+    const double bx = std::max(10.0, (static_cast<double>(w) - bw) * 0.5);
 
-    g.fillStyle("rgba(10, 16, 24, 0.74)");
+    g.fillStyle("rgba(15, 20, 18, 0.80)");
     g.beginPath();
-    g.roundRect(bx, by, bw, bh, 8.0);
+    g.roundRect(bx, by, bw, bh, 6.0);
     g.fill();
 
-    g.strokeStyle(is_dom ? "rgba(96, 196, 255, 0.48)" : "rgba(72, 214, 162, 0.52)");
-    g.lineWidth(1.2);
+    g.strokeStyle(is_dom ? "rgba(116, 134, 102, 0.62)" : "rgba(88, 196, 142, 0.62)");
+    g.lineWidth(1.1);
     g.beginPath();
-    g.roundRect(bx, by, bw, bh, 8.0);
+    g.roundRect(bx, by, bw, bh, 6.0);
     g.stroke();
 
-    g.font("700 11px ui-monospace, monospace");
+    g.font("700 10px ui-monospace, monospace");
     g.textBaseline("middle");
     g.textAlign("left");
-    g.fillStyle("rgba(226, 240, 252, 0.95)");
+    g.fillStyle("rgba(228, 234, 218, 0.96)");
     const std::string header_left = hud_state.map_label + " | " + hud_state.mode_label;
-    g.fillText(header_left, bx + 10.0, by + 14.0);
+    g.fillText(header_left, bx + 10.0, by + 12.0);
 
     g.textAlign("right");
     if (is_dom) {
@@ -1569,14 +2275,14 @@ struct WebShooterApp {
           "BLU " + std::to_string(static_cast<int>(std::lround(hud_state.team0_score))) +
           " : " + std::to_string(static_cast<int>(std::lround(hud_state.team1_score))) +
           " RED";
-      g.fillStyle("rgba(168, 224, 255, 0.98)");
-      g.fillText(score_txt, bx + bw - 10.0, by + 14.0);
+      g.fillStyle("rgba(242, 212, 134, 0.98)");
+      g.fillText(score_txt, bx + bw - 10.0, by + 12.0);
     } else {
       const std::string cred_txt =
           "BAG " + std::to_string(hud_state.backpack_credits) +
           " CR | BANK " + std::to_string(hud_state.extracted_credits) + " CR";
-      g.fillStyle("rgba(144, 236, 196, 0.98)");
-      g.fillText(cred_txt, bx + bw - 10.0, by + 14.0);
+      g.fillStyle("rgba(136, 232, 184, 0.98)");
+      g.fillText(cred_txt, bx + bw - 10.0, by + 12.0);
     }
 
     if (is_dom) {
@@ -1584,16 +2290,16 @@ struct WebShooterApp {
       const double gap = 6.0;
       const std::size_t count = std::min<std::size_t>(hud_state.zones.size(), 3u);
       const double slot_w = (bw - 2.0 * pad - gap * 2.0) / 3.0;
-      const double badge_y = by + 26.0;
-      const double badge_h = 25.0;
+      const double badge_y = by + 22.0;
+      const double badge_h = 17.0;
       for (std::size_t i = 0; i < 3; ++i) {
         const double zx = bx + pad + static_cast<double>(i) * (slot_w + gap);
-        int fill_r = 28;
-        int fill_g = 38;
-        int fill_b = 52;
-        int stroke_r = 120;
-        int stroke_g = 146;
-        int stroke_b = 176;
+        int fill_r = 24;
+        int fill_g = 32;
+        int fill_b = 26;
+        int stroke_r = 116;
+        int stroke_g = 134;
+        int stroke_b = 102;
         std::string label(1, "ABC"[i]);
         double progress = 0.0;
         bool contested = false;
@@ -1607,99 +2313,162 @@ struct WebShooterApp {
           contested = z.contested;
           if (z.owner_team == 0) {
             fill_r = 26;
-            fill_g = 96;
-            fill_b = 178;
-            stroke_r = 84;
-            stroke_g = 190;
-            stroke_b = 255;
+            fill_g = 86;
+            fill_b = 152;
+            stroke_r = 88;
+            stroke_g = 186;
+            stroke_b = 248;
           } else if (z.owner_team == 1) {
-            fill_r = 168;
+            fill_r = 152;
             fill_g = 38;
-            fill_b = 44;
-            stroke_r = 255;
-            stroke_g = 104;
-            stroke_b = 108;
+            fill_b = 42;
+            stroke_r = 245;
+            stroke_g = 96;
+            stroke_b = 94;
           }
           if (contested) {
-            stroke_r = 255;
-            stroke_g = 196;
-            stroke_b = 64;
+            stroke_r = 216;
+            stroke_g = 169;
+            stroke_b = 72;
           }
         }
 
-        g.fillStyle(rgbaCss(fill_r, fill_g, fill_b, has_zone ? 0.72 : 0.35));
+        g.fillStyle(rgbaCss(fill_r, fill_g, fill_b, has_zone ? 0.78 : 0.35));
         g.beginPath();
-        g.roundRect(zx, badge_y, slot_w, badge_h, 5.0);
+        g.roundRect(zx, badge_y, slot_w, badge_h, 4.0);
         g.fill();
         g.strokeStyle(rgbaCss(stroke_r, stroke_g, stroke_b, has_zone ? 0.95 : 0.45));
-        g.lineWidth(contested ? 1.6 : 1.1);
+        g.lineWidth(contested ? 1.5 : 1.0);
         g.beginPath();
-        g.roundRect(zx, badge_y, slot_w, badge_h, 5.0);
+        g.roundRect(zx, badge_y, slot_w, badge_h, 4.0);
         g.stroke();
 
-        g.font("700 11px ui-monospace, monospace");
+        g.font("700 10px ui-monospace, monospace");
         g.textAlign("left");
-        g.fillStyle("rgba(240, 248, 255, 0.96)");
-        g.fillText(label, zx + 7.0, badge_y + 10.0);
+        g.fillStyle("rgba(242, 246, 236, 0.96)");
+        g.fillText(label, zx + 6.0, badge_y + 8.5);
 
         if (contested) {
-          g.font("700 9px ui-monospace, monospace");
+          g.font("700 8px ui-monospace, monospace");
           g.textAlign("right");
-          g.fillStyle("rgba(255, 210, 88, 0.98)");
-          g.fillText("CONTESTED", zx + slot_w - 5.0, badge_y + 10.0);
+          g.fillStyle("rgba(242, 204, 98, 0.98)");
+          g.fillText("CONTESTED", zx + slot_w - 5.0, badge_y + 8.5);
         } else if (has_zone) {
           const int pct = static_cast<int>(std::lround(std::abs(progress) * 100.0));
-          g.font("600 9px ui-monospace, monospace");
+          g.font("600 8px ui-monospace, monospace");
           g.textAlign("right");
-          g.fillStyle("rgba(216, 236, 252, 0.88)");
-          g.fillText(std::to_string(pct) + "%", zx + slot_w - 5.0, badge_y + 10.0);
+          g.fillStyle("rgba(220, 230, 212, 0.88)");
+          g.fillText(std::to_string(pct) + "%", zx + slot_w - 5.0, badge_y + 8.5);
         }
 
-        const double bar_x = zx + 7.0;
-        const double bar_y = badge_y + 18.0;
-        const double bar_w = slot_w - 14.0;
-        const double bar_h = 4.0;
-        g.fillStyle("rgba(255, 255, 255, 0.16)");
+        const double bar_x = zx + 6.0;
+        const double bar_y = badge_y + 13.0;
+        const double bar_w = slot_w - 12.0;
+        const double bar_h = 2.5;
+        g.fillStyle("rgba(255, 255, 255, 0.14)");
         g.beginPath();
-        g.roundRect(bar_x, bar_y, bar_w, bar_h, 2.0);
+        g.roundRect(bar_x, bar_y, bar_w, bar_h, 1.25);
         g.fill();
         if (has_zone && std::abs(progress) > 0.01) {
           const double frac = std::clamp(std::abs(progress), 0.0, 1.0);
           const double fill_w = std::max(2.0, bar_w * frac);
           const double fx = (progress >= 0.0) ? bar_x : (bar_x + bar_w - fill_w);
-          g.fillStyle(progress >= 0.0 ? rgbaCss(84, 196, 255, 0.96)
-                                      : rgbaCss(255, 92, 96, 0.96));
+          g.fillStyle(progress >= 0.0 ? rgbaCss(84, 192, 248, 0.96)
+                                      : rgbaCss(245, 86, 86, 0.96));
           g.beginPath();
-          g.roundRect(fx, bar_y, fill_w, bar_h, 2.0);
+          g.roundRect(fx, bar_y, fill_w, bar_h, 1.25);
           g.fill();
         }
       }
     } else {
       const double rx = bx + 10.0;
       const double rw = bw - 20.0;
-      const double ry = by + 32.0;
-      const double rh = 8.0;
-      g.fillStyle("rgba(255, 255, 255, 0.14)");
+      const double ry = by + 24.0;
+      const double rh = 6.5;
+      g.fillStyle("rgba(255, 255, 255, 0.12)");
       g.beginPath();
-      g.roundRect(rx, ry, rw, rh, 4.0);
+      g.roundRect(rx, ry, rw, rh, 3.0);
       g.fill();
       const double prog = std::clamp(hud_state.extraction_progress, 0.0, 1.0);
       if (prog > 0.0) {
-        g.fillStyle("rgba(72, 214, 162, 0.96)");
+        g.fillStyle("rgba(88, 214, 156, 0.96)");
         g.beginPath();
-        g.roundRect(rx, ry, std::max(2.0, rw * prog), rh, 4.0);
+        g.roundRect(rx, ry, std::max(2.0, rw * prog), rh, 3.0);
         g.fill();
       }
-      g.font("600 10px ui-monospace, monospace");
+      g.font("600 9px ui-monospace, monospace");
       g.textAlign("left");
-      g.fillStyle(prog > 0.0 ? "rgba(144, 244, 200, 0.96)"
-                             : "rgba(176, 200, 220, 0.85)");
+      g.fillStyle(prog > 0.0 ? "rgba(148, 240, 200, 0.96)"
+                             : "rgba(166, 180, 154, 0.85)");
       const std::string ex_txt =
           (prog > 0.0)
               ? ("EXTRACTING: " +
                  std::to_string(static_cast<int>(std::lround(prog * 100.0))) + "%")
               : "ENTER EXTRACTION ZONE TO BANK LOOT";
-      g.fillText(ex_txt, rx, by + 48.0);
+      g.fillText(ex_txt, rx, by + 37.0);
+    }
+    g.textAlign("left");
+  }
+
+  void drawQuickBar(fs::Ctx2D& g, int w, int h) {
+    const bool compact = (w < 1020 || h < 560);
+    const int num_slots = std::min<int>(6, static_cast<int>(hud_state.quick_slots.size()));
+    if (num_slots <= 0) {
+      return;
+    }
+    const double gap = 6.0;
+    const double slot_w = compact ? 68.0 : 84.0;
+    const double slot_h = compact ? 46.0 : 52.0;
+    const double total_w = static_cast<double>(num_slots) * slot_w +
+                           static_cast<double>(num_slots - 1) * gap;
+    const double start_x = std::max(8.0, (static_cast<double>(w) - total_w) * 0.5);
+    const double y = std::max(12.0, static_cast<double>(h) - slot_h - 14.0);
+
+    for (int i = 0; i < num_slots; ++i) {
+      const auto& slot = hud_state.quick_slots[static_cast<std::size_t>(i)];
+      const double sx = start_x + static_cast<double>(i) * (slot_w + gap);
+      const bool active = slot.active;
+
+      g.fillStyle(active ? "rgba(34, 40, 30, 0.90)" : "rgba(15, 20, 18, 0.80)");
+      g.beginPath();
+      g.roundRect(sx, y, slot_w, slot_h, 5.0);
+      g.fill();
+
+      g.strokeStyle(active ? "rgba(216, 169, 72, 0.98)" : "rgba(116, 134, 102, 0.48)");
+      g.lineWidth(active ? 1.6 : 1.0);
+      g.beginPath();
+      g.roundRect(sx, y, slot_w, slot_h, 5.0);
+      g.stroke();
+
+      // Consumable progress fill along bottom of active slot
+      const double cd = std::clamp(slot.cooldown_ratio, 0.0, 1.0);
+      if (cd > 0.01) {
+        g.fillStyle("rgba(216, 169, 72, 0.45)");
+        g.beginPath();
+        g.roundRect(sx + 2.0, y + slot_h - 6.0, std::max(2.0, (slot_w - 4.0) * cd), 4.0, 1.5);
+        g.fill();
+      }
+
+      // Slot number badge
+      g.font("700 9px ui-monospace, monospace");
+      g.textBaseline("middle");
+      g.textAlign("left");
+      g.fillStyle(active ? "rgba(242, 212, 134, 0.98)" : "rgba(154, 168, 146, 0.85)");
+      g.fillText("[" + std::to_string(slot.slot_number) + "]", sx + 6.0, y + 11.0);
+
+      // Live count badge
+      if (slot.count >= 0) {
+        g.textAlign("right");
+        g.font("700 10px ui-monospace, monospace");
+        g.fillStyle(slot.count > 0 ? "rgba(232, 238, 224, 0.95)" : "rgba(186, 86, 86, 0.85)");
+        g.fillText(std::to_string(slot.count), sx + slot_w - 6.0, y + 11.0);
+      }
+
+      // Slot label
+      g.font("700 8.5px ui-monospace, monospace");
+      g.textAlign("center");
+      g.fillStyle(active ? "rgba(244, 230, 190, 0.98)" : "rgba(206, 216, 196, 0.90)");
+      g.fillText(fitTextLabel(slot.label, compact ? 7u : 8u), sx + slot_w * 0.5, y + slot_h - 14.0);
     }
     g.textAlign("left");
   }
@@ -1708,141 +2477,265 @@ struct WebShooterApp {
     if (hud_state.consumable_progress <= 0.0 || hud_state.consumable_label.empty()) {
       return;
     }
-    const double bw = 260.0;
-    const double bh = 40.0;
+    const double bw = 250.0;
+    const double bh = 36.0;
     const double bx = (static_cast<double>(w) - bw) * 0.5;
-    const double by = static_cast<double>(h) * 0.5 + 64.0;
+    const double by = static_cast<double>(h) * 0.5 + 52.0;
 
-    g.fillStyle("rgba(10, 16, 24, 0.78)");
+    g.fillStyle("rgba(15, 20, 18, 0.86)");
     g.beginPath();
-    g.roundRect(bx, by, bw, bh, 7.0);
+    g.roundRect(bx, by, bw, bh, 6.0);
     g.fill();
 
-    g.strokeStyle("rgba(72, 214, 162, 0.65)");
+    g.strokeStyle("rgba(216, 169, 72, 0.78)");
     g.lineWidth(1.2);
     g.beginPath();
-    g.roundRect(bx, by, bw, bh, 7.0);
+    g.roundRect(bx, by, bw, bh, 6.0);
     g.stroke();
 
-    g.font("700 11px ui-monospace, monospace");
+    g.font("700 10px ui-monospace, monospace");
     g.textAlign("center");
     g.textBaseline("middle");
-    g.fillStyle("rgba(232, 246, 255, 0.96)");
-    g.fillText(hud_state.consumable_label, bx + bw * 0.5, by + 13.0);
+    g.fillStyle("rgba(242, 232, 204, 0.96)");
+    g.fillText(hud_state.consumable_label, bx + bw * 0.5, by + 12.0);
 
     const double bar_x = bx + 14.0;
-    const double bar_y = by + 25.0;
+    const double bar_y = by + 23.0;
     const double bar_w = bw - 28.0;
-    const double bar_h = 7.0;
-    g.fillStyle("rgba(255, 255, 255, 0.16)");
+    const double bar_h = 6.0;
+    g.fillStyle("rgba(255, 255, 255, 0.14)");
     g.beginPath();
-    g.roundRect(bar_x, bar_y, bar_w, bar_h, 3.5);
+    g.roundRect(bar_x, bar_y, bar_w, bar_h, 3.0);
     g.fill();
     const double prog = std::clamp(hud_state.consumable_progress, 0.0, 1.0);
     if (prog > 0.0) {
-      g.fillStyle("rgba(72, 214, 162, 0.96)");
+      g.fillStyle("rgba(216, 169, 72, 0.96)");
       g.beginPath();
-      g.roundRect(bar_x, bar_y, std::max(2.0, bar_w * prog), bar_h, 3.5);
+      g.roundRect(bar_x, bar_y, std::max(2.0, bar_w * prog), bar_h, 3.0);
       g.fill();
     }
     g.textAlign("left");
   }
 
-  void drawTelemetryBar(fs::Ctx2D& g, int w) {
-    (void)w;
-    const bool ws_live = isWsLive();
-    const std::string mode_text = ws_live ? "WS LIVE" : "LOOPBACK";
-    const std::string rtt_text =
-        "RTT " + std::to_string(static_cast<long long>(std::lround(hud_state.rtt_ms))) + "ms";
-    const std::string aoi_text = "AOI " + std::to_string(hud_state.aoi_entity_count);
-    const std::string alife_text = "A-LIFE " +
-                                   std::to_string(hud_state.alife_online_squads) + "/" +
-                                   std::to_string(hud_state.alife_offline_squads);
-    const std::string fps_text =
-        "FPS " + std::to_string(static_cast<int>(std::lround(fps_ema)));
-    const std::string hitbox_text = show_hitboxes ? "HB ON" : "HB OFF";
-    const std::string full_text = mode_text + " | " + rtt_text + " | " + aoi_text +
-                                  " | " + alife_text + " | " + fps_text +
-                                  " | " + hitbox_text;
+  void drawInventoryOverlay(fs::Ctx2D& g, int w, int h) {
+    const double sw = static_cast<double>(w);
+    const double sh = static_cast<double>(h);
+    // Dimmed backdrop
+    g.fillStyle("rgba(6, 9, 8, 0.62)");
+    g.fillRect(0.0, 0.0, sw, sh);
 
-    g.font("600 11px ui-monospace, monospace");
-    g.textAlign("left");
-    g.textBaseline("middle");
-    const double tw = g.measureText(full_text).width;
-    const double bx = 12.0;
-    const double by = 12.0;
-    const double bw = tw + 20.0;
-    const double bh = 26.0;
+    const double mw = std::max(420.0, std::min(620.0, sw - 32.0));
+    const double mh = std::max(300.0, std::min(410.0, sh - 40.0));
+    const double mx = (sw - mw) * 0.5;
+    const double my = (sh - mh) * 0.5;
 
-    g.fillStyle("rgba(10, 16, 24, 0.66)");
+    g.fillStyle("rgba(15, 20, 18, 0.96)");
     g.beginPath();
-    g.roundRect(bx, by, bw, bh, 6.0);
+    g.roundRect(mx, my, mw, mh, 8.0);
     g.fill();
 
-    g.strokeStyle(ws_live ? "rgba(72, 214, 162, 0.55)"
-                          : "rgba(130, 185, 220, 0.35)");
-    g.lineWidth(1.1);
+    g.strokeStyle("rgba(216, 169, 72, 0.72)");
+    g.lineWidth(1.4);
     g.beginPath();
-    g.roundRect(bx, by, bw, bh, 6.0);
+    g.roundRect(mx, my, mw, mh, 8.0);
     g.stroke();
 
-    g.fillStyle("rgba(224, 240, 252, 0.94)");
-    g.fillText(full_text, bx + 10.0, by + bh * 0.5 + 0.5);
-  }
-
-  void drawKillFeed(fs::Ctx2D& g, int w) {
-    if (hud_state.kill_feed.empty()) {
-      return;
-    }
-    const double row_h = 24.0;
-    const double row_gap = 5.0;
-    const double right_margin = 14.0;
-    double y = 108.0;  // Keep clear of top-right connection panel and objective bar.
-
-    g.font("700 12px ui-monospace, monospace");
-    g.textAlign("left");
+    // Modal header
+    g.font("700 13px ui-monospace, monospace");
     g.textBaseline("middle");
+    g.textAlign("left");
+    g.fillStyle("rgba(242, 214, 138, 0.98)");
+    g.fillText("GRID INVENTORY & STASH", mx + 16.0, my + 20.0);
 
-    for (auto it = hud_state.kill_feed.rbegin(); it != hud_state.kill_feed.rend(); ++it) {
-      const auto& entry = *it;
-      if (entry.lifetime_s <= 0.0 || entry.age_s >= entry.lifetime_s) {
-        continue;
-      }
-      const double remaining = std::clamp(1.0 - (entry.age_s / entry.lifetime_s), 0.0, 1.0);
-      const double alpha = std::clamp(remaining * 1.15, 0.0, 1.0);
-      if (alpha <= 0.02) {
-        continue;
-      }
-      const double tw = g.measureText(entry.text).width;
-      const double bw = std::min(static_cast<double>(w) - 28.0, tw + 24.0);
-      const double bx = std::max(8.0, static_cast<double>(w) - right_margin - bw);
+    g.font("600 10px ui-monospace, monospace");
+    g.textAlign("right");
+    g.fillStyle("rgba(166, 180, 154, 0.90)");
+    g.fillText("[TAB / I] CLOSE", mx + mw - 16.0, my + 20.0);
 
-      g.fillStyle(rgbaCss(10, 16, 24, 0.62 * alpha));
+    g.strokeStyle("rgba(116, 134, 102, 0.35)");
+    g.lineWidth(1.0);
+    g.beginPath();
+    g.moveTo(mx + 12.0, my + 34.0);
+    g.lineTo(mx + mw - 12.0, my + 34.0);
+    g.stroke();
+
+    // Equipped gear & stash summary column
+    const double left_w = 196.0;
+    const double lx = mx + 16.0;
+    double ly = my + 54.0;
+    g.font("700 10px ui-monospace, monospace");
+    g.textAlign("left");
+    g.fillStyle("rgba(216, 169, 72, 0.95)");
+    g.fillText("EQUIPPED LOADOUT", lx, ly);
+    ly += 18.0;
+
+    g.font("600 10px ui-monospace, monospace");
+    g.fillStyle("rgba(220, 228, 210, 0.92)");
+    g.fillText("PRIMARY: " + fitTextLabel(hud_state.weapon_name, 18u), lx, ly);
+    ly += 15.0;
+    g.fillText("CALIBER: " + hud_state.caliber_label, lx, ly);
+    ly += 15.0;
+    g.fillText("PLATES: " + std::to_string(hud_state.armor_plates) +
+                   "  MEDKIT: " + std::to_string(hud_state.medkits),
+               lx, ly);
+    ly += 15.0;
+    g.fillText("FRAG: " + std::to_string(frag_grenades) +
+                   "  SMOKE: " + std::to_string(smoke_charges),
+               lx, ly);
+    ly += 15.0;
+    g.fillText("ATTACH: " + fitTextLabel(hud_state.attachment_summary, 16u), lx, ly);
+    ly += 24.0;
+
+    g.fillStyle("rgba(216, 169, 72, 0.95)");
+    g.font("700 10px ui-monospace, monospace");
+    g.fillText("STASH CREDITS", lx, ly);
+    ly += 18.0;
+    g.font("700 14px ui-monospace, monospace");
+    g.fillStyle("rgba(132, 232, 180, 0.98)");
+    g.fillText(std::to_string(hud_state.extracted_credits) + " CR", lx, ly);
+    ly += 18.0;
+    g.font("600 10px ui-monospace, monospace");
+    g.fillStyle("rgba(176, 192, 166, 0.90)");
+    g.fillText("RAID BAG: " + std::to_string(hud_state.backpack_credits) + " CR", lx, ly);
+
+    // Carry weight bar (kg / max kg)
+    const double wy = my + mh - 46.0;
+    g.fillStyle("rgba(220, 228, 210, 0.92)");
+    g.font("700 10px ui-monospace, monospace");
+    g.fillText("LOAD", lx, wy - 4.0);
+    char wt_buf[64];
+    std::snprintf(wt_buf,
+                  sizeof(wt_buf),
+                  "%.1f / %.1f kg",
+                  hud_state.carry_weight_kg,
+                  hud_state.max_carry_weight_kg);
+    g.textAlign("right");
+    g.fillStyle("rgba(232, 204, 128, 0.96)");
+    g.fillText(wt_buf, lx + left_w - 6.0, wy - 4.0);
+    g.textAlign("left");
+
+    const double wfrac =
+        hud_state.max_carry_weight_kg > 0.01
+            ? std::clamp(hud_state.carry_weight_kg / hud_state.max_carry_weight_kg, 0.0, 1.0)
+            : 0.0;
+    g.fillStyle("rgba(255, 255, 255, 0.12)");
+    g.beginPath();
+    g.roundRect(lx, wy + 4.0, left_w - 6.0, 8.0, 3.0);
+    g.fill();
+    if (wfrac > 0.0) {
+      g.fillStyle(wfrac > 0.85 ? "rgba(240, 76, 72, 0.95)" : "rgba(216, 169, 72, 0.95)");
       g.beginPath();
-      g.roundRect(bx, y, bw, row_h, 5.0);
+      g.roundRect(lx, wy + 4.0, std::max(2.0, (left_w - 6.0) * wfrac), 8.0, 3.0);
       g.fill();
-
-      g.fillStyle(entry.is_headshot ? rgbaCss(255, 38, 46, 0.96 * alpha)
-                                    : rgbaCss(96, 178, 236, 0.85 * alpha));
-      g.beginPath();
-      g.roundRect(bx, y, 4.0, row_h, 2.0);
-      g.fill();
-
-      g.fillStyle(entry.is_headshot ? rgbaCss(255, 118, 122, alpha)
-                                    : rgbaCss(236, 244, 252, alpha));
-      g.fillText(entry.text, bx + 12.0, y + row_h * 0.5 + 0.5);
-
-      y += row_h + row_gap;
     }
+
+    // Right side: 5x4 Backpack Grid
+    const double gx = mx + left_w + 32.0;
+    const double gw = mw - left_w - 48.0;
+    const double gy = my + 50.0;
+    const double gh = mh - 70.0;
+    const int cols = 5;
+    const int rows = 4;
+    const double cell_gap = 5.0;
+    const double cell_w = (gw - cell_gap * (cols - 1)) / static_cast<double>(cols);
+    const double cell_h = (gh - cell_gap * (rows - 1)) / static_cast<double>(rows);
+
+    g.font("700 10px ui-monospace, monospace");
+    g.fillStyle("rgba(216, 169, 72, 0.95)");
+    g.fillText("BACKPACK (5x4)", gx, my + 40.0);
+
+    for (int r = 0; r < rows; ++r) {
+      for (int c = 0; c < cols; ++c) {
+        const int idx = r * cols + c;
+        const double cx = gx + static_cast<double>(c) * (cell_w + cell_gap);
+        const double cy = gy + static_cast<double>(r) * (cell_h + cell_gap);
+
+        const bool occupied =
+            static_cast<std::size_t>(idx) < hud_state.backpack_cells.size();
+        if (!occupied) {
+          g.fillStyle("rgba(22, 29, 24, 0.72)");
+          g.beginPath();
+          g.roundRect(cx, cy, cell_w, cell_h, 4.0);
+          g.fill();
+          g.strokeStyle("rgba(116, 134, 102, 0.28)");
+          g.lineWidth(1.0);
+          g.beginPath();
+          g.roundRect(cx, cy, cell_w, cell_h, 4.0);
+          g.stroke();
+          continue;
+        }
+
+        const auto& cell = hud_state.backpack_cells[static_cast<std::size_t>(idx)];
+        int cr = 88;
+        int cg = 168;
+        int cb = 224;
+        switch (cell.category) {
+          case 0:  // ammo
+            cr = 216;
+            cg = 169;
+            cb = 72;
+            break;
+          case 1:  // armor
+            cr = 88;
+            cg = 172;
+            cb = 220;
+            break;
+          case 2:  // med
+            cr = 94;
+            cg = 212;
+            cb = 132;
+            break;
+          case 3:  // attachment
+            cr = 176;
+            cg = 146;
+            cb = 98;
+            break;
+          case 4:  // intel
+          default:
+            cr = 224;
+            cg = 178;
+            cb = 78;
+            break;
+        }
+
+        g.fillStyle(rgbaCss(cr, cg, cb, 0.16));
+        g.beginPath();
+        g.roundRect(cx, cy, cell_w, cell_h, 4.0);
+        g.fill();
+        g.strokeStyle(rgbaCss(cr, cg, cb, 0.78));
+        g.lineWidth(1.1);
+        g.beginPath();
+        g.roundRect(cx, cy, cell_w, cell_h, 4.0);
+        g.stroke();
+
+        g.font("700 9px ui-monospace, monospace");
+        g.textAlign("left");
+        g.textBaseline("middle");
+        g.fillStyle(rgbaCss(cr, cg, cb, 0.98));
+        g.fillText(fitTextLabel(cell.label, 10u), cx + 5.0, cy + cell_h * 0.36);
+
+        g.font("600 8.5px ui-monospace, monospace");
+        g.fillStyle("rgba(226, 232, 216, 0.90)");
+        std::string sub = "x" + std::to_string(cell.quantity);
+        if (cell.value_credits > 0) {
+          sub += " " + std::to_string(cell.value_credits) + "cr";
+        }
+        g.fillText(fitTextLabel(sub, 13u), cx + 5.0, cy + cell_h * 0.72);
+      }
+    }
+    g.textAlign("left");
   }
 
   void drawPointerLockHint(fs::Ctx2D& g, int w, int h) {
+    if (hud_state.inventory_open) {
+      return;
+    }
     const bool locked = (fs::dom::pointerLockElement() == canvas);
     std::string hint;
     if (!locked) {
-      hint = "CLICK CANVAS TO LOCK MOUSE  |  ESC TO RELEASE";
+      hint = "CLICK CANVAS TO LOCK MOUSE  |  TAB / I INVENTORY  |  ESC RELEASE";
       if (ws_client && !ws_client->isConnected() && !ws_url.empty()) {
-        hint = "CONNECTING WS: " + ws_url + "  |  CLICK CANVAS TO PLAY LOOPBACK";
+        hint = "CONNECTING WS: " + ws_url + "  |  CLICK CANVAS FOR LOOPBACK";
       }
     } else if (ws_client && !ws_client->isConnected() && !ws_url.empty()) {
       hint = "WS CONNECTING: " + ws_url;
@@ -1851,27 +2744,27 @@ struct WebShooterApp {
       return;
     }
 
-    g.font("700 12px ui-monospace, monospace");
+    g.font("700 11px ui-monospace, monospace");
     g.textAlign("center");
     g.textBaseline("middle");
     const double tw = g.measureText(hint).width;
     const double bw = std::min(static_cast<double>(w) - 24.0, tw + 24.0);
-    const double bh = 26.0;
+    const double bh = 24.0;
     const double bx = (static_cast<double>(w) - bw) * 0.5;
-    const double by = std::max(44.0, static_cast<double>(h) - 52.0);
+    const double by = std::max(88.0, static_cast<double>(h) * 0.5 - 96.0);
 
-    g.fillStyle("rgba(10, 16, 24, 0.72)");
+    g.fillStyle("rgba(15, 20, 18, 0.80)");
     g.beginPath();
-    g.roundRect(bx, by, bw, bh, 6.0);
+    g.roundRect(bx, by, bw, bh, 5.0);
     g.fill();
 
-    g.strokeStyle("rgba(130, 185, 220, 0.42)");
+    g.strokeStyle("rgba(116, 134, 102, 0.55)");
     g.lineWidth(1.1);
     g.beginPath();
-    g.roundRect(bx, by, bw, bh, 6.0);
+    g.roundRect(bx, by, bw, bh, 5.0);
     g.stroke();
 
-    g.fillStyle("rgba(224, 240, 252, 0.94)");
+    g.fillStyle("rgba(228, 234, 218, 0.95)");
     g.fillText(hint, bx + bw * 0.5, by + bh * 0.5 + 0.5);
   }
 
@@ -1888,16 +2781,23 @@ struct WebShooterApp {
     hud_ctx.clearRect(0.0, 0.0, static_cast<double>(w), static_cast<double>(h));
     hud_ctx.lineJoin("round");
 
+    drawScreenOverlays(hud_ctx, w, h);
+    drawCompassStrip(hud_ctx, w);
+    drawObjectiveBar(hud_ctx, w);
+    drawSquadFrame(hud_ctx, w, h);
+    drawTacticalRadar(hud_ctx, w, h);
     drawCrosshair(hud_ctx, w, h);
     drawHitMarker(hud_ctx, w, h);
     drawDamageIndicators(hud_ctx, w, h);
     drawVitalsPanel(hud_ctx, w, h);
+    drawChatLogBox(hud_ctx, w, h);
+    drawQuickBar(hud_ctx, w, h);
     drawWeaponPanel(hud_ctx, w, h);
-    drawObjectiveBar(hud_ctx, w);
     drawConsumableProgress(hud_ctx, w, h);
-    drawTelemetryBar(hud_ctx, w);
-    drawKillFeed(hud_ctx, w);
     drawPointerLockHint(hud_ctx, w, h);
+    if (hud_state.inventory_open) {
+      drawInventoryOverlay(hud_ctx, w, h);
+    }
   }
 
   void updateHudState(double dt_s) {
@@ -1907,6 +2807,11 @@ struct WebShooterApp {
     const shooter::CharacterProxyState& predicted_ch = pred.localPredictedState();
     const shooter::CharacterProxyState& ch =
         (ws_live && ws_consumable_initialized) ? ws_consumable_state : predicted_ch;
+    const shooter::Vec3 local_pos =
+        ws_live ? pred.localPredictedState().position
+                : (server.findPlayer(local_player_id)
+                       ? server.findPlayer(local_player_id)->character.position
+                       : predicted_ch.position);
     const auto& ws = pred.localWeaponState();
     const shooter::weapons::WeaponSpec& base_spec =
         shooter::weapons::findWeaponPreset(ws.weapon_id);
@@ -1921,16 +2826,21 @@ struct WebShooterApp {
     hud_state.max_health = 100.0f;
     hud_state.armor = ch.armor;
     hud_state.max_armor = 50.0f;
+    hud_state.stamina = static_cast<float>(std::clamp(stamina, 0.0, 100.0));
+    hud_state.max_stamina = 100.0f;
     switch (ws.weapon_id) {
       case 2:
         hud_state.weapon_name = "PISTOL 9MM";
+        hud_state.caliber_label = "9x19";
         break;
       case 3:
         hud_state.weapon_name = "DMR 7.62";
+        hud_state.caliber_label = "7.62x51";
         break;
       case 1:
       default:
         hud_state.weapon_name = "CARBINE 5.56";
+        hud_state.caliber_label = "5.56x45";
         break;
     }
     hud_state.fire_mode = ws.fire_mode;
@@ -2009,6 +2919,184 @@ struct WebShooterApp {
       }
     }
 
+    // Step 6 Tactical Survival MMO HUD telemetry.
+    hud_state.heading_deg = wrapHeadingDeg(static_cast<double>(-yaw_rad) * 180.0 / kPi);
+    hud_state.radar_range_m = 60.0;
+    hud_state.cluster_cell_label =
+        "CELL " + std::to_string((server.currentTick() / 600u) % 8u);
+    hud_state.inventory_open = hud_state.inventory_open;
+    hud_state.max_carry_weight_kg = mod_pack.rules.max_carry_weight_kg;
+    hud_state.flash_blind_alpha = std::clamp(tactical.flashAlpha(), 0.0, 1.0);
+    hud_state.suppression_alpha = std::clamp(tactical.suppressionAlpha(), 0.0, 1.0);
+
+    // Carry weight calculation from equipped loadout + backpack items.
+    double weight = 8.4;
+    weight += static_cast<double>(hud_state.armor_plates) * 1.4;
+    weight += static_cast<double>(hud_state.medkits) * 0.9;
+    weight += static_cast<double>(frag_grenades) * 0.55;
+    weight += static_cast<double>(smoke_charges) * 0.45;
+    for (const auto& item : player_inventory.backpack) {
+      weight += 1.8 * static_cast<double>(item.quantity);
+    }
+    hud_state.carry_weight_kg = std::min(weight, hud_state.max_carry_weight_kg + 12.0);
+
+    // Quick-access hotbar 1..6 with live counts and consumable progress fill.
+    hud_state.quick_slots.clear();
+    hud_state.quick_slots.reserve(6);
+    const double plate_prog =
+        player_inventory.using_plate
+            ? std::clamp(1.0 - player_inventory.plate_timer_s / kPlateActionDurationS, 0.0, 1.0)
+            : 0.0;
+    const double med_prog =
+        player_inventory.using_medkit
+            ? std::clamp(1.0 - player_inventory.medkit_timer_s / kMedkitActionDurationS, 0.0, 1.0)
+            : 0.0;
+    hud_state.quick_slots.push_back(shooter::render::HudQuickSlot{
+        1, "CARBINE", static_cast<int>(hud_state.ammo_in_mag), ws.weapon_id == 1, 0.0});
+    hud_state.quick_slots.push_back(shooter::render::HudQuickSlot{
+        2, "PISTOL", -1, ws.weapon_id == 2, 0.0});
+    hud_state.quick_slots.push_back(shooter::render::HudQuickSlot{
+        3, "FRAG", frag_grenades, false, 0.0});
+    hud_state.quick_slots.push_back(shooter::render::HudQuickSlot{
+        4, "PLATE", static_cast<int>(hud_state.armor_plates), player_inventory.using_plate, plate_prog});
+    hud_state.quick_slots.push_back(shooter::render::HudQuickSlot{
+        5, "MEDKIT", static_cast<int>(hud_state.medkits), player_inventory.using_medkit, med_prog});
+    hud_state.quick_slots.push_back(shooter::render::HudQuickSlot{
+        6,
+        "SMOKE",
+        smoke_charges,
+        false,
+        smoke_cooldown_s > 0.0 ? std::clamp(1.0 - smoke_cooldown_s / kSmokeCooldownS, 0.0, 1.0)
+                               : 0.0});
+
+    // Backpack 5x4 grid cells populated from PlayerInventory + equipped consumables.
+    hud_state.backpack_cells.clear();
+    hud_state.backpack_cells.reserve(20);
+    for (const auto& item : player_inventory.backpack) {
+      std::uint8_t cat = 4;
+      switch (item.kind) {
+        case shooter::gameplay::LootItemKind::AmmoBox:
+          cat = 0;
+          break;
+        case shooter::gameplay::LootItemKind::ArmorPlate:
+          cat = 1;
+          break;
+        case shooter::gameplay::LootItemKind::Medkit:
+          cat = 2;
+          break;
+        case shooter::gameplay::LootItemKind::Attachment:
+          cat = 3;
+          break;
+        case shooter::gameplay::LootItemKind::ValuableIntel:
+        default:
+          cat = 4;
+          break;
+      }
+      hud_state.backpack_cells.push_back(shooter::render::HudInventoryCell{
+          item.label, item.quantity, item.value_credits, cat});
+    }
+    if (hud_state.backpack_cells.size() < 20u && hud_state.armor_plates > 0u) {
+      hud_state.backpack_cells.push_back(shooter::render::HudInventoryCell{
+          "ARMOR PLATE",
+          static_cast<std::uint16_t>(hud_state.armor_plates),
+          150u,
+          1});
+    }
+    if (hud_state.backpack_cells.size() < 20u && hud_state.medkits > 0u) {
+      hud_state.backpack_cells.push_back(shooter::render::HudInventoryCell{
+          "FIELD MEDKIT",
+          static_cast<std::uint16_t>(hud_state.medkits),
+          200u,
+          2});
+    }
+    if (hud_state.backpack_cells.size() < 20u && smoke_charges > 0) {
+      hud_state.backpack_cells.push_back(shooter::render::HudInventoryCell{
+          "SMOKE CHARGE",
+          static_cast<std::uint16_t>(smoke_charges),
+          80u,
+          3});
+    }
+
+    // Squad party frame data: local operator + tactical squadmate.
+    hud_state.squad_members.clear();
+    const double op_hp_ratio =
+        hud_state.max_health > 0.0f ? hud_state.health / hud_state.max_health : 0.0f;
+    const double op_ar_ratio =
+        hud_state.max_armor > 0.0f ? hud_state.armor / hud_state.max_armor : 0.0f;
+    hud_state.squad_members.push_back(shooter::render::HudSquadMember{
+        "OP-1 (YOU)",
+        static_cast<float>(std::clamp(op_hp_ratio, 0.0, 1.0)),
+        static_cast<float>(std::clamp(op_ar_ratio, 0.0, 1.0)),
+        0.0,
+        ch.alive,
+        true});
+    const double mate_dist = shooter::distance(local_pos, squadmate_state.position);
+    hud_state.squad_members.push_back(shooter::render::HudSquadMember{
+        "KESTREL",
+        static_cast<float>(std::clamp(static_cast<double>(squadmate_state.health) / 100.0, 0.0, 1.0)),
+        static_cast<float>(std::clamp(static_cast<double>(squadmate_state.armor) / 50.0, 0.0, 1.0)),
+        mate_dist,
+        squadmate_state.alive,
+        false});
+
+    // Radar blips centered on player, rotated into player yaw frame.
+    hud_state.radar_blips.clear();
+    const double forward_vec_x = -std::sin(static_cast<double>(yaw_rad));
+    const double forward_vec_z = -std::cos(static_cast<double>(yaw_rad));
+    const double right_vec_x = std::cos(static_cast<double>(yaw_rad));
+    const double right_vec_z = -std::sin(static_cast<double>(yaw_rad));
+    auto pushRadarBlip = [&](const shooter::Vec3& world_pos,
+                             shooter::render::RadarBlipKind kind,
+                             const std::string& tag) {
+      const shooter::Vec3 d = world_pos - local_pos;
+      const double rel_fwd = d.x * forward_vec_x + d.z * forward_vec_z;
+      const double rel_right = d.x * right_vec_x + d.z * right_vec_z;
+      hud_state.radar_blips.push_back(
+          shooter::render::HudRadarBlip{rel_right, rel_fwd, kind, tag});
+    };
+    pushRadarBlip(squadmate_state.position, shooter::render::RadarBlipKind::Friendly, "MATE");
+    for (const auto& zone : game_modes.captureZones()) {
+      pushRadarBlip(zone.position, shooter::render::RadarBlipKind::Objective, zone.label);
+    }
+    for (const auto& ez : game_modes.extractionZones()) {
+      pushRadarBlip(ez.position, shooter::render::RadarBlipKind::Extraction, ez.label);
+    }
+    for (const auto& drop : loot_registry.drops()) {
+      if (!drop.picked_up) {
+        pushRadarBlip(drop.position, shooter::render::RadarBlipKind::Loot, drop.item.label);
+      }
+    }
+    for (const auto& ping : squad.pings()) {
+      pushRadarBlip(ping.position, shooter::render::RadarBlipKind::Ping, ping.label);
+    }
+    if (ws_live) {
+      std::vector<shooter::net::InterpEntityView> views;
+      interpolator.sample(sim_time_s, local_player_id, views);
+      if (views.empty()) {
+        for (const auto& re : pred.remoteEntities()) {
+          if (re.alive) {
+            pushRadarBlip(re.position, shooter::render::RadarBlipKind::Hostile, "ENEMY");
+          }
+        }
+      } else {
+        for (const auto& v : views) {
+          if (v.alive) {
+            pushRadarBlip(v.position, shooter::render::RadarBlipKind::Hostile, "ENEMY");
+          }
+        }
+      }
+    } else {
+      for (const auto& slot : server.players()) {
+        if (slot.character.entity_id == local_player_id || !slot.character.alive) {
+          continue;
+        }
+        const auto kind = (slot.character.team_id == 0)
+                              ? shooter::render::RadarBlipKind::Friendly
+                              : shooter::render::RadarBlipKind::Hostile;
+        pushRadarBlip(slot.character.position, kind, slot.is_bot ? "HOSTILE" : "ALLY");
+      }
+    }
+
     hud_state.step(dt_s);
     paintHud();
   }
@@ -2037,10 +3125,14 @@ struct WebShooterApp {
         ws_client->poll(sim_time_s, bvh, pending_combat_events);
       }
       const bool now_live = isWsLive();
+      if (now_live != interp_was_live) {
+        interpolator.clear();
+        interp_was_live = now_live;
+      }
       if (!was_live && now_live) {
-        hud_state.pushKillFeed("WS: connected " + ws_url);
+        hud_state.pushKillFeed("[ALL] WS: connected " + ws_url);
       } else if (was_live && !now_live) {
-        hud_state.pushKillFeed("WS: disconnected; fallback to loopback");
+        hud_state.pushKillFeed("[ALL] WS: disconnected; fallback to loopback");
         pending_combat_events.clear();
       }
       ws_was_live = now_live;
@@ -2103,6 +3195,27 @@ struct WebShooterApp {
         pe_scene.camera->updateProjectionMatrix();
       }
     }
+
+    // Smooth squadmate patrol and squad coordinator member sync.
+    squadmate_patrol_phase += dt_s * 0.65;
+    const shooter::Vec3 mate_base = player_spawn_pos + shooter::Vec3{3.6, 0.0, -3.0};
+    squadmate_state.entity_id = squadmate_entity_id;
+    squadmate_state.team_id = 0;
+    squadmate_state.alive = true;
+    squadmate_state.health = 100.0f;
+    squadmate_state.armor = 50.0f;
+    squadmate_state.position = {
+        mate_base.x + std::sin(squadmate_patrol_phase) * 2.2,
+        mate_base.y,
+        mate_base.z + std::cos(squadmate_patrol_phase * 0.7) * 1.6,
+    };
+    const shooter::Vec3 squad_viewer_pos =
+        isWsLive()
+            ? ws_client->predicted().localPredictedState().position
+            : (server.findPlayer(local_player_id)
+                   ? server.findPlayer(local_player_id)->character.position
+                   : player_spawn_pos);
+    squad.updateMemberFromState(squadmate_state, squad_viewer_pos);
 
     pe_scene.syncObjectivesAndLoot(game_modes, loot_registry, sim_time_s);
     pe_scene.vfx.step(dt_s);
@@ -2228,22 +3341,47 @@ struct WebShooterApp {
     configureNetworkLatency(0);
     initALife(range_spec);
 
-    // Initialize Step 4 / Step 5 gameplay state.
+    // Initialize Step 4 / Step 5 / Step 6 gameplay and tactical state.
+    player_spawn_pos = spawn_pos;
     player_inventory.grantDefaultKit();
     configureGameMode(start_extraction);
     configureActionMap();
     attachment_loadout_index = 0;
     applyCurrentAttachmentLoadout();
 
+    shooter::net::InterpolatorConfig interp_cfg{};
+    interp_cfg.interp_delay_s = 0.090;
+    interp_cfg.max_extrapolation_s = 0.120;
+    interp_cfg.snap_distance_m = 12.0;
+    interpolator.configure(interp_cfg);
+    interpolator.clear();
+    tactical.clear();
+    squad.clear();
+
+    squadmate_state = shooter::CharacterProxyState{};
+    squadmate_state.entity_id = squadmate_entity_id;
+    squadmate_state.position = spawn_pos + shooter::Vec3{3.6, 0.0, -3.0};
+    squadmate_state.team_id = 0;
+    squadmate_state.alive = true;
+    squadmate_state.health = 100.0f;
+    squadmate_state.armor = 50.0f;
+    shooter::gameplay::SquadMemberStatus op_status{};
+    op_status.entity_id = local_player_id;
+    op_status.callsign = "OP-1";
+    op_status.position = spawn_pos;
+    op_status.is_leader = true;
+    squad.setMember(op_status);
+    squad.updateMemberFromState(squadmate_state, spawn_pos);
+
     if (!ws_url.empty()) {
       ws_client = std::make_unique<shooter::net::WsShooterClient>();
       if (ws_client->connect(ws_url, 0)) {
-        hud_state.pushKillFeed("WS: connecting " + ws_url);
+        hud_state.pushKillFeed("[ALL] WS: connecting " + ws_url);
       } else {
-        hud_state.pushKillFeed("WS: connect failed " + ws_url);
+        hud_state.pushKillFeed("[ALL] WS: connect failed " + ws_url);
       }
     } else {
-      hud_state.pushKillFeed(std::string("LOOPBACK: ") + map_label + " READY");
+      hud_state.pushKillFeed("[ALL] " + map_label + " READY - TAB: INVENTORY, Z: PING");
     }
 
     attachInputHandlers();

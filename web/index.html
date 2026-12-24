@@ -3,18 +3,19 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Shooter Lab - Progressive Engine WebAssembly</title>
+  <title>Shooter Lab - Tactical Survival Engine WebAssembly</title>
   <style>
     :root {
-      --bg: #0a0f14;
-      --panel: rgba(10, 16, 24, 0.78);
-      --panel-border: rgba(130, 185, 220, 0.34);
-      --text: #e4f0fc;
-      --muted: #9ab4cb;
-      --accent: #48d6a2;
-      --accent-hover: #63e6b5;
-      --button: rgba(64, 160, 255, 0.22);
-      --button-border: rgba(96, 196, 255, 0.65);
+      --bg: #0f1412;
+      --panel: rgba(15, 20, 18, 0.86);
+      --panel-border: rgba(116, 134, 102, 0.55);
+      --panel-border-soft: rgba(116, 134, 102, 0.28);
+      --text: #e2e6dc;
+      --muted: #97a390;
+      --accent: #d8a948;
+      --accent-hover: #ebc062;
+      --button: rgba(116, 134, 102, 0.24);
+      --button-border: rgba(158, 178, 138, 0.65);
     }
 
     * {
@@ -39,7 +40,7 @@
       width: 100vw;
       height: 100vh;
       display: block;
-      background: #121820;
+      background: #121815;
       touch-action: none;
       z-index: 1;
     }
@@ -62,7 +63,7 @@
       align-items: center;
       justify-content: center;
       gap: 12px;
-      background: radial-gradient(circle at center, #16202c 0%, #0a0f14 75%);
+      background: radial-gradient(circle at center, #1a231e 0%, #0f1412 76%);
       color: var(--text);
       z-index: 20;
       text-align: center;
@@ -76,8 +77,9 @@
     #boot-title {
       font-size: 20px;
       font-weight: 700;
-      letter-spacing: 0.06em;
+      letter-spacing: 0.08em;
       text-transform: uppercase;
+      color: var(--accent);
     }
 
     #boot-status {
@@ -87,67 +89,77 @@
       max-width: 520px;
     }
 
-    /* Collapsible top-right connection and stage panel */
+    /* Collapsible top-right menu and server connection pill */
     #conn-panel {
       position: fixed;
-      top: 12px;
+      top: 10px;
       right: 12px;
       z-index: 10;
-      width: min(316px, calc(100vw - 24px));
+      width: auto;
+      max-width: min(316px, calc(100vw - 24px));
       background: var(--panel);
       border: 1px solid var(--panel-border);
-      border-radius: 8px;
+      border-radius: 6px;
       backdrop-filter: blur(8px);
       -webkit-backdrop-filter: blur(8px);
       font-size: 12px;
-      box-shadow: 0 4px 18px rgba(0, 0, 0, 0.35);
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+    }
+
+    #conn-panel.expanded {
+      width: min(316px, calc(100vw - 24px));
     }
 
     #conn-header {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 7px 10px;
+      padding: 5px 9px;
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11px;
       font-weight: 700;
+      letter-spacing: 0.04em;
       color: var(--text);
-      gap: 8px;
+      gap: 10px;
+      white-space: nowrap;
     }
 
     #conn-dot {
-      width: 8px;
-      height: 8px;
+      width: 7px;
+      height: 7px;
       border-radius: 50%;
-      background: #8b949e;
+      background: #7f8c7a;
       display: inline-block;
       margin-right: 6px;
       vertical-align: middle;
     }
 
     #conn-dot.live {
-      background: var(--accent);
-      box-shadow: 0 0 8px var(--accent);
+      background: #5fd69c;
+      box-shadow: 0 0 8px rgba(95, 214, 156, 0.9);
     }
 
     #conn-toggle {
-      background: transparent;
-      border: 1px solid rgba(130, 185, 220, 0.3);
+      background: rgba(24, 32, 28, 0.85);
+      border: 1px solid var(--panel-border);
       border-radius: 4px;
       color: var(--muted);
       cursor: pointer;
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      font-size: 11px;
+      font-size: 10px;
+      font-weight: 700;
       padding: 2px 7px;
+      text-transform: uppercase;
     }
 
     #conn-toggle:hover {
-      color: var(--text);
-      border-color: var(--panel-border);
+      color: var(--accent);
+      border-color: var(--accent);
     }
 
     #conn-body {
       padding: 0 10px 10px 10px;
-      border-top: 1px solid rgba(130, 185, 220, 0.16);
+      border-top: 1px solid var(--panel-border-soft);
     }
 
     #conn-body[hidden] {
@@ -168,15 +180,15 @@
       font-weight: 700;
       color: var(--muted);
       text-transform: uppercase;
-      letter-spacing: 0.04em;
+      letter-spacing: 0.05em;
     }
 
     .stage-select {
       width: 100%;
       min-width: 0;
-      background: rgba(6, 10, 15, 0.85);
-      border: 1px solid rgba(130, 185, 220, 0.32);
-      border-radius: 5px;
+      background: rgba(10, 14, 12, 0.90);
+      border: 1px solid var(--panel-border);
+      border-radius: 4px;
       color: var(--text);
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
       font-size: 12px;
@@ -185,7 +197,7 @@
     }
 
     .stage-select:focus {
-      border-color: var(--button-border);
+      border-color: var(--accent);
     }
 
     #conn-row {
@@ -197,9 +209,9 @@
     #ws-url {
       flex: 1;
       min-width: 0;
-      background: rgba(6, 10, 15, 0.85);
-      border: 1px solid rgba(130, 185, 220, 0.32);
-      border-radius: 5px;
+      background: rgba(10, 14, 12, 0.90);
+      border: 1px solid var(--panel-border);
+      border-radius: 4px;
       color: var(--text);
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
       font-size: 12px;
@@ -208,13 +220,13 @@
     }
 
     #ws-url:focus {
-      border-color: var(--button-border);
+      border-color: var(--accent);
     }
 
     .btn {
       background: var(--button);
       border: 1px solid var(--button-border);
-      border-radius: 5px;
+      border-radius: 4px;
       color: var(--text);
       cursor: pointer;
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -225,25 +237,27 @@
     }
 
     .btn:hover {
-      background: rgba(64, 160, 255, 0.34);
+      background: rgba(116, 134, 102, 0.38);
+      border-color: var(--accent);
     }
 
     .btn-secondary {
-      background: rgba(255, 255, 255, 0.06);
-      border-color: rgba(130, 185, 220, 0.28);
+      background: rgba(24, 32, 28, 0.85);
+      border-color: var(--panel-border);
     }
 
     .btn-secondary:hover {
-      background: rgba(255, 255, 255, 0.13);
+      background: rgba(38, 48, 40, 0.92);
     }
 
     .btn-accent {
-      background: rgba(72, 214, 162, 0.22);
-      border-color: rgba(72, 214, 162, 0.65);
+      background: rgba(216, 169, 72, 0.22);
+      border-color: rgba(216, 169, 72, 0.75);
+      color: #f4e2b8;
     }
 
     .btn-accent:hover {
-      background: rgba(72, 214, 162, 0.34);
+      background: rgba(216, 169, 72, 0.34);
     }
 
     #conn-actions {
@@ -260,30 +274,37 @@
       color: var(--muted);
     }
 
-    /* Compact collapsible controls legend below top-left telemetry bar */
+    /* Slim collapsible controls legend pill below top-left squad frame */
     #controls-panel {
       position: fixed;
-      top: 46px;
+      top: 122px;
       left: 12px;
       z-index: 10;
       background: var(--panel);
       border: 1px solid var(--panel-border);
-      border-radius: 8px;
+      border-radius: 6px;
       backdrop-filter: blur(8px);
       -webkit-backdrop-filter: blur(8px);
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
       font-size: 11px;
-      max-width: min(390px, calc(100vw - 24px));
+      max-width: min(410px, calc(100vw - 24px));
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.42);
     }
 
     #controls-panel summary {
       cursor: pointer;
       list-style: none;
-      padding: 7px 11px;
+      padding: 5px 9px;
+      font-size: 11px;
       font-weight: 700;
-      color: var(--text);
+      letter-spacing: 0.04em;
+      color: var(--muted);
       user-select: none;
       white-space: nowrap;
+    }
+
+    #controls-panel[open] summary {
+      color: var(--accent);
     }
 
     #controls-panel summary::-webkit-details-marker {
@@ -291,14 +312,14 @@
     }
 
     #controls-panel[open] summary {
-      border-bottom: 1px solid rgba(130, 185, 220, 0.16);
+      border-bottom: 1px solid var(--panel-border-soft);
     }
 
     #controls-grid {
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
       gap: 4px 12px;
-      padding: 8px 11px 10px 11px;
+      padding: 8px 10px 10px 10px;
       color: var(--muted);
     }
 
@@ -307,8 +328,8 @@
     }
 
     @media (max-width: 780px) {
-      #controls-panel {
-        display: none;
+      #controls-grid {
+        grid-template-columns: 1fr;
       }
     }
   </style>
@@ -323,32 +344,33 @@
   </div>
 
   <details id="controls-panel">
-    <summary>Controls (click to expand)</summary>
+    <summary>Controls</summary>
     <div id="controls-grid">
       <span><strong>WASD</strong> Move</span>
       <span><strong>Mouse</strong> Aim (Lock)</span>
-      <span><strong>LMB</strong> Fire</span>
-      <span><strong>RMB</strong> Aim Down Sights</span>
+      <span><strong>LMB / RMB</strong> Fire / Aim Down Sights</span>
       <span><strong>Space / Shift / Ctrl</strong> Jump / Sprint / Crouch</span>
-      <span><strong>R / G / B</strong> Reload / Grenade / Fire Mode</span>
-      <span><strong>1 / 2</strong> Primary / Secondary</span>
-      <span><strong>E</strong> Pickup Loot</span>
-      <span><strong>F</strong> Cycle Attachments</span>
-      <span><strong>4</strong> Armor Plate</span>
-      <span><strong>5</strong> Medkit</span>
+      <span><strong>R / G / B</strong> Reload / Frag / Fire Mode</span>
+      <span><strong>1 / 2</strong> Carbine / Pistol</span>
+      <span><strong>4 / 5 / 6</strong> Armor Plate / Medkit / Smoke</span>
+      <span><strong>Z</strong> 3D Squad Ping</span>
+      <span><strong>X</strong> Smoke Cloud</span>
+      <span><strong>C</strong> Flashbang</span>
+      <span><strong>Tab / I</strong> Grid Inventory &amp; Stash</span>
+      <span><strong>E / F</strong> Pickup Loot / Cycle Attachments</span>
       <span><strong>M</strong> Switch Mode</span>
       <span><strong>T / L</strong> A-Life Squad / Toggle Pause</span>
-      <span><strong>P</strong> Cycle Loopback RTT (0 / 50 / 150 ms)</span>
-      <span><strong>H / Esc</strong> Hitbox Wireframes / Release Lock</span>
+      <span><strong>P / H</strong> Loopback RTT / Hitbox Wireframes</span>
+      <span><strong>Esc</strong> Close Overlay / Release Mouse</span>
     </div>
   </details>
 
-  <aside id="conn-panel" aria-label="Stage and WebSocket connection">
+  <aside id="conn-panel" aria-label="Menu and WebSocket connection">
     <div id="conn-header">
-      <span><span id="conn-dot"></span>Stage &amp; Connection</span>
-      <button id="conn-toggle" type="button" aria-expanded="true">Hide</button>
+      <span><span id="conn-dot"></span>Menu / Server</span>
+      <button id="conn-toggle" type="button" aria-expanded="false">Show</button>
     </div>
-    <div id="conn-body">
+    <div id="conn-body" hidden>
       <div class="stage-row">
         <label class="stage-label" for="map-select">Map</label>
         <select id="map-select" class="stage-select" aria-label="Map selector">
@@ -377,6 +399,7 @@
 
   <script>
     (function () {
+      const panel = document.getElementById('conn-panel');
       const urlInput = document.getElementById('ws-url');
       const mapSelect = document.getElementById('map-select');
       const modeSelect = document.getElementById('mode-select');
@@ -425,6 +448,11 @@
       }
       updateMeta();
 
+      body.hidden = true;
+      panel.classList.remove('expanded');
+      toggleBtn.textContent = 'Show';
+      toggleBtn.setAttribute('aria-expanded', 'false');
+
       connectBtn.addEventListener('click', function () {
         const target = urlInput.value.trim();
         if (!target) return;
@@ -453,6 +481,7 @@
       toggleBtn.addEventListener('click', function () {
         const hidden = body.hidden;
         body.hidden = !hidden;
+        panel.classList.toggle('expanded', hidden);
         toggleBtn.textContent = hidden ? 'Hide' : 'Show';
         toggleBtn.setAttribute('aria-expanded', hidden ? 'true' : 'false');
       });
