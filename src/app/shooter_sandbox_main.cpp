@@ -25,6 +25,7 @@
 #include "engine/engine.h"
 #include "engine/atmosphere.h"
 #include "engine/renderer.h"
+#include "gameplay/dev_sandbox_and_anim.hpp"
 #include "gameplay/economy_and_gunsmith.hpp"
 #include "gameplay/inventory_and_modes.hpp"
 #include "gameplay/mod_pack.hpp"
@@ -43,6 +44,7 @@
 #include "platform/plat.h"
 #include "platform/sdl/sdl_host.h"
 #include "render/combat_hud.hpp"
+#include "render/third_person_rig.hpp"
 #include "render/weapon_viewmodel.hpp"
 #include "spatial/parkhaus_glb.hpp"
 
@@ -374,6 +376,28 @@ struct SandboxApp {
   bool upper_deck_visited = false;
   fs::DebugDrawer debug_drawer;
 
+  // Step 10: Developer Sandbox Mode (F1 panel, God Mode, Enemy ESP, 3P/Orbit camera,
+  // floor weapon pickups, vaultable fences, action animation tester, holster mounts).
+  shooter::gameplay::DevSandboxState dev_state;
+  shooter::gameplay::WeaponMountLoadout mount_loadout;
+  shooter::gameplay::GroundWeaponRegistry ground_weapons;
+  shooter::gameplay::PlayerActionAnimController action_anim;
+  std::vector<shooter::gameplay::VaultableFence> vault_fences;
+  shooter::render::ThirdPersonCharacterRig third_person_rig;
+  bool third_person_rig_ready = false;
+  double dev_orbit_drag_delta = 0.0;
+  bool dev_orbit_dragging = false;
+  bool dev_orbit_key_left = false;
+  bool dev_orbit_key_right = false;
+  std::uint32_t dev_drop_counter_ = 0;
+  double dev_fp_camera_dip_m = 0.0;
+  double dev_fp_camera_roll_rad = 0.0;
+  double dev_walk_phase_rad = 0.0;
+  bool dev_jump_suppressed = false;
+  double dev_last_drag_x = 0.0;
+  bool dev_vault_override_active = false;
+  shooter::Vec3 dev_vault_override_pos{};
+
   shooter::ai::ALifeWorldSimulator alife;
   bool alife_initialized = false;
   bool alife_enabled = true;
@@ -624,6 +648,531 @@ struct SandboxApp {
             shooter::weapons::presetGrenadeLauncher40mm(), 6);
     selected_weapon_id = 4;
     syncStep8UiLists();
+  }
+
+  /** Maps a holster socket to the Dev Panel button index (1=BackLeft .. 4=ChestRig). */
+  static int devMountSlotIndex(shooter::gameplay::WeaponMountSlot slot) noexcept {
+    switch (slot) {
+      case shooter::gameplay::WeaponMountSlot::BackLeft:
+        return 1;
+      case shooter::gameplay::WeaponMountSlot::BackRight:
+        return 2;
+      case shooter::gameplay::WeaponMountSlot::BackpackSide:
+        return 3;
+      case shooter::gameplay::WeaponMountSlot::ChestRig:
+        return 4;
+      case shooter::gameplay::WeaponMountSlot::ActiveHands:
+      default:
+        return 1;
+    }
+  }
+
+  /**
+   * Step 10: instantiates Developer Sandbox state, holster mount loadout, ground
+   * weapons, action animation controller, and waist-high vaultable test fences.
+   *
+   * Runs BEFORE `setupStep8Systems` so the fence collision triangles are already in
+   * the world BVH when the tactical NavMesh is generated.
+   */
+  void setupStep10Systems(const shooter::Vec3& spawn_pos) {
+    dev_state = shooter::gameplay::DevSandboxState{};
+    mount_loadout.initDefault();
+    action_anim.reset();
+    dev_state.time_scale = 1.0;
+    dev_state.third_person = false;
+    dev_state.free_orbit_cam = false;
+    dev_fp_camera_dip_m = 0.0;
+    dev_fp_camera_roll_rad = 0.0;
+    dev_orbit_dragging = false;
+    dev_walk_phase_rad = 0.0;
+    dev_jump_suppressed = false;
+    dev_vault_override_active = false;
+    dev_vault_override_pos = shooter::Vec3{};
+
+    // Two waist-high test fences right next to the spawn point.
+    vault_fences.clear();
+    vault_fences.push_back(shooter::gameplay::VaultableFence{
+        1u, spawn_pos + shooter::Vec3{0.0, 0.52, -5.0}, shooter::Vec3{2.2, 0.52, 0.14}});
+    vault_fences.push_back(shooter::gameplay::VaultableFence{
+        2u, spawn_pos + shooter::Vec3{5.5, 0.52, -3.5}, shooter::Vec3{2.2, 0.52, 0.14}});
+
+    // Append the fence collision triangles into the world BVH and rebuild it.
+    std::vector<shooter::spatial::Triangle> tris = bvh.triangles();
+    for (const auto& fence : vault_fences) {
+      shooter::gameplay::appendVaultableFenceTriangles(
+          tris, fence, 9100u + static_cast<shooter::EntityId>(fence.fence_id));
+    }
+    bvh.build(std::move(tris));
+
+    // Floor weapons for [F] pickup testing.
+    ground_weapons.spawnDefaultTestWeapons(spawn_pos);
+
+    // Third-person operator rig with live holster sockets, ground weapons, fences.
+    third_person_rig_ready = false;
+    if (pe_scene.scene) {
+      third_person_rig.init(pe_scene.scene);
+      third_person_rig_ready = third_person_rig.isInitialized();
+      if (third_person_rig_ready) {
+        third_person_rig.syncVaultFences(vault_fences);
+        third_person_rig.syncGroundWeapons(ground_weapons, sim_time_s);
+      }
+    }
+    hud_state.pushKillFeed("[DEV] SANDBOX READY - [F1] PANEL  [F5] 1P/3P");
+  }
+
+  void setDevPanelOpen(bool open) {
+    if (dev_state.panel_open == open) {
+      return;
+    }
+    dev_state.panel_open = open;
+    if (open) {
+      // Unlock the pointer so the Dev Sandbox toggle buttons are immediately clickable.
+      setSdlRelativeMouseMode(false);
+      if (fs::dom::pointerLockElement() == canvas) {
+        fs::dom::exitPointerLock();
+      }
+      hud_state.pushKillFeed("[DEV] SANDBOX PANEL OPEN");
+    } else {
+      // Re-lock the pointer so mouse-look resumes right where the player left it.
+      setSdlRelativeMouseMode(true);
+      if (canvas) {
+        canvas.requestPointerLock();
+      }
+      hud_state.pushKillFeed("[DEV] SANDBOX PANEL CLOSED");
+    }
+  }
+
+  void toggleDevPanel() { setDevPanelOpen(!dev_state.panel_open); }
+
+  void toggleDevGodMode() {
+    dev_state.god_mode = !dev_state.god_mode;
+    hud_state.pushKillFeed(dev_state.god_mode ? "[DEV] GOD MODE: ON"
+                                              : "[DEV] GOD MODE: OFF");
+    play2dUiChime("hm_body", 0.62);
+  }
+
+  void toggleDevEnemyEsp() {
+    dev_state.enemy_esp = !dev_state.enemy_esp;
+    if (!dev_state.enemy_esp) {
+      hud_state.esp_markers.clear();
+    }
+    hud_state.pushKillFeed(dev_state.enemy_esp ? "[DEV] ENEMY ESP: ON"
+                                              : "[DEV] ENEMY ESP: OFF");
+    play2dUiChime("hm_body", 0.62);
+  }
+
+  void toggleDevThirdPerson() {
+    dev_state.third_person = !dev_state.third_person;
+    if (!dev_state.third_person) {
+      dev_state.free_orbit_cam = false;
+    } else {
+      dev_state.orbit_yaw_offset_rad = 0.0;
+    }
+    hud_state.pushKillFeed(dev_state.third_person
+                               ? "[DEV] CAMERA: THIRD PERSON [F5]"
+                               : "[DEV] CAMERA: FIRST PERSON [F5]");
+    play2dUiChime("hm_body", 0.62);
+  }
+
+  void toggleDevOrbitCam() {
+    if (!dev_state.third_person) {
+      toggleDevThirdPerson();
+    }
+    dev_state.free_orbit_cam = !dev_state.free_orbit_cam;
+    hud_state.pushKillFeed(dev_state.free_orbit_cam
+                               ? "[DEV] FREE ORBIT 360: ON [Q/E OR RMB DRAG]"
+                               : "[DEV] FREE ORBIT 360: OFF");
+    play2dUiChime("hm_body", 0.62);
+  }
+
+  void cycleDevSlowMo() {
+    if (dev_state.time_scale > 0.75) {
+      dev_state.time_scale = 0.5;
+    } else if (dev_state.time_scale > 0.35) {
+      dev_state.time_scale = 0.25;
+    } else {
+      dev_state.time_scale = 1.0;
+    }
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "[DEV] ANIM SPEED: %.2fx",
+                  dev_state.time_scale);
+    hud_state.pushKillFeed(buf);
+    play2dUiChime("hm_body", 0.62);
+  }
+
+  void applyDevMountSlot(shooter::gameplay::WeaponMountSlot slot) {
+    mount_loadout.setPrimaryHolsterSlot(slot);
+    hud_state.pushKillFeed(std::string("[DEV] HOLSTER MOUNT: ") +
+                           shooter::gameplay::weaponMountSlotName(slot));
+    play2dUiChime("hm_body", 0.62);
+  }
+
+  /** Starts the floor-weapon pickup action on the nearest ground weapon, if any. */
+  bool tryStartDevPickup() {
+    if (action_anim.state().isActive()) {
+      return false;
+    }
+    const shooter::Vec3 pos = getLocalPlayerPos();
+    if (const shooter::gameplay::GroundWeaponItem* gw =
+            ground_weapons.findNearest(pos, 2.6)) {
+      if (action_anim.startPickupFloorWeapon(*gw)) {
+        hud_state.pushKillFeed("[DEV] PICKING UP " + gw->label);
+        return true;
+      }
+      return false;
+    }
+    return false;
+  }
+
+  /** Starts a vault action on the obstacle straight ahead (synthetic fallback for the panel). */
+  bool tryStartDevVault() {
+    if (action_anim.state().isActive()) {
+      return false;
+    }
+    const shooter::Vec3 pos = getLocalPlayerPos();
+    const shooter::gameplay::VaultProbeResult probe =
+        shooter::gameplay::probeVaultAhead(pos, static_cast<double>(yaw_rad), bvh);
+    if (probe.can_vault) {
+      if (action_anim.startVault(probe)) {
+        hud_state.pushKillFeed("[DEV] VAULT FENCE");
+        return true;
+      }
+      return false;
+    }
+    if (action_anim.startSyntheticVaultPreview(pos, static_cast<double>(yaw_rad))) {
+      hud_state.pushKillFeed("[DEV] VAULT PREVIEW (NO FENCE IN FRONT)");
+      return true;
+    }
+    return false;
+  }
+
+  /** Drops an extra test weapon on the floor right in front of the operator. */
+  void spawnDevFloorWeapon() {
+    static constexpr std::uint16_t kDevDropOrder[4] = {5, 1, 6, 7};
+    const std::size_t idx = dev_drop_counter_ % 4u;
+    ++dev_drop_counter_;
+    const double sy = std::sin(static_cast<double>(yaw_rad));
+    const double cy = std::cos(static_cast<double>(yaw_rad));
+    const shooter::Vec3 pos = getLocalPlayerPos();
+    const shooter::Vec3 drop_pos{pos.x - sy * 1.35, pos.y + 0.02, pos.z - cy * 1.35};
+    const std::uint32_t gid =
+        ground_weapons.spawnGroundWeapon(kDevDropOrder[idx], drop_pos, 0.45);
+    hud_state.pushKillFeed("[DEV] DROPPED TEST WEAPON #" + std::to_string(gid));
+    play2dUiChime("hm_body", 0.62);
+  }
+
+  /** Hit-tests every clickable Dev Sandbox panel button at cursor `(cx, cy)`. */
+  bool handleDevPanelMouseClick(int button, double cx, double cy) {
+    if (!dev_state.panel_open) {
+      return false;
+    }
+    const shooter::render::DevPanelLayout layout =
+        shooter::render::computeDevPanelLayout(hud.width(), hud.height());
+    if (!layout.panel.contains(cx, cy)) {
+      return false;
+    }
+    (void)button;
+
+    if (layout.btn_close.contains(cx, cy)) {
+      setDevPanelOpen(false);
+      return true;
+    }
+    if (layout.btn_god_mode.contains(cx, cy)) {
+      toggleDevGodMode();
+      return true;
+    }
+    if (layout.btn_enemy_esp.contains(cx, cy)) {
+      toggleDevEnemyEsp();
+      return true;
+    }
+    if (layout.btn_third_person.contains(cx, cy)) {
+      toggleDevThirdPerson();
+      return true;
+    }
+    if (layout.btn_orbit_cam.contains(cx, cy)) {
+      toggleDevOrbitCam();
+      return true;
+    }
+    if (layout.btn_test_pickup.contains(cx, cy)) {
+      if (!tryStartDevPickup()) {
+        if (action_anim.state().isActive()) {
+          hud_state.pushKillFeed("[DEV] ACTION ANIMATION BUSY");
+        } else {
+          hud_state.pushKillFeed("[DEV] NO GROUND WEAPON WITHIN 2.6M");
+        }
+      }
+      return true;
+    }
+    if (layout.btn_test_vault.contains(cx, cy)) {
+      if (!tryStartDevVault() && action_anim.state().isActive()) {
+        hud_state.pushKillFeed("[DEV] ACTION ANIMATION BUSY");
+      }
+      return true;
+    }
+    if (layout.btn_spawn_weapon.contains(cx, cy)) {
+      spawnDevFloorWeapon();
+      return true;
+    }
+    if (layout.btn_slow_mo.contains(cx, cy)) {
+      cycleDevSlowMo();
+      return true;
+    }
+    if (layout.btn_mount_back_left.contains(cx, cy)) {
+      applyDevMountSlot(shooter::gameplay::WeaponMountSlot::BackLeft);
+      return true;
+    }
+    if (layout.btn_mount_back_right.contains(cx, cy)) {
+      applyDevMountSlot(shooter::gameplay::WeaponMountSlot::BackRight);
+      return true;
+    }
+    if (layout.btn_mount_pack_side.contains(cx, cy)) {
+      applyDevMountSlot(shooter::gameplay::WeaponMountSlot::BackpackSide);
+      return true;
+    }
+    if (layout.btn_mount_chest.contains(cx, cy)) {
+      applyDevMountSlot(shooter::gameplay::WeaponMountSlot::ChestRig);
+      return true;
+    }
+    return true;
+  }
+
+  /** God Mode: keeps the local operator permanently at full vitals. */
+  void applyDevGodMode() {
+    if (!dev_state.god_mode) {
+      return;
+    }
+    // Immune to all bot shots, explosions, and fall damage on the authoritative slot.
+    for (auto& slot : server.playersMut()) {
+      if (slot.character.entity_id != local_player_id) {
+        continue;
+      }
+      slot.character.alive = true;
+      slot.character.health = 100.0f;
+      slot.character.armor = 50.0f;
+      break;
+    }
+    local_stamina = 100.0f;
+    hud_state.player_dead = false;
+    hud_state.player_downed = false;
+    hud_state.health = 100.0f;
+    hud_state.armor = 50.0f;
+    hud_state.stamina = 100.0f;
+    prev_local_dead = false;
+  }
+
+  /**
+   * Steps the inspected character action animation and applies its outputs
+   * (vault position override, floor pickup grab, 1P camera dip/roll).
+   *
+   * Called once per fixed 60 Hz simulation step, so scaling the `accum_s` feed by
+   * `dev_state.time_scale` yields genuine 0.5x / 0.25x slow-motion inspection.
+   */
+  void stepDevActionAnimation(double scaled_dt) {
+    if (!action_anim.state().isActive()) {
+      dev_fp_camera_dip_m = 0.0;
+      dev_fp_camera_roll_rad = 0.0;
+      dev_vault_override_active = false;
+      if (scaled_dt <= 0.0) {
+        return;
+      }
+    }
+    const shooter::gameplay::ActionAnimStepOutput out = action_anim.step(scaled_dt);
+    dev_fp_camera_dip_m = out.fp_camera_dip_m;
+    dev_fp_camera_roll_rad = out.fp_camera_roll_rad;
+
+    // Vault arc: override the authoritative slot AND the local render position so the
+    // first-person camera and the third-person rig follow the exact same trajectory.
+    dev_vault_override_active = out.position_override;
+    if (out.position_override) {
+      dev_vault_override_pos = out.new_pos;
+      if (shooter::CharacterProxyState* ch = findLocalCharacterMut()) {
+        ch->position = out.new_pos;
+        ch->velocity = shooter::Vec3{};
+      }
+    }
+
+    if (out.pickup_grab_now) {
+      if (out.grabbed_ground_id != 0u) {
+        (void)ground_weapons.markPickedUp(out.grabbed_ground_id);
+      }
+      if (out.grabbed_weapon_id != 0u) {
+        mount_loadout.equipPickedUpWeapon(out.grabbed_weapon_id);
+        switchToWeapon(out.grabbed_weapon_id);
+        hud_state.pushKillFeed("[DEV] EQUIPPED FLOOR WEAPON (MOUNT: " +
+                               std::string(shooter::gameplay::weaponMountSlotName(
+                                   mount_loadout.preferredHolsterSlot())) +
+                               ")");
+      }
+    }
+  }
+
+  /** Projects every alive enemy head/feet into HUD ESP markers and queues X-ray capsules. */
+  void syncEnemyEsp() {
+    hud_state.esp_markers.clear();
+    if (!dev_state.enemy_esp || !pe_scene.camera) {
+      return;
+    }
+    const int vw = hud.width();
+    const int vh = hud.height();
+    if (vw <= 0 || vh <= 0) {
+      return;
+    }
+    const shooter::Vec3 eye = getLocalPlayerPos() + shooter::Vec3{0.0, 1.62, 0.0};
+
+    auto projectPoint = [&](const shooter::Vec3& world, double& sx, double& sy) {
+      const fs::Matrix4& view = pe_scene.camera->matrixWorldInverse;
+      fs::Vector3 cam(world.x, world.y, world.z);
+      cam.applyMatrix4(view);
+      if (cam.z > -pe_scene.camera->near) {
+        return false;
+      }
+      fs::Vector3 ndc(world.x, world.y, world.z);
+      fs::project(ndc, *pe_scene.camera);
+      if (!(ndc.z >= -1.0 && ndc.z <= 1.0)) {
+        return false;
+      }
+      sx = (ndc.x * 0.5 + 0.5) * static_cast<double>(vw);
+      sy = (-ndc.y * 0.5 + 0.5) * static_cast<double>(vh);
+      return true;
+    };
+
+    auto addMarker = [&](const shooter::Vec3& pos,
+                         float health,
+                         float armor,
+                         bool alive,
+                         std::uint8_t team_id) {
+      (void)armor;
+      if (!alive) {
+        return;
+      }
+      const shooter::Vec3 head = pos + shooter::Vec3{0.0, 1.72, 0.0};
+      const shooter::Vec3 feet = pos + shooter::Vec3{0.0, 0.04, 0.0};
+      double head_x = 0.0;
+      double head_y = 0.0;
+      double feet_x = 0.0;
+      double feet_y = 0.0;
+      if (!projectPoint(head, head_x, head_y) || !projectPoint(feet, feet_x, feet_y)) {
+        return;
+      }
+      const double dist_m = shooter::distance(eye, head);
+      const double box_h = std::clamp(feet_y - head_y, 18.0, 640.0);
+      const double box_w = std::clamp(box_h * 0.42, 9.0, 260.0);
+
+      // Wall occlusion test from the player's eye to the target torso.
+      bool occluded = false;
+      {
+        const shooter::Vec3 aim = (pos + shooter::Vec3{0.0, 1.15, 0.0}) - eye;
+        const double len = shooter::length(aim);
+        if (len > 0.05 && !bvh.empty()) {
+          shooter::RayQuery rq{};
+          rq.origin = eye;
+          rq.dir = aim * (1.0 / len);
+          rq.t_min = 0.0;
+          rq.t_max = std::max(0.0, len - 0.35);
+          rq.layer_mask = shooter::CollisionLayer::kWorldStatic |
+                          shooter::CollisionLayer::kDrivable;
+          occluded = bvh.raycast(rq).hit;
+        }
+      }
+
+      shooter::render::HudEspMarker marker{};
+      marker.screen_x = head_x;
+      marker.screen_y = head_y;
+      marker.box_w = box_w;
+      marker.box_h = box_h;
+      marker.health_ratio = std::clamp(health / 100.0f, 0.0f, 1.0f);
+      marker.distance_m = dist_m;
+      marker.label = (team_id == 0u) ? "ALLY" : "BOT";
+      marker.occluded = occluded;
+      marker.hostile = (team_id != 0u);
+      hud_state.esp_markers.push_back(std::move(marker));
+    };
+
+    if (udp_client && udp_client->isSocketOpen()) {
+      for (const auto& rem : udp_client->predicted().remoteEntities()) {
+        addMarker(rem.position, rem.health, rem.armor, rem.alive, rem.team_id);
+      }
+      return;
+    }
+    for (const auto& slot : server.players()) {
+      if (slot.character.entity_id == local_player_id) {
+        continue;
+      }
+      addMarker(slot.character.position,
+                slot.character.health,
+                slot.character.armor,
+                slot.character.alive,
+                slot.character.team_id);
+    }
+  }
+
+  /** Queues X-ray crimson 3D capsules through walls for every alive enemy bot. */
+  void queueEnemyEspCapsules() {
+    if (!dev_state.enemy_esp) {
+      return;
+    }
+    const fs::Color body_col(0.97, 0.24, 0.18);
+    const fs::Color head_col(1.0, 0.72, 0.24);
+    auto queueBot = [&](const shooter::Vec3& pos, std::uint8_t team_id, bool alive) {
+      if (!alive || team_id == 0u) {
+        return;
+      }
+      const fs::Vector3 feet(pos.x, pos.y + 0.30, pos.z);
+      const fs::Vector3 chest(pos.x, pos.y + 1.42, pos.z);
+      const fs::Vector3 head(pos.x, pos.y + 1.80, pos.z);
+      debug_drawer.addCapsule(feet, chest, 0.34, body_col, 12, true);
+      debug_drawer.addCapsule(chest, head, 0.17, head_col, 10, true);
+      debug_drawer.addBox(fs::Vector3(pos.x - 0.34, pos.y, pos.z - 0.34),
+                          fs::Vector3(pos.x + 0.34, pos.y + 0.06, pos.z + 0.34),
+                          body_col, true);
+    };
+    if (udp_client && udp_client->isSocketOpen()) {
+      for (const auto& rem : udp_client->predicted().remoteEntities()) {
+        queueBot(rem.position, rem.team_id, rem.alive);
+      }
+      return;
+    }
+    for (const auto& slot : server.players()) {
+      if (slot.character.entity_id == local_player_id) {
+        continue;
+      }
+      queueBot(slot.character.position, slot.character.team_id, slot.character.alive);
+    }
+  }
+
+  /** Free-orbit 3P camera yaw from Q/E, arrow keys, or right-mouse drag. */
+  void stepDevOrbitCamera(double dt_s) {
+    if (!dev_state.third_person || !dev_state.free_orbit_cam) {
+      dev_orbit_drag_delta = 0.0;
+      return;
+    }
+    dev_state.orbit_yaw_offset_rad += dev_orbit_drag_delta;
+    dev_orbit_drag_delta = 0.0;
+    double key_dir = 0.0;
+    if (dev_orbit_key_left) {
+      key_dir += 1.0;
+    }
+    if (dev_orbit_key_right) {
+      key_dir -= 1.0;
+    }
+    dev_state.orbit_yaw_offset_rad += key_dir * 1.85 * dt_s;
+    dev_state.orbit_yaw_offset_rad =
+        std::remainder(dev_state.orbit_yaw_offset_rad, 2.0 * kPi);
+  }
+
+  /** Pushes the live Developer Sandbox flags into the HUD state. */
+  void syncDevHudState() {
+    hud_state.dev_panel_open = dev_state.panel_open;
+    hud_state.dev_god_mode = dev_state.god_mode;
+    hud_state.dev_enemy_esp = dev_state.enemy_esp;
+    hud_state.dev_third_person = dev_state.third_person;
+    hud_state.dev_orbit_cam = dev_state.free_orbit_cam;
+    hud_state.dev_time_scale = dev_state.time_scale;
+    hud_state.dev_mount_slot = devMountSlotIndex(mount_loadout.preferredHolsterSlot());
+    const char* anim_lbl = action_anim.activeActionLabel();
+    hud_state.active_anim_label =
+        (anim_lbl != nullptr && anim_lbl[0] != '\0') ? std::string(anim_lbl)
+                                                    : std::string();
   }
 
   shooter::weapons::WeaponState* activeLocalWeaponStateMut() {
@@ -1881,7 +2430,28 @@ struct SandboxApp {
         return;
       }
       action_map.feedKey(code, true);
+      if (code == "KeyQ" || code == "ArrowLeft") {
+        dev_orbit_key_left = true;
+      } else if (code == "KeyE" || code == "ArrowRight") {
+        dev_orbit_key_right = true;
+      }
       if (!ev.repeat) {
+        // Step 10 Developer Mode hotkeys (work even while eliminated or downed).
+        if (code == "F1" || code == "Backquote") {
+          toggleDevPanel();
+          ev.preventDefault();
+          return;
+        }
+        if (code == "F5") {
+          toggleDevThirdPerson();
+          ev.preventDefault();
+          return;
+        }
+        if (code == "Escape" && dev_state.panel_open) {
+          setDevPanelOpen(false);
+          ev.preventDefault();
+          return;
+        }
         if (hud_state.player_dead) {
           if (code == "Space" || code == "KeyR") {
             triggerPlayerRespawn(safe_camp_beacon_id);
@@ -2010,6 +2580,11 @@ struct SandboxApp {
 
     auto on_keyup = [this](fs::dom::Event& ev) {
       const std::string code = toDomKeyCode(ev.code, ev.key);
+      if (code == "KeyQ" || code == "ArrowLeft") {
+        dev_orbit_key_left = false;
+      } else if (code == "KeyE" || code == "ArrowRight") {
+        dev_orbit_key_right = false;
+      }
       action_map.feedKey(code, false);
     };
 
@@ -2017,6 +2592,20 @@ struct SandboxApp {
       syncCursorFromEvent(ev, true);
       if (hud_state.inventory_open) {
         handleInventoryMouseClick(ev.button, mouse_x, mouse_y);
+        ev.preventDefault();
+        return;
+      }
+      // Step 10: clickable Developer Sandbox panel takes pointer priority.
+      if (dev_state.panel_open) {
+        if (handleDevPanelMouseClick(ev.button, mouse_x, mouse_y)) {
+          ev.preventDefault();
+          return;
+        }
+      }
+      // Right-mouse drag orbits the free 3P camera around the character.
+      if (ev.button == 2 && dev_state.third_person && dev_state.free_orbit_cam) {
+        dev_orbit_dragging = true;
+        dev_last_drag_x = mouse_x;
         ev.preventDefault();
         return;
       }
@@ -2028,6 +2617,9 @@ struct SandboxApp {
     };
 
     auto on_pointer_up = [this](fs::dom::Event& ev) {
+      if (ev.button == 2) {
+        dev_orbit_dragging = false;
+      }
       if (hud_state.inventory_open) {
         return;
       }
@@ -2047,6 +2639,14 @@ struct SandboxApp {
           }
         }
         hud_state.hovered_grid_slot = hovered;
+        ev.preventDefault();
+        return;
+      }
+      // Right-mouse drag smoothly rotates the free-orbit 3D inspection camera.
+      if (dev_orbit_dragging && dev_state.third_person && dev_state.free_orbit_cam) {
+        const double dx = ev.movementX != 0.0 ? ev.movementX : (mouse_x - dev_last_drag_x);
+        dev_last_drag_x = mouse_x;
+        dev_orbit_drag_delta -= dx * 0.0060;
         ev.preventDefault();
         return;
       }
@@ -2115,7 +2715,7 @@ struct SandboxApp {
     if (action_map.isDown("ads")) {
       buttons |= shooter::InputButton::kAds;
     }
-    if (action_map.isDown("jump")) {
+    if (action_map.isDown("jump") && !dev_jump_suppressed) {
       buttons |= shooter::InputButton::kJump;
     }
     if (action_map.isDown("sprint")) {
@@ -2203,6 +2803,11 @@ struct SandboxApp {
   }
 
   shooter::Vec3 getLocalPlayerPos() const {
+    // Step 10: while a vault action animation drives the character, the arc position
+    // takes precedence so both the 1P camera and the 3P rig follow it exactly.
+    if (dev_vault_override_active) {
+      return dev_vault_override_pos;
+    }
     if (udp_client && udp_client->isSocketOpen()) {
       return udp_client->predicted().localPredictedState().position;
     }
@@ -2381,6 +2986,9 @@ struct SandboxApp {
   }
 
   void handleGameplayActions() {
+    if (dev_jump_suppressed && !action_anim.state().isActive()) {
+      dev_jump_suppressed = false;
+    }
     if (action_map.wasPressed("inventory")) {
       if (hud_state.inventory_open) {
         closeInventoryModal(true);
@@ -2456,7 +3064,9 @@ struct SandboxApp {
       hud_state.pushKillFeed("[TACTICAL] Flashbang detonated");
     }
 
-    if (action_map.wasPressed("interact")) {
+    // Q/E drive the free-orbit inspection camera, so they must not loot/open NPCs.
+    const bool orbit_keys_reserved = dev_state.third_person && dev_state.free_orbit_cam;
+    if (action_map.wasPressed("interact") && !orbit_keys_reserved) {
       // First check proximity to a Safe-Zone NPC to open their modal tab directly.
       if (const shooter::gameplay::SafeZoneNpc* npc =
               npc_registry.findNearest(player_pos, 3.4)) {
@@ -2503,7 +3113,16 @@ struct SandboxApp {
     }
 
     if (action_map.wasPressed("cycle_attachment")) {
-      cycleAttachmentPreset();
+      // Step 10: [F] prioritizes a nearby floor weapon; falls back to attachment cycling.
+      const shooter::Vec3 pos_now = getLocalPlayerPos();
+      const shooter::gameplay::GroundWeaponItem* near_gw =
+          action_anim.state().isActive() ? nullptr
+                                         : ground_weapons.findNearest(pos_now, 2.6);
+      if (near_gw != nullptr && action_anim.startPickupFloorWeapon(*near_gw)) {
+        hud_state.pushKillFeed("[DEV] PICKING UP " + near_gw->label);
+      } else {
+        cycleAttachmentPreset();
+      }
     }
 
     if (action_map.wasPressed("use_plate")) {
@@ -2519,6 +3138,20 @@ struct SandboxApp {
         if (inventory.startUseMedkit(*ch)) {
           hud_state.pushKillFeed("MEDKIT: APPLYING");
         }
+      }
+    }
+
+    // Step 10: [SPACE] vaults a waist-high fence when one is directly ahead,
+    // otherwise the regular jump input passes straight through unimpeded.
+    if (action_map.wasPressed("jump") && !action_anim.state().isActive()) {
+      const shooter::gameplay::VaultProbeResult probe =
+          shooter::gameplay::probeVaultAhead(player_pos, static_cast<double>(yaw_rad), bvh);
+      if (probe.can_vault && action_anim.startVault(probe)) {
+        dev_jump_suppressed = true;
+        char vb[64];
+        std::snprintf(vb, sizeof(vb), "[DEV] VAULT FENCE (%.2fM)",
+                      probe.obstacle_height_m);
+        hud_state.pushKillFeed(vb);
       }
     }
 
@@ -2540,6 +3173,11 @@ struct SandboxApp {
       inventory.stepConsumables(*ch, dt_s);
     }
 
+    // Step 10: step the inspected character action animation on the fixed simulation
+    // clock. Because `accum_s` already advances by `dev_state.time_scale`, 0.5x and
+    // 0.25x produce genuine slow-motion vault/pickup inspection.
+    stepDevActionAnimation(shooter::kFixedDt);
+
     // Step 8: respawn beacons, bleedout/revive ticks, spawn grace, and stealth environment.
     respawn.step(dt_s, server, &inventory, &mail_box, sim_time_s);
     if (respawn.isInSpawnGrace(local_player_id)) {
@@ -2549,6 +3187,8 @@ struct SandboxApp {
         slot->alive = true;
       }
     }
+    // Step 10: God Mode re-applies after respawn/bleedout ticks so nothing downskills it.
+    applyDevGodMode();
     if (recent_shot_timer_s > 0.0) {
       recent_shot_timer_s = std::max(0.0, recent_shot_timer_s - dt_s);
     }
@@ -2630,6 +3270,23 @@ struct SandboxApp {
               }
             }
             hud_state.interact_prompt = near_drop ? ("[E] PICKUP " + drop_lbl) : "";
+          }
+        }
+
+        // Step 10: [F] ground-weapon pickup and [SPACE] fence-vault prompts take priority
+        // so developers always see the exact action animation they are about to trigger.
+        if (!action_anim.state().isActive() && !hud_state.inventory_open) {
+          const shooter::gameplay::GroundWeaponItem* near_gw =
+              ground_weapons.findNearest(local_ch->position, 2.6);
+          if (near_gw != nullptr) {
+            hud_state.interact_prompt = "[F] PICK UP " + near_gw->label;
+          } else {
+            const shooter::gameplay::VaultProbeResult vault_probe =
+                shooter::gameplay::probeVaultAhead(
+                    local_ch->position, static_cast<double>(yaw_rad), bvh);
+            if (vault_probe.can_vault) {
+              hud_state.interact_prompt = "[SPACE] VAULT FENCE";
+            }
           }
         }
 
@@ -2868,7 +3525,10 @@ struct SandboxApp {
 
     updatePrevHealthMaps();
     {
-      const bool now_dead = !client.localPredictedState().alive;
+      // Step 10: God Mode resurrects immediately after authoritative damage so bot
+      // shots, explosions, and fall damage can never reach the eliminated screen.
+      applyDevGodMode();
+      const bool now_dead = !client.localPredictedState().alive && !dev_state.god_mode;
       if (!prev_local_dead && now_dead) {
         hud_state.player_dead = true;
         hud_state.inventory_open = false;
@@ -3219,6 +3879,10 @@ struct SandboxApp {
     // Step 8: Day/Night, NVG, flashlight, zeroing, ammo types, economy, mail, respawn.
     syncStep8UiLists();
 
+    // Step 10: Developer Sandbox flags, projected Enemy ESP markers, action label.
+    syncDevHudState();
+    syncEnemyEsp();
+
     hud_state.step(dt_s);
     if (hud_initialized) {
       hud.paint(hud_state);
@@ -3283,7 +3947,10 @@ struct SandboxApp {
     shake_trauma = std::max(0.0, shake_trauma - 1.8 * dt_s);
     shake_clock_s += dt_s;
 
-    accum_s += dt_s;
+    // Step 10: slow motion scales the whole fixed-step simulation and the inspected
+    // character action animation identically (1.0x / 0.5x / 0.25x).
+    const double dev_time_scale = std::clamp(dev_state.time_scale, 0.05, 4.0);
+    accum_s += dt_s * dev_time_scale;
     int steps = 0;
     constexpr int kMaxStepsPerFrame = 6;
     while (accum_s >= shooter::kFixedDt && steps < kMaxStepsPerFrame) {
@@ -3322,15 +3989,79 @@ struct SandboxApp {
       pe_scene.syncFromWorld(server, client, show_hitboxes, rewind_preview_s, dt_s);
     }
 
-    // Apply attachment-tuned ADS FOV scale, recoil, and explosion shake onto the camera.
+    // Step 10: visual slow-motion ratio reused by the third-person inspection rig.
+    const double dev_scaled_dt = dt_s;
+    stepDevOrbitCamera(dt_s);
+
+    // ADS blend drives the third-person aiming pose and the camera FOV zoom.
     const shooter::weapons::WeaponState* active_ws_ptr = nullptr;
     if (const auto* lslot = server.findPlayer(local_player_id)) {
-      active_ws_ptr = (lslot->active_slot == 0u) ? &lslot->primary_weapon : &lslot->secondary_weapon;
+      active_ws_ptr = (lslot->active_slot == 0u) ? &lslot->primary_weapon
+                                                : &lslot->secondary_weapon;
     }
     const double ads_alpha =
         std::clamp(active_ws_ptr ? active_ws_ptr->ads_alpha
                                  : client.localWeaponState().ads_alpha,
                    0.0, 1.0);
+
+    // Step 10: third-person operator rig + over-the-shoulder / 360 orbit camera.
+    if (dev_state.third_person && third_person_rig_ready && pe_scene.camera) {
+      const shooter::Vec3 ppos = getLocalPlayerPos();
+      const shooter::CharacterProxyState* local_ch = findLocalCharacterMut();
+      const shooter::Vec3 velocity =
+          local_ch != nullptr ? local_ch->velocity : shooter::Vec3{};
+      const double horiz_speed = std::hypot(velocity.x, velocity.z);
+      dev_walk_phase_rad += horiz_speed * dev_scaled_dt * 2.5;
+
+      shooter::render::ThirdPersonPoseInput pose{};
+      pose.position = ppos;
+      pose.yaw_rad = static_cast<double>(yaw_rad);
+      pose.pitch_rad = static_cast<double>(pitch_rad);
+      pose.horiz_speed_mps = horiz_speed;
+      pose.walk_phase_rad = dev_walk_phase_rad;
+      pose.stance = local_ch != nullptr ? local_ch->stance : shooter::Stance::Standing;
+      pose.grounded = local_ch != nullptr ? local_ch->grounded : true;
+      pose.aiming_ads = ads_alpha > 0.5;
+      pose.visible = true;
+      pose.action_anim = action_anim.state();
+      pose.carried_weapons = mount_loadout.entries();
+      third_person_rig.update(pose, dev_scaled_dt);
+
+      const shooter::render::ThirdPersonCameraPose cam_pose =
+          shooter::render::computeThirdPersonCamera(
+              ppos, static_cast<double>(yaw_rad), static_cast<double>(pitch_rad),
+              dev_state, bvh);
+      pe_scene.camera->position.set(cam_pose.eye.x, cam_pose.eye.y, cam_pose.eye.z);
+      pe_scene.camera->rotation.order(fs::Euler::YXZ);
+      const double cam_dx = cam_pose.look_at.x - cam_pose.eye.x;
+      const double cam_dy = cam_pose.look_at.y - cam_pose.eye.y;
+      const double cam_dz = cam_pose.look_at.z - cam_pose.eye.z;
+      const double cam_len =
+          std::sqrt(cam_dx * cam_dx + cam_dy * cam_dy + cam_dz * cam_dz);
+      if (cam_len > 1e-6) {
+        const double cam_yaw = std::atan2(-cam_dx / cam_len, -cam_dz / cam_len);
+        const double cam_pitch = std::asin(std::clamp(cam_dy / cam_len, -1.0, 1.0));
+        pe_scene.camera->rotation.set(cam_pitch, cam_yaw, 0.0);
+      }
+      pe_scene.camera->updateMatrixWorld(true);
+    } else if (third_person_rig_ready) {
+      // Hide the inspection rig cleanly whenever first-person mode is active.
+      shooter::render::ThirdPersonPoseInput pose{};
+      pose.position = getLocalPlayerPos();
+      pose.yaw_rad = static_cast<double>(yaw_rad);
+      pose.pitch_rad = static_cast<double>(pitch_rad);
+      pose.visible = false;
+      pose.action_anim = action_anim.state();
+      pose.carried_weapons = mount_loadout.entries();
+      third_person_rig.update(pose, dev_scaled_dt);
+    }
+
+    // Step 10: keep the 3D ground weapons and fences in sync with their registries.
+    if (third_person_rig_ready) {
+      third_person_rig.syncGroundWeapons(ground_weapons, sim_time_s);
+    }
+
+    // Apply attachment-tuned ADS FOV scale, recoil, and explosion shake onto the camera.
     const double ads_fov =
         75.0 * std::clamp(active_primary_spec.ads_fov_scale, 0.15, 1.0);
     const double fov_deg = 75.0 + (ads_fov - 75.0) * ads_alpha;
@@ -3339,17 +4070,21 @@ struct SandboxApp {
         pe_scene.camera->fov = fov_deg;
         pe_scene.camera->updateProjectionMatrix();
       }
-      // Recoil kick + explosion shake offsets on top of synced camera orientation.
-      const double shake_sq = shake_trauma * shake_trauma;
-      const double sh_yaw = 0.032 * shake_sq * std::sin(shake_clock_s * 41.3);
-      const double sh_pitch = 0.028 * shake_sq * std::cos(shake_clock_s * 53.7);
-      const double sh_roll = 0.025 * shake_sq * std::sin(shake_clock_s * 37.1);
-      const double total_yaw = static_cast<double>(yaw_rad) + recoil_yaw_rad + sh_yaw;
-      const double total_pitch = std::clamp(
-          static_cast<double>(pitch_rad) + recoil_pitch_rad + sh_pitch, -1.50, 1.50);
-      pe_scene.camera->rotation.order(fs::Euler::YXZ);
-      pe_scene.camera->rotation.set(total_pitch, total_yaw, sh_roll);
-      pe_scene.camera->updateMatrixWorld(true);
+      if (!dev_state.third_person) {
+        // Recoil kick + explosion shake offsets on top of synced camera orientation.
+        const double shake_sq = shake_trauma * shake_trauma;
+        const double sh_yaw = 0.032 * shake_sq * std::sin(shake_clock_s * 41.3);
+        const double sh_pitch = 0.028 * shake_sq * std::cos(shake_clock_s * 53.7);
+        const double sh_roll =
+            0.025 * shake_sq * std::sin(shake_clock_s * 37.1) + dev_fp_camera_roll_rad;
+        const double total_yaw = static_cast<double>(yaw_rad) + recoil_yaw_rad + sh_yaw;
+        const double total_pitch = std::clamp(
+            static_cast<double>(pitch_rad) + recoil_pitch_rad + sh_pitch, -1.50, 1.50);
+        pe_scene.camera->rotation.order(fs::Euler::YXZ);
+        pe_scene.camera->rotation.set(total_pitch, total_yaw, sh_roll);
+        pe_scene.camera->position.y += dev_fp_camera_dip_m;
+        pe_scene.camera->updateMatrixWorld(true);
+      }
     }
 
     // Step 8: Day/Night sky dome follow and weapon-mounted flashlight spotlight.
@@ -3379,13 +4114,15 @@ struct SandboxApp {
     pe_scene.syncStep7WorldEffects(director, squad, tactical, sim_time_s);
     pe_scene.syncSafeZoneNpcs(npc_registry, sim_time_s);
 
-    // Progressive Engine DebugDrawer: visualize NavMesh nodes, edges, and active bot paths when [H] debug is ON.
+    // Progressive Engine DebugDrawer: visualize NavMesh nodes, edges, and active bot paths when [H] debug is ON,
+    // plus X-ray crimson Enemy ESP capsules through walls whenever Developer Mode ESP is enabled.
     if (pe_scene.scene) {
-      debug_drawer.setEnabled(show_hitboxes);
-      if (show_hitboxes) {
+      const bool dev_esp_active = dev_state.enemy_esp;
+      debug_drawer.setEnabled(show_hitboxes || dev_esp_active);
+      if (show_hitboxes || dev_esp_active) {
         debug_drawer.beginFrame();
 #if SH_HAS_PROGRESSIVE_ENGINE
-        if (director.hasNavMesh()) {
+        if (show_hitboxes && director.hasNavMesh()) {
           const auto& navmesh = director.navMesh();
           const auto& nav_nodes = navmesh.nodes();
           const fs::Color node_col(0.25, 0.88, 0.56);
@@ -3427,6 +4164,7 @@ struct SandboxApp {
           }
         }
 #endif
+        queueEnemyEspCapsules();
         debug_drawer.flush();
       } else if (debug_drawer.isEnabled()) {
         debug_drawer.beginFrame();
@@ -3496,7 +4234,10 @@ struct SandboxApp {
       wm_state.has_laser_sight = has_laser_att;
       wm_state.laser_enabled = laser_enabled && has_laser_att;
       wm_state.laser_beam_length_m = laser_len_m;
-      wm_state.hide_for_scope_overlay = hud_state.scope_4x_overlay;
+      // Step 10: hide the first-person viewmodel whenever the 4x scope lens OR the
+      // third-person inspection camera takes over the view.
+      wm_state.hide_for_scope_overlay =
+          hud_state.scope_4x_overlay || dev_state.third_person;
       if (active_ws_ptr != nullptr) {
         wm_state.weapon_id = active_ws_ptr->weapon_id;
         wm_state.reload_progress =
@@ -3767,6 +4508,7 @@ int main(int argc, char** argv) {
                 shooter::net::formatUdpEndpoint(ep).c_str());
     app->spawn_safe_pos = spec.player_spawn_pos;
     app->setupWorldCombatDirector(spec.player_spawn_pos, spec);
+    app->setupStep10Systems(spec.player_spawn_pos);
     app->setupStep8Systems(spec.player_spawn_pos, app->loot_drop_positions);
     app->setupStep9Systems(spec.player_spawn_pos);
   } else {
@@ -3804,6 +4546,7 @@ int main(int argc, char** argv) {
     app->configureNetworkLatency(0);
     app->initALife(spec);
     app->setupWorldCombatDirector(spec.player_spawn_pos, spec);
+    app->setupStep10Systems(spec.player_spawn_pos);
     app->setupStep8Systems(spec.player_spawn_pos, app->loot_drop_positions);
     app->setupStep9Systems(spec.player_spawn_pos);
   }

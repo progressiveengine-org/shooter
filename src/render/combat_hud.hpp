@@ -139,6 +139,38 @@ struct HudQuestEntry {
   int status = 0;  // 0=Available, 1=Active, 2=Completed, 3=Rewarded
 };
 
+struct HudEspMarker {
+  double screen_x = 0.0;  // pixel X in viewport
+  double screen_y = 0.0;  // pixel Y of head/top
+  double box_w = 24.0;
+  double box_h = 48.0;
+  float health_ratio = 1.0f;
+  double distance_m = 0.0;
+  std::string label;
+  bool occluded = false;
+  bool hostile = true;
+};
+
+struct DevPanelLayout {
+  HudRect panel{};
+  HudRect btn_close{};
+  HudRect btn_god_mode{};
+  HudRect btn_enemy_esp{};
+  HudRect btn_third_person{};
+  HudRect btn_orbit_cam{};
+  HudRect btn_test_pickup{};
+  HudRect btn_test_vault{};
+  HudRect btn_spawn_weapon{};
+  HudRect btn_slow_mo{};
+  HudRect btn_mount_back_left{};
+  HudRect btn_mount_back_right{};
+  HudRect btn_mount_pack_side{};
+  HudRect btn_mount_chest{};
+};
+
+/** Computes exact pixel-aligned hit rects for the clickable Developer Sandbox panel (`F1`). */
+[[nodiscard]] DevPanelLayout computeDevPanelLayout(int view_w, int view_h) noexcept;
+
 struct InventoryModalLayout {
   HudRect modal{};
   HudRect tab_backpack{};
@@ -248,6 +280,17 @@ struct CombatHudState {
   bool laser_enabled = false;
   std::string faction_summary;
   std::vector<HudQuestEntry> quests;
+
+  // Step 10: Developer Sandbox Mode (God Mode, Enemy ESP, 3P/Orbit, Anim Tester, Holster Mounts).
+  bool dev_panel_open = false;
+  bool dev_god_mode = false;
+  bool dev_enemy_esp = false;
+  bool dev_third_person = false;
+  bool dev_orbit_cam = false;
+  double dev_time_scale = 1.0;
+  int dev_mount_slot = 1;  // 1=BackLeft, 2=BackRight, 3=BackpackSide, 4=ChestRig
+  std::string active_anim_label;
+  std::vector<HudEspMarker> esp_markers;
 
   HitMarkerKind hit_marker = HitMarkerKind::None;
   double hit_marker_timer_s = 0.0;

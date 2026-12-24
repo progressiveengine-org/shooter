@@ -275,9 +275,55 @@
     }
 
     /* Slim collapsible controls legend pill below top-left squad frame */
-    #controls-panel {
+    #hud-dev-bar {
       position: fixed;
       top: 122px;
+      left: 12px;
+      z-index: 11;
+      display: flex;
+      gap: 6px;
+      align-items: center;
+    }
+
+    #dev-mode-btn {
+      background: rgba(216, 169, 72, 0.22);
+      border: 1px solid rgba(216, 169, 72, 0.80);
+      border-radius: 6px;
+      color: #f6e2b0;
+      cursor: pointer;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      padding: 5px 10px;
+      white-space: nowrap;
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.42);
+    }
+
+    #dev-mode-btn:hover {
+      background: rgba(216, 169, 72, 0.36);
+      border-color: #ebc062;
+      color: #fff3d2;
+    }
+
+    #dev-mode-btn.active {
+      background: rgba(216, 169, 72, 0.62);
+      border-color: #f4d68c;
+      color: #10140f;
+    }
+
+    @media (max-width: 920px) {
+      #hud-dev-bar {
+        top: 210px;
+        left: 12px;
+      }
+    }
+
+    #controls-panel {
+      position: fixed;
+      top: 152px;
       left: 12px;
       z-index: 10;
       background: var(--panel);
@@ -329,7 +375,7 @@
 
     @media (max-width: 920px) {
       #controls-panel {
-        top: 194px;
+        top: 240px;
       }
     }
 
@@ -349,9 +395,17 @@
     <div id="boot-status">Loading WebAssembly and WebGL 2 runtime...</div>
   </div>
 
+  <div id="hud-dev-bar">
+    <button id="dev-mode-btn" class="btn-accent" type="button" aria-label="Toggle Developer Sandbox Mode">Dev Mode [F1]</button>
+  </div>
+
   <details id="controls-panel">
     <summary>Controls</summary>
     <div id="controls-grid">
+      <span><strong>F1</strong> Dev Mode Sandbox Panel</span>
+      <span><strong>F5</strong> 1st / 3rd Person Camera</span>
+      <span><strong>F</strong> Floor Weapon Pickup</span>
+      <span><strong>Space</strong> Vault Fence / Jump</span>
       <span><strong>WASD</strong> Move</span>
       <span><strong>Mouse</strong> Aim (Lock)</span>
       <span><strong>LMB / RMB</strong> Fire / Aim Down Sights</span>
@@ -362,7 +416,7 @@
       <span><strong>R</strong> Reload / Clear Jam</span>
       <span><strong>G / B</strong> Frag Grenade / Fire Mode</span>
       <span><strong>4 / 5</strong> Armor Plate / Medkit</span>
-      <span><strong>E / F</strong> Safe-Zone NPC &amp; Crates / Cycle Attachments</span>
+      <span><strong>E / F</strong> Safe-Zone NPC &amp; Crates / Pickup Floor Weapon</span>
       <span><strong>J</strong> Toggle Laser Target Designator</span>
       <span><strong>Tab / I</strong> Backpack / Stash / Trader / Mail / Quests</span>
       <span><strong>O / K / N</strong> Day/Night / Flashlight / NVG</span>
@@ -370,6 +424,8 @@
       <span><strong>V</strong> Deploy Squad Rally Beacon</span>
       <span><strong>Z / X / C</strong> Squad Ping / Smoke Cloud / Flashbang</span>
       <span><strong>M / T / L</strong> Mode / A-Life Squad / Pause A-Life</span>
+      <span><strong>F1 / `</strong> Dev Sandbox (God, ESP, 3P, Mounts)</span>
+      <span><strong>F5 / Arrows</strong> 3rd Person / 360 Orbit Spin</span>
       <span><strong>P / H</strong> Loopback RTT / Hitbox Wireframes</span>
       <span><strong>1 / 2 / 3</strong> Redeploy at Beacon (when eliminated)</span>
       <span><strong>Esc</strong> Close Overlay / Release Mouse</span>

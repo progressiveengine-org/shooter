@@ -200,6 +200,23 @@ void drawTopTacticalTelemetry(fs::Ctx2D& g, const CombatHudState& s, int w) {
   std::string nvg_badge = s.nvg_enabled ? "[NVG]" : "";
   std::string lamp_badge = s.flashlight_on ? "[LAMP]" : "";
   std::string laser_badge = s.laser_enabled ? "[LASER]" : "";
+  std::string god_badge = s.dev_god_mode ? "[GOD]" : "";
+  std::string esp_badge = s.dev_enemy_esp ? "[ESP]" : "";
+  std::string tp_badge = s.dev_third_person ? "[3P]" : "";
+  std::string anim_badge;
+  if (!s.active_anim_label.empty()) {
+    anim_badge = "[ANIM: " + s.active_anim_label + "]";
+  }
+  std::string slow_badge;
+  if (s.dev_time_scale < 0.99) {
+    char sb[32];
+    if (std::abs(s.dev_time_scale - 0.25) < 0.02) {
+      std::snprintf(sb, sizeof(sb), "[SLOW 0.25x]");
+    } else {
+      std::snprintf(sb, sizeof(sb), "[SLOW %.1fx]", s.dev_time_scale);
+    }
+    slow_badge = sb;
+  }
   std::string grace_badge;
   if (s.spawn_grace_s > 0.0) {
     char gb[48];
@@ -217,6 +234,21 @@ void drawTopTacticalTelemetry(fs::Ctx2D& g, const CombatHudState& s, int w) {
   if (!laser_badge.empty()) {
     line += " | " + laser_badge;
   }
+  if (!god_badge.empty()) {
+    line += " | " + god_badge;
+  }
+  if (!esp_badge.empty()) {
+    line += " | " + esp_badge;
+  }
+  if (!tp_badge.empty()) {
+    line += " | " + tp_badge;
+  }
+  if (!anim_badge.empty()) {
+    line += " | " + anim_badge;
+  }
+  if (!slow_badge.empty()) {
+    line += " | " + slow_badge;
+  }
   if (!grace_badge.empty()) {
     line += " | " + grace_badge;
   }
@@ -233,13 +265,18 @@ void drawTopTacticalTelemetry(fs::Ctx2D& g, const CombatHudState& s, int w) {
   g.beginPath();
   g.roundRect(bx, by, bw, bh, 3.5);
   g.fill();
-  g.strokeStyle(s.nvg_enabled
-                    ? "rgba(72, 224, 118, 0.85)"
-                    : (s.laser_enabled
-                           ? "rgba(232, 78, 70, 0.90)"
-                           : (s.flashlight_on
-                                  ? rgbaCss(kAmberR, kAmberG, kAmberB, 0.82)
-                                  : kBorderOliveSoft)));
+  g.strokeStyle(
+      s.nvg_enabled
+          ? "rgba(72, 224, 118, 0.85)"
+          : (s.laser_enabled
+                 ? "rgba(232, 78, 70, 0.90)"
+                 : (s.dev_god_mode
+                        ? "rgba(72, 224, 118, 0.86)"
+                        : ((s.dev_enemy_esp || s.dev_third_person)
+                               ? "rgba(232, 162, 62, 0.86)"
+                               : (s.flashlight_on
+                                      ? rgbaCss(kAmberR, kAmberG, kAmberB, 0.82)
+                                      : kBorderOliveSoft)))));
   g.lineWidth(1.1);
   g.beginPath();
   g.roundRect(bx, by, bw, bh, 3.5);
@@ -263,7 +300,11 @@ void drawTopTacticalTelemetry(fs::Ctx2D& g, const CombatHudState& s, int w) {
                   ? "rgba(168, 250, 192, 0.98)"
                   : (s.laser_enabled
                          ? "rgba(252, 184, 172, 0.98)"
-                         : rgbaCss(kTextR, kTextG, kTextB, 0.96)));
+                         : (s.dev_god_mode
+                                ? "rgba(176, 248, 204, 0.98)"
+                                : ((s.dev_enemy_esp || s.dev_third_person)
+                                       ? "rgba(252, 228, 172, 0.98)"
+                                       : rgbaCss(kTextR, kTextG, kTextB, 0.96)))));
   g.fillText(line, bx + bw * 0.5 + (s.laser_enabled ? 4.0 : 0.0),
              by + bh * 0.5 + 0.5, bw - 10.0);
   g.textAlign("left");
@@ -2595,6 +2636,277 @@ void drawInventoryModal(fs::Ctx2D& g,
   g.textAlign("left");
 }
 
+void drawEnemyEspOverlay(fs::Ctx2D& g, const CombatHudState& s) {
+  if (!s.dev_enemy_esp || s.esp_markers.empty()) {
+    return;
+  }
+  for (const HudEspMarker& m : s.esp_markers) {
+    const double bw = std::max(14.0, m.box_w);
+    const double bh = std::max(26.0, m.box_h);
+    const double bx = m.screen_x - bw * 0.5;
+    const double by = m.screen_y;
+
+    int r = 248;
+    int gr = 72;
+    int b = 54;
+    if (m.occluded) {
+      r = 232;
+      gr = 168;
+      b = 54;
+    } else if (!m.hostile) {
+      r = 78;
+      gr = 188;
+      b = 244;
+    }
+
+    // Subtle translucent backdrop tint so the tracked silhouette reads cleanly.
+    g.fillStyle(rgbaCss(r, gr, b, m.occluded ? 0.08 : 0.12));
+    g.fillRect(bx, by, bw, bh);
+
+    // Dark contrast underlay for crisp visibility across bright or dark scenes.
+    g.strokeStyle("rgba(6, 8, 8, 0.78)");
+    g.lineWidth(4.2);
+    if (m.occluded) {
+      g.setLineDash({6.0, 4.0});
+    }
+    g.beginPath();
+    g.rect(bx, by, bw, bh);
+    g.stroke();
+
+    // Main glowing crimson / amber dashed bounding box.
+    g.strokeStyle(rgbaCss(r, gr, b, m.occluded ? 0.88 : 0.94));
+    g.lineWidth(m.occluded ? 1.3 : 1.5);
+    g.beginPath();
+    g.rect(bx, by, bw, bh);
+    g.stroke();
+    g.setLineDash({});
+
+    // Heavy corner brackets.
+    const double cl = std::clamp(std::min(bw, bh) * 0.26, 4.5, 12.0);
+    g.strokeStyle(rgbaCss(r, gr, b, 0.98));
+    g.lineWidth(2.4);
+    g.lineCap("square");
+    g.beginPath();
+    g.moveTo(bx, by + cl);
+    g.lineTo(bx, by);
+    g.lineTo(bx + cl, by);
+    g.moveTo(bx + bw - cl, by);
+    g.lineTo(bx + bw, by);
+    g.lineTo(bx + bw, by + cl);
+    g.moveTo(bx, by + bh - cl);
+    g.lineTo(bx, by + bh);
+    g.lineTo(bx + cl, by + bh);
+    g.moveTo(bx + bw - cl, by + bh);
+    g.lineTo(bx + bw, by + bh);
+    g.lineTo(bx + bw, by + bh - cl);
+    g.stroke();
+    g.lineCap("round");
+
+    // Thin vertical HP bar along left edge of the ESP box.
+    const double hp_x = bx - 5.5;
+    const double hp_y = by + 1.0;
+    const double hp_w = 3.2;
+    const double hp_h = std::max(4.0, bh - 2.0);
+    g.fillStyle("rgba(8, 12, 10, 0.86)");
+    g.fillRect(hp_x - 0.6, hp_y - 0.6, hp_w + 1.2, hp_h + 1.2);
+    const double hp_frac = std::clamp(static_cast<double>(m.health_ratio), 0.0, 1.0);
+    int hr = 76;
+    int hg = 214;
+    int hb = 128;
+    if (hp_frac < 0.28) {
+      hr = kCrimsonR;
+      hg = kCrimsonG;
+      hb = kCrimsonB;
+    } else if (hp_frac < 0.55) {
+      hr = kAmberR;
+      hg = kAmberG;
+      hb = kAmberB;
+    }
+    const double fill_h = hp_h * hp_frac;
+    if (fill_h > 0.5) {
+      g.fillStyle(rgbaCss(hr, hg, hb, 0.98));
+      g.fillRect(hp_x, hp_y + hp_h - fill_h, hp_w, fill_h);
+    }
+
+    // Compact label + distance pill above the box (e.g. "BOT 18m").
+    const std::string base_lbl =
+        m.label.empty() ? (m.hostile ? "BOT" : "ALLY") : m.label;
+    const int dist_m = static_cast<int>(std::lround(std::max(0.0, m.distance_m)));
+    const std::string tag = base_lbl + " " + std::to_string(dist_m) + "m";
+    g.font("700 8.5px ui-monospace, monospace");
+    g.textAlign("center");
+    g.textBaseline("middle");
+    const double text_w = g.measureText(tag).width;
+    const double pill_w = std::max(34.0, text_w + 10.0);
+    const double pill_h = 13.0;
+    const double pill_x = m.screen_x - pill_w * 0.5;
+    const double pill_y = by - pill_h - 3.0;
+    g.fillStyle("rgba(10, 14, 12, 0.86)");
+    g.beginPath();
+    g.roundRect(pill_x, pill_y, pill_w, pill_h, 2.5);
+    g.fill();
+    g.strokeStyle(rgbaCss(r, gr, b, 0.90));
+    g.lineWidth(1.0);
+    g.beginPath();
+    g.roundRect(pill_x, pill_y, pill_w, pill_h, 2.5);
+    g.stroke();
+    g.fillStyle(m.occluded ? rgbaCss(252, 224, 146, 0.98)
+                           : rgbaCss(254, 214, 204, 0.98));
+    g.fillText(tag, m.screen_x, pill_y + pill_h * 0.5 + 0.5, pill_w - 4.0);
+  }
+  g.textAlign("left");
+}
+
+void drawDevSandboxPanel(fs::Ctx2D& g, const CombatHudState& s, int w, int h) {
+  if (!s.dev_panel_open) {
+    return;
+  }
+  const DevPanelLayout layout = computeDevPanelLayout(w, h);
+  const HudRect& p = layout.panel;
+  const int emerald_r = 52;
+  const int emerald_g = 204;
+  const int emerald_b = 132;
+  const int orange_r = 240;
+  const int orange_g = 96;
+  const int orange_b = 52;
+
+  // Compact dark gunmetal docked panel.
+  g.fillStyle("rgba(11, 16, 14, 0.92)");
+  g.beginPath();
+  g.roundRect(p.x, p.y, p.w, p.h, 6.0);
+  g.fill();
+  g.strokeStyle(rgbaCss(kAmberR, kAmberG, kAmberB, 0.78));
+  g.lineWidth(1.4);
+  g.beginPath();
+  g.roundRect(p.x, p.y, p.w, p.h, 6.0);
+  g.stroke();
+
+  // Header bar.
+  g.fillStyle(rgbaCss(kAmberR, kAmberG, kAmberB, 0.14));
+  g.beginPath();
+  g.roundRect(p.x + 2.0, p.y + 2.0, p.w - 4.0, 26.0, 4.5);
+  g.fill();
+  g.fillStyle(rgbaCss(kAmberR, kAmberG, kAmberB, 0.96));
+  g.beginPath();
+  g.roundRect(p.x + 9.0, p.y + 9.0, 3.5, 12.0, 1.2);
+  g.fill();
+
+  g.font("700 10px ui-monospace, monospace");
+  g.textAlign("left");
+  g.textBaseline("middle");
+  g.fillStyle(rgbaCss(kTextR, kTextG, kTextB, 0.98));
+  g.fillText("DEV SANDBOX [F1]", p.x + 18.0, p.y + 15.5, std::max(40.0, p.w - 54.0));
+
+  // Close button.
+  const HudRect& cls = layout.btn_close;
+  g.fillStyle("rgba(46, 22, 20, 0.90)");
+  g.beginPath();
+  g.roundRect(cls.x, cls.y, cls.w, cls.h, 3.0);
+  g.fill();
+  g.strokeStyle(rgbaCss(kCrimsonR, kCrimsonG, kCrimsonB, 0.90));
+  g.lineWidth(1.1);
+  g.beginPath();
+  g.roundRect(cls.x, cls.y, cls.w, cls.h, 3.0);
+  g.stroke();
+  g.font("700 9px ui-monospace, monospace");
+  g.textAlign("center");
+  g.fillStyle(rgbaCss(250, 214, 208, 0.98));
+  g.fillText("X", cls.x + cls.w * 0.5, cls.y + cls.h * 0.5 + 0.5);
+
+  auto drawDevButton = [&](const HudRect& r,
+                           const std::string& label,
+                           bool active,
+                           int ar,
+                           int ag,
+                           int ab) {
+    g.fillStyle(active ? rgbaCss(ar, ag, ab, 0.24) : "rgba(22, 29, 25, 0.88)");
+    g.beginPath();
+    g.roundRect(r.x, r.y, r.w, r.h, 3.5);
+    g.fill();
+    g.strokeStyle(active ? rgbaCss(ar, ag, ab, 0.98) : "rgba(116, 134, 102, 0.42)");
+    g.lineWidth(active ? 1.5 : 1.0);
+    g.beginPath();
+    g.roundRect(r.x, r.y, r.w, r.h, 3.5);
+    g.stroke();
+    g.font(active ? "700 9px ui-monospace, monospace"
+                  : "600 9px ui-monospace, monospace");
+    g.textAlign("center");
+    g.textBaseline("middle");
+    g.fillStyle(active ? rgbaCss(252, 240, 198, 0.99)
+                       : rgbaCss(kMutedR, kMutedG, kMutedB, 0.94));
+    g.fillText(label, r.x + r.w * 0.5, r.y + r.h * 0.5 + 0.5, r.w - 8.0);
+  };
+
+  drawDevButton(layout.btn_god_mode, "GOD MODE", s.dev_god_mode,
+                emerald_r, emerald_g, emerald_b);
+  drawDevButton(layout.btn_enemy_esp, "ENEMY ESP", s.dev_enemy_esp,
+                orange_r, orange_g, orange_b);
+  drawDevButton(layout.btn_third_person, "3RD PERSON", s.dev_third_person,
+                kAmberR, kAmberG, kAmberB);
+  drawDevButton(layout.btn_orbit_cam, "360 ORBIT", s.dev_orbit_cam,
+                kAmberR, kAmberG, kAmberB);
+  drawDevButton(layout.btn_test_pickup, "TEST PICKUP", false,
+                kBlueR, kBlueG, kBlueB);
+  drawDevButton(layout.btn_test_vault, "TEST VAULT", false,
+                kBlueR, kBlueG, kBlueB);
+  drawDevButton(layout.btn_spawn_weapon, "DROP WEAPON", false,
+                emerald_r, emerald_g, emerald_b);
+
+  char speed_buf[32];
+  if (std::abs(s.dev_time_scale - 0.25) < 0.02) {
+    std::snprintf(speed_buf, sizeof(speed_buf), "SPEED 0.25x");
+  } else if (std::abs(s.dev_time_scale - 0.5) < 0.02) {
+    std::snprintf(speed_buf, sizeof(speed_buf), "SPEED 0.5x");
+  } else {
+    std::snprintf(speed_buf, sizeof(speed_buf), "SPEED %.1fx", s.dev_time_scale);
+  }
+  drawDevButton(layout.btn_slow_mo, speed_buf, s.dev_time_scale < 0.99,
+                kAmberR, kAmberG, kAmberB);
+
+  // Mount socket section divider + label.
+  const double sec_y = layout.btn_mount_back_left.y - 14.0;
+  g.font("700 8px ui-monospace, monospace");
+  g.textAlign("left");
+  g.textBaseline("middle");
+  g.fillStyle(rgbaCss(kAmberR, kAmberG, kAmberB, 0.92));
+  g.fillText("HOLSTER MOUNT SOCKET", p.x + 10.0, sec_y);
+  g.strokeStyle(kBorderOliveSoft);
+  g.lineWidth(0.9);
+  g.beginPath();
+  g.moveTo(p.x + 132.0, sec_y);
+  g.lineTo(p.x + p.w - 10.0, sec_y);
+  g.stroke();
+
+  drawDevButton(layout.btn_mount_back_left, "BACK LEFT", s.dev_mount_slot == 1,
+                emerald_r, emerald_g, emerald_b);
+  drawDevButton(layout.btn_mount_back_right, "BACK RIGHT", s.dev_mount_slot == 2,
+                emerald_r, emerald_g, emerald_b);
+  drawDevButton(layout.btn_mount_pack_side, "PACK SIDE", s.dev_mount_slot == 3,
+                emerald_r, emerald_g, emerald_b);
+  drawDevButton(layout.btn_mount_chest, "CHEST RIG", s.dev_mount_slot == 4,
+                emerald_r, emerald_g, emerald_b);
+
+  // Footer controls legend.
+  const double foot_y = layout.btn_mount_pack_side.y + layout.btn_mount_pack_side.h + 14.0;
+  g.strokeStyle(kBorderOliveSoft);
+  g.lineWidth(0.9);
+  g.beginPath();
+  g.moveTo(p.x + 10.0, foot_y - 4.0);
+  g.lineTo(p.x + p.w - 10.0, foot_y - 4.0);
+  g.stroke();
+
+  g.font("600 8.2px ui-monospace, monospace");
+  g.textAlign("left");
+  g.fillStyle(rgbaCss(kMutedR, kMutedG, kMutedB, 0.94));
+  g.fillText("[F1] PANEL  [F5] 1P/3P  [F] PICKUP", p.x + 10.0, foot_y + 8.0,
+             p.w - 20.0);
+  g.fillText("[SPACE] VAULT FENCE  [Q/E] ORBIT", p.x + 10.0, foot_y + 22.0,
+             p.w - 20.0);
+  g.fillText("[RMB DRAG] 360 CAMERA ORBIT", p.x + 10.0, foot_y + 36.0,
+             p.w - 20.0);
+  g.textAlign("left");
+}
+
 #endif  // SH_HAS_PROGRESSIVE_ENGINE
 
 }  // namespace
@@ -2739,6 +3051,7 @@ void CombatHudRenderer::paint(const CombatHudState& state) {
 
   // Tactical Survival MMO HUD panels.
   drawTopTacticalTelemetry(g, state, width_);
+  drawEnemyEspOverlay(g, state);
   drawCompassAndObjective(g, state, width_);
   if (state.in_safe_zone) {
     drawSafeZoneBadge(g, state, width_);
@@ -2751,6 +3064,7 @@ void CombatHudRenderer::paint(const CombatHudState& state) {
   if (state.weapon_jammed) {
     drawWeaponJammedBanner(g, state, width_, height_);
   }
+  drawDevSandboxPanel(g, state, width_, height_);
 
   // Downed / bleedout overlay.
   if (state.player_downed && !state.player_dead) {
@@ -2946,6 +3260,65 @@ InventoryModalLayout computeInventoryModalLayout(int view_w, int view_h) noexcep
     const double cy = grid_top + static_cast<double>(row) * (cell_h + cell_gap);
     layout.grid_cells[idx] = HudRect{cx, cy, cell_w, cell_h};
   }
+
+  return layout;
+}
+
+DevPanelLayout computeDevPanelLayout(int view_w, int view_h) noexcept {
+  DevPanelLayout layout{};
+  const double fw = static_cast<double>(std::max(0, view_w));
+  const double fh = static_cast<double>(std::max(0, view_h));
+  // Docked left/top-left so the center 3D character is never obscured while
+  // inspecting third-person animations and weapon mount sockets.
+  const double pw = std::min(310.0, std::max(0.0, fw - 24.0));
+  const double ph = 304.0;
+  const double px = 12.0;
+  const double py = std::max(72.0, (fh - ph) * 0.45);
+  layout.panel = HudRect{px, py, pw, ph};
+
+  // Header: `DEV SANDBOX [F1]` title on the left, `btn_close` on the right.
+  const double close_w = 24.0;
+  const double close_h = 18.0;
+  layout.btn_close = HudRect{
+      px + pw - close_w - 6.0,
+      py + 8.0,
+      close_w,
+      close_h,
+  };
+
+  const double pad_x = 10.0;
+  const double inner_w = std::max(1.0, pw - pad_x * 2.0);
+  const double col_gap = 6.0;
+  const double btn_w = std::max(1.0, (inner_w - col_gap) * 0.5);
+  const double btn_h = 26.0;
+  const double row_gap = 6.0;
+  const double col0_x = px + pad_x;
+  const double col1_x = col0_x + btn_w + col_gap;
+
+  const double row1_y = py + 34.0;
+  layout.btn_god_mode = HudRect{col0_x, row1_y, btn_w, btn_h};
+  layout.btn_enemy_esp = HudRect{col1_x, row1_y, btn_w, btn_h};
+
+  const double row2_y = row1_y + btn_h + row_gap;
+  layout.btn_third_person = HudRect{col0_x, row2_y, btn_w, btn_h};
+  layout.btn_orbit_cam = HudRect{col1_x, row2_y, btn_w, btn_h};
+
+  const double row3_y = row2_y + btn_h + row_gap;
+  layout.btn_test_pickup = HudRect{col0_x, row3_y, btn_w, btn_h};
+  layout.btn_test_vault = HudRect{col1_x, row3_y, btn_w, btn_h};
+
+  const double row4_y = row3_y + btn_h + row_gap;
+  layout.btn_spawn_weapon = HudRect{col0_x, row4_y, btn_w, btn_h};
+  layout.btn_slow_mo = HudRect{col1_x, row4_y, btn_w, btn_h};
+
+  // Mount Socket selector section: a section label gap, then two 2-column rows.
+  const double row5_y = row4_y + btn_h + 18.0;
+  layout.btn_mount_back_left = HudRect{col0_x, row5_y, btn_w, btn_h};
+  layout.btn_mount_back_right = HudRect{col1_x, row5_y, btn_w, btn_h};
+
+  const double row6_y = row5_y + btn_h + row_gap;
+  layout.btn_mount_pack_side = HudRect{col0_x, row6_y, btn_w, btn_h};
+  layout.btn_mount_chest = HudRect{col1_x, row6_y, btn_w, btn_h};
 
   return layout;
 }

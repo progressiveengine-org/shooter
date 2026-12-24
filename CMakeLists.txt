@@ -57,10 +57,12 @@ if(SH_WASM)
     src/gameplay/economy_and_gunsmith.cpp
     src/gameplay/respawn_and_stealth.cpp
     src/gameplay/quests_and_factions.cpp
+    src/gameplay/dev_sandbox_and_anim.cpp
     src/adapters/ecosystem_bridges.cpp
     src/render/combat_vfx.cpp
     src/render/combat_hud.cpp
     src/render/weapon_viewmodel.cpp
+    src/render/third_person_rig.cpp
     src/render/pe_shooter_scene.cpp
   )
 
@@ -168,10 +170,12 @@ add_library(shooter_core STATIC
   src/gameplay/economy_and_gunsmith.cpp
   src/gameplay/respawn_and_stealth.cpp
   src/gameplay/quests_and_factions.cpp
+  src/gameplay/dev_sandbox_and_anim.cpp
   src/adapters/ecosystem_bridges.cpp
   src/render/combat_vfx.cpp
   src/render/combat_hud.cpp
   src/render/weapon_viewmodel.cpp
+  src/render/third_person_rig.cpp
   src/render/pe_shooter_scene.cpp
 )
 target_include_directories(shooter_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
@@ -243,6 +247,8 @@ if(SH_TESTS)
       inventory_modes_test
       economy_gunsmith_mail_test
       quests_factions_npc_test
+      dev_sandbox_vault_mounts_test
+      third_person_rig_test
       respawn_navmesh_stealth_test
       cluster_dashboard_test
       mod_pack_test
