@@ -17,18 +17,22 @@
 
 #if SH_HAS_PROGRESSIVE_ENGINE
 #include "adapters/ecosystem_bridges.hpp"
+#include "audio/acoustics_env.h"
 #include "audio/spatial3d.h"
 #include "engine/engine.h"
 #include "engine/gltf.h"
 #include "engine/skinning.h"
+#include "engine/surface_fx.h"
 #include "gameplay/interactive_world.hpp"
 #include "gameplay/inventory_and_modes.hpp"
 #include "gameplay/quests_and_factions.hpp"
 #include "gameplay/safe_zone_and_world.hpp"
+#include "gameplay/security_and_events.hpp"
 #include "gameplay/squad_and_tactical.hpp"
 #include "net/net_protocol.hpp"
 #include "platform/audio.h"
 #include "render/third_person_rig.hpp"
+#include "spatial/parkhaus_glb.hpp"
 
 namespace fs {
 using GroupPtr = std::shared_ptr<Group>;
@@ -128,6 +132,11 @@ struct ShooterPeScene {
   std::vector<GroupPtr> door_groups;
   std::vector<GroupPtr> breaker_groups;
   std::vector<GroupPtr> hazard_groups;
+  std::vector<GroupPtr> camera_groups;
+  std::vector<GroupPtr> turret_groups;
+  GroupPtr airdrop_group;
+  MeshPtr airdrop_smoke_mesh;
+  fs::env::SurfaceWetnessSystem wetness_system;
   std::unordered_map<EntityId, render::ThirdPersonCharacterRig> remote_player_rigs;
 
   /// Shared geometries for dynamic target, grenade, objective, smoke, ping, and loot meshes.
@@ -219,6 +228,15 @@ struct ShooterPeScene {
   /** Synchronizes 3D interactive doors, floor power breakers, and pulsing hazard zones. */
   void syncInteractiveWorld(const gameplay::InteractiveWorldSystem& iw, double elapsed_s);
 
+  /** Synchronizes 3D panning security cameras (with light cones), auto turrets, and descending airdrop crate + smoke pillar. */
+  void syncSecurityAndEvents(const gameplay::SecurityAndEventsSystem& sec, double elapsed_s);
+
+  /** Registers static world meshes with `SurfaceWetnessSystem` (optional micro-relief normal shader patch). */
+  std::size_t initWetnessSurfaces(bool attach_micro_relief = true);
+
+  /** Advances PBR rain-wetness sheen and porous darkening from `DynamicWeather::rainIntensity()`. */
+  void updateSurfaceWetness(double dt_s, double rain_intensity);
+
   /** Renders remote networked players via full articulated 3rd-person rigs with holstered weapons. */
   void syncRemotePlayers3P(const std::vector<net::ReplicatedEntityState>& remotes,
                            EntityId local_id,
@@ -227,8 +245,8 @@ struct ShooterPeScene {
   /**
    * Processes combat events into the 3D VFX system (muzzle flashes, decals,
    * particles, explosions, timed tracers) and, when `audio` is initialized,
-   * triggers BVH-occluded 3D spatial audio (gunshots, shell casings, surface
-   * impacts, explosions with speed-of-sound delay, and supersonic bullet cracks).
+   * triggers BVH-occluded + door-occluded 3D spatial audio (gunshots, shell casings,
+   * surface impacts, explosions with speed-of-sound delay, and supersonic bullet cracks).
    */
   void processCombatEvents(
       const std::vector<net::ShotFiredNetEvent>& shots,
@@ -238,7 +256,9 @@ struct ShooterPeScene {
       const spatial::Bvh3D& bvh,
       const Vec3& listener_pos,
       const Vec3& listener_fwd,
-      fs::audio::SpatialAudioEngine* audio = nullptr);
+      fs::audio::SpatialAudioEngine* audio = nullptr,
+      double indoor_reverb_factor = 0.0,
+      const std::vector<fs::audio::AcousticDoorObstacle>* door_obstacles = nullptr);
 
   /// Overload accepting local `AuthoritativeCellWorld::ShotFiredRecord` entries.
   void processCombatEvents(
@@ -249,7 +269,9 @@ struct ShooterPeScene {
       const spatial::Bvh3D& bvh,
       const Vec3& listener_pos,
       const Vec3& listener_fwd,
-      fs::audio::SpatialAudioEngine* audio = nullptr);
+      fs::audio::SpatialAudioEngine* audio = nullptr,
+      double indoor_reverb_factor = 0.0,
+      const std::vector<fs::audio::AcousticDoorObstacle>* door_obstacles = nullptr);
 };
 
 /**

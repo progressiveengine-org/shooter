@@ -191,6 +191,7 @@ struct MapEditorLayout {
   HudRect btn_undo{};
   HudRect btn_clear{};
   HudRect btn_export_json{};
+  HudRect btn_import_json{};
 };
 
 [[nodiscard]] GunsmithInspectLayout computeGunsmithInspectLayout(int view_w, int view_h) noexcept;
@@ -335,6 +336,21 @@ struct CombatHudState {
   std::string map_editor_brush = "EXPLOSIVE BARREL";
   std::size_t map_editor_count = 0;
   std::vector<std::string> chat_lines;
+
+  // Step 12: Tactical Movement, Security/Events, Surface Wetness, Post-FX & Acoustics 2.0.
+  double lean_amount = 0.0;          // [-1..+1]
+  bool prone_active = false;
+  bool slide_active = false;
+  bool weapon_mounted = false;
+  std::string mag_check_text;
+  double mag_check_alpha = 0.0;      // [0..1]
+  std::string postfx_label = "CLASSIC";
+  std::string acoustic_zone_label = "OPEN ROOFTOP";
+  double surface_wetness = 0.0;      // [0..1]
+  std::string raid_event_banner;
+  std::size_t active_cameras = 0;
+  std::size_t active_turrets = 0;
+  std::string custom_glb_name;
 
   HitMarkerKind hit_marker = HitMarkerKind::None;
   double hit_marker_timer_s = 0.0;

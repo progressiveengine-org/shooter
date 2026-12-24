@@ -18,6 +18,8 @@ constexpr double kHalfPi = 0.5 * kPi;
 constexpr double kStandingSpeedMps = 4.5;
 constexpr double kSprintSpeedMps = 7.0;
 constexpr double kCrouchSpeedMps = 2.4;
+constexpr double kProneSpeedMps = 1.65;
+constexpr double kProneChestOffsetYM = 0.60;
 constexpr double kJumpSpeedMps = 5.2;
 constexpr double kBodyRadiusM = 0.34;
 constexpr double kChestOffsetYM = 1.30;
@@ -198,15 +200,25 @@ void stepCharacterKinematics(CharacterProxyState& state,
   }
 
   const bool crouching = (cmd.buttons & InputButton::kCrouch) != 0;
-  const bool sprinting = !crouching && ((cmd.buttons & InputButton::kSprint) != 0);
-  state.stance = crouching ? Stance::Crouching : Stance::Standing;
+  const bool jumping = (cmd.buttons & InputButton::kJump) != 0;
+  // Prone is sticky: it is only cancelled by an explicit crouch or jump input.
+  const bool staying_prone =
+      (state.stance == Stance::Prone) && !crouching && !jumping;
+  const bool sprinting =
+      !crouching && !staying_prone && ((cmd.buttons & InputButton::kSprint) != 0);
+  if (!staying_prone) {
+    state.stance = crouching ? Stance::Crouching : Stance::Standing;
+  }
 
   double max_speed = kStandingSpeedMps;
-  if (crouching) {
+  if (staying_prone) {
+    max_speed = kProneSpeedMps;
+  } else if (crouching) {
     max_speed = kCrouchSpeedMps;
   } else if (sprinting) {
     max_speed = kSprintSpeedMps;
   }
+  const double chest_offset_y = staying_prone ? kProneChestOffsetYM : kChestOffsetYM;
 
   const double yaw = static_cast<double>(cmd.yaw_rad);
   const double sy = std::sin(yaw);
@@ -253,7 +265,7 @@ void stepCharacterKinematics(CharacterProxyState& state,
   Vec3 horiz_vel{state.velocity.x, 0.0, state.velocity.z};
   const double foot_sweep_y =
       state.grounded ? (kBodyRadiusM + kMaxStepHeightM) : kBodyRadiusM;
-  const double probe_y[2] = {foot_sweep_y, kChestOffsetYM};
+  const double probe_y[2] = {foot_sweep_y, chest_offset_y};
 
   for (int iter = 0; iter < 2; ++iter) {
     if (lengthSq(remaining_h) <= 1e-18) {
@@ -306,7 +318,7 @@ void stepCharacterKinematics(CharacterProxyState& state,
   if (state.grounded && dy <= 0.0) {
     // Clamp step-up lift by available ceiling clearance above chest sphere.
     double allowed_lift = kMaxStepHeightM;
-    const Vec3 headroom_origin{state.position.x, state.position.y + kChestOffsetYM, state.position.z};
+    const Vec3 headroom_origin{state.position.x, state.position.y + chest_offset_y, state.position.z};
     const spatial::SphereSweepHit head_hit =
         world.sweepSphere(headroom_origin, {0.0, kMaxStepHeightM, 0.0}, kBodyRadiusM, kWalkableLayerMask);
     if (head_hit.hit) {
@@ -342,7 +354,7 @@ void stepCharacterKinematics(CharacterProxyState& state,
       state.grounded = false;
     }
   } else {
-    const double probe_offset_y = (dy > 0.0) ? kChestOffsetYM : kBodyRadiusM;
+    const double probe_offset_y = (dy > 0.0) ? chest_offset_y : kBodyRadiusM;
     const Vec3 v_origin{state.position.x, state.position.y + probe_offset_y, state.position.z};
     const spatial::SphereSweepHit v_hit =
         world.sweepSphere(v_origin, {0.0, dy, 0.0}, kBodyRadiusM, kWalkableLayerMask);

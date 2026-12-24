@@ -8,6 +8,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -20,11 +22,14 @@
 
 #include "adapters/ecosystem_bridges.hpp"
 #include "ai/tactical_ai_alife.hpp"
+#include "audio/acoustics_env.h"
 #include "audio/spatial3d.h"
 #include "engine/debug_draw.h"
 #include "engine/engine.h"
 #include "engine/atmosphere.h"
+#include "engine/lighting_gi.h"
 #include "engine/renderer.h"
+#include "engine/surface_fx.h"
 #include "engine/weather.h"
 #include "gameplay/dev_sandbox_and_anim.hpp"
 #include "gameplay/economy_and_gunsmith.hpp"
@@ -35,7 +40,9 @@
 #include "gameplay/quests_and_factions.hpp"
 #include "gameplay/respawn_and_stealth.hpp"
 #include "gameplay/safe_zone_and_world.hpp"
+#include "gameplay/security_and_events.hpp"
 #include "gameplay/squad_and_tactical.hpp"
+#include "gameplay/tactical_movement.hpp"
 #include "input/actionmap.h"
 #include "net/bitstream.hpp"
 #include "net/client_interp.hpp"
@@ -428,6 +435,31 @@ struct SandboxApp {
   std::vector<double> floor_light_base_intensity;
   double floor_power_timer_s = 0.0;
 
+  // Step 12: tactical movement (lean/prone/slide/mount/mag check), power-linked
+  // security cameras + turrets + raid events, post-FX / GI, surface wetness,
+  // and Acoustic Environment 2.0 combat audio.
+  shooter::gameplay::TacticalMovementController tactical_move;
+  shooter::gameplay::SecurityAndEventsSystem security_events;
+  fs::env::PostFxController postfx_ctrl;
+  fs::LightingGiPipeline gi_pipeline;
+  fs::audio::AcousticZoneProfile zone_profile{};
+  std::vector<fs::audio::AcousticDoorObstacle> door_obstacles;
+  double acoustic_probe_timer_s = 0.0;
+  bool has_roof_overhead = false;
+  double roof_clearance_m = 0.0;
+  int nearby_wall_hits = 0;
+  double footstep_distance_accum_m = 0.0;
+  double footstep_cooldown_s = 0.0;
+  std::string last_exported_scenario_json;
+  std::string launched_glb_name;
+  int raid_event_step = 0;
+  double interact_hold_s = 0.0;
+  bool interact_started_near = false;
+  bool lean_right_active = false;
+  double control_double_tap_s = 0.0;
+  /// Predicted character copy stepped by tactical movement in networked UDP mode.
+  shooter::CharacterProxyState tactical_proxy{};
+
   // Step-4/5 gameplay & ecosystem modules.
   fs::input::ActionMap action_map;
   shooter::gameplay::PlayerInventory inventory;
@@ -443,6 +475,7 @@ struct SandboxApp {
   shooter::gameplay::GameModeKind initial_mode = shooter::gameplay::GameModeKind::Domination;
   bool use_parkhaus = false;
   bool use_baunatal = false;
+  bool use_custom_glb = false;
   shooter::spatial::ParkhausArenaInfo parkhaus_info;
   std::vector<shooter::Vec3> capture_zone_positions;
   std::vector<shooter::Vec3> loot_drop_positions;
@@ -913,6 +946,375 @@ struct SandboxApp {
     hud_state.pushKillFeed("[STEP 11] WEATHER [F6] MASK [F7] GUNSMITH [F2] EDITOR [F3]");
   }
 
+  /**
+   * Step 12: wires tactical movement, power-linked security hardware, the rooftop
+   * raid event pad, PBR surface wetness on the static world meshes, the post-FX
+   * preset controller, and Acoustic Environment 2.0 combat clips.
+   *
+   * Runs after `setupStep11Systems` so the arena BVH, interactive doors, and
+   * weather front are already authored.
+   */
+  void setupStep12Systems(const shooter::Vec3& spawn_pos) {
+    // --- Tactical movement: lean, prone, sprint-slide, bipod mount, mag check. ---
+    tactical_move.reset();
+    hud_state.lean_amount = 0.0;
+    hud_state.prone_active = false;
+    hud_state.slide_active = false;
+    hud_state.weapon_mounted = false;
+    hud_state.mag_check_text.clear();
+    hud_state.mag_check_alpha = 0.0;
+    lean_right_active = false;
+    interact_hold_s = 0.0;
+
+    // --- Security cameras, auto turrets, and the rooftop airdrop pad. ---
+    std::vector<double> floor_ys;
+    if (use_parkhaus && !parkhaus_info.floor_y_m.empty()) {
+      floor_ys = parkhaus_info.floor_y_m;
+    } else {
+      floor_ys = {spawn_pos.y, spawn_pos.y + 3.85, spawn_pos.y + 6.85};
+    }
+    const shooter::Vec3 rooftop_pos =
+        use_parkhaus ? parkhaus_info.extraction_zone
+                     : shooter::Vec3{spawn_pos.x, spawn_pos.y + 6.85,
+                                     spawn_pos.z - 18.0};
+    security_events.clear();
+    security_events.spawnDefaultSecurity(spawn_pos, floor_ys, rooftop_pos);
+    pe_scene.syncSecurityAndEvents(security_events, 0.0);
+    raid_event_step = 0;
+    hud_state.raid_event_banner.clear();
+    hud_state.active_cameras = security_events.activeCameraCount();
+    hud_state.active_turrets = security_events.activeTurretCount();
+
+    // --- PBR surface wetness on every static world surface (micro-relief patch). ---
+    const std::size_t wet_surfaces = pe_scene.initWetnessSurfaces(true);
+    hud_state.surface_wetness = 0.0;
+
+    // --- Post-FX controller starts in the stock CLASSIC preset. ---
+    postfx_ctrl.setPreset(fs::env::PostFxPreset::Classic);
+    hud_state.postfx_label = postfx_ctrl.presetName();
+
+    // --- Acoustic Environment 2.0: extended combat clips + rooftop default zone. ---
+    door_obstacles.clear();
+    acoustic_probe_timer_s = 0.0;
+    has_roof_overhead = false;
+    roof_clearance_m = 0.0;
+    nearby_wall_hits = 0;
+    zone_profile =
+        fs::audio::classifyAcousticEnvironment(false, 0.0, 0);
+    hud_state.acoustic_zone_label = zone_profile.label;
+    if (audio && audio->initialized()) {
+      fs::audio::registerExtendedCombatClips(*audio);
+      fs::audio::applyAcousticZoneToEngine(*audio, zone_profile);
+    }
+    // Prime the door-blocker list so the very first combat event already honors
+    // closed security doors on the occlusion path.
+    rebuildDoorObstacles();
+
+    char buf[160];
+    std::snprintf(buf, sizeof(buf),
+                  "[STEP 12] [F4] POST-FX %s | [F8] RAID EVENT | CAM x%zu / TUR x%zu | WET SURFACES %zu",
+                  postfx_ctrl.presetName(), hud_state.active_cameras,
+                  hud_state.active_turrets, wet_surfaces);
+    hud_state.pushKillFeed(buf);
+    hud_state.custom_glb_name = launched_glb_name;
+  }
+
+  /** F4: cycles `CLASSIC -> GI+BLOOM -> ULTRA+FXAA` and logs the new preset. */
+  void cyclePostFxPreset() {
+    postfx_ctrl.cyclePreset();
+    hud_state.postfx_label = postfx_ctrl.presetName();
+    std::string msg = std::string("[POST-FX] PRESET: ") + postfx_ctrl.presetName();
+    if (!postfx_ctrl.giPipelineEnabled()) {
+      msg += " (DIRECT RENDER)";
+    }
+    hud_state.pushKillFeed(msg);
+    play2dUiChime("hm_body", 0.62);
+  }
+
+  /**
+   * F8: triggers the next Dynamic Raid Event. The first press calls in a rooftop
+   * airdrop supply crate, the second launches the WARDEN HEAVY-01 boss patrol,
+   * and further presses alternate the two live events.
+   */
+  void triggerNextRaidEvent() {
+    const shooter::Vec3 ppos = getLocalPlayerPos();
+    if (raid_event_step % 2 == 0) {
+      const shooter::Vec3 pad = security_events.defaultAirdropPad();
+      (void)ppos;
+      security_events.triggerAirdrop(pad, 26.0);
+      hud_state.raid_event_banner = "AIRDROP INCOMING - ROOFTOP";
+      hud_state.pushKillFeed("[RAID EVENT] AIRDROP SUPPLY CRATE INBOUND - ROOFTOP PAD");
+    } else {
+      const shooter::Vec3 anchor{ppos.x + 6.0, ppos.y, ppos.z - 9.0};
+      security_events.triggerBossPatrol(
+          anchor,
+          (udp_client && udp_client->isSocketOpen()) ? nullptr : &server);
+      const std::string callsign = security_events.bossEvent().boss_callsign;
+      hud_state.raid_event_banner = "BOSS SQUAD: " + callsign;
+      hud_state.pushKillFeed("[RAID EVENT] ELITE PATROL DEPLOYED - " + callsign);
+    }
+    ++raid_event_step;
+    play2dUiChime("hm_kill", 0.80);
+  }
+
+  /** `[.]` / double-tap Ctrl: toggles prone with BVH headroom verification. */
+  void toggleProneStance() {
+    shooter::CharacterProxyState* ch = findLocalCharacterMut();
+    if (ch == nullptr || !ch->alive) {
+      return;
+    }
+    if (action_anim.state().isActive()) {
+      return;
+    }
+    if (tactical_move.toggleProne(*ch, bvh)) {
+      hud_state.prone_active = (ch->stance == shooter::Stance::Prone);
+      hud_state.pushKillFeed(hud_state.prone_active ? "[MOVE] GOING PRONE"
+                                                    : "[MOVE] STANDING UP");
+    } else {
+      hud_state.pushKillFeed("[MOVE] NOT ENOUGH HEADROOM TO RISE");
+    }
+    play2dUiChime("hm_body", 0.55);
+  }
+
+  /** `[Alt]` / `[;]`: toggles the weapon bipod / parapet brace (~65% less recoil). */
+  void toggleWeaponMountAction() {
+    const shooter::CharacterProxyState* ch = findLocalCharacterMut();
+    if (ch == nullptr) {
+      return;
+    }
+    const bool was_mounted = tactical_move.state().weapon_mounted;
+    if (!tactical_move.toggleWeaponMount(*ch, bvh) && !was_mounted) {
+      hud_state.pushKillFeed("[MOUNT] NO PARAPET OR BIPOD SURFACE AHEAD");
+      hud_state.weapon_mounted = false;
+      play2dUiChime("hm_body", 0.45);
+      return;
+    }
+    hud_state.weapon_mounted = tactical_move.state().weapon_mounted;
+    hud_state.pushKillFeed(hud_state.weapon_mounted
+                               ? "[MOUNT] WEAPON BRACED - 65% RECOIL & SWAY CUT"
+                               : "[MOUNT] WEAPON FREE");
+    play2dUiChime("hm_body", 0.62);
+  }
+
+  /** `[,]`: tactile qualitative magazine inspection (no numeric ammo counter). */
+  void checkMagAction() {
+    std::uint16_t ammo = hud_state.ammo_in_mag;
+    std::uint16_t capacity = active_primary_spec.mag_capacity;
+    bool chamber = hud_state.round_in_chamber;
+    if (const auto* slot = server.findPlayer(local_player_id)) {
+      const auto& ws = (slot->active_slot == 0u) ? slot->primary_weapon
+                                                : slot->secondary_weapon;
+      ammo = ws.ammo_in_mag;
+      chamber = ws.round_in_chamber;
+      capacity = shooter::weapons::findWeaponPreset(ws.weapon_id).mag_capacity;
+    }
+    tactical_move.startCheckMag(ammo, capacity, chamber);
+    hud_state.mag_check_text = tactical_move.state().last_mag_label;
+    hud_state.mag_check_alpha = 1.0;
+    hud_state.pushKillFeed("[MAG CHECK] " + hud_state.mag_check_text);
+    play2dUiChime("hm_body", 0.50);
+  }
+
+  /** `[Ctrl]` + `[Shift]` forward: momentum-driven tactical sprint-slide. */
+  void tryTacticalSprintSlide() {
+    shooter::CharacterProxyState* ch = findLocalCharacterMut();
+    if (ch == nullptr || !ch->alive) {
+      return;
+    }
+    const double forward = action_map.axis("move_y");
+    if (tactical_move.tryStartSprintSlide(*ch, static_cast<double>(yaw_rad),
+                                          forward, true)) {
+      hud_state.slide_active = true;
+      hud_state.weapon_mounted = false;
+      hud_state.pushKillFeed("[MOVE] TACTICAL SPRINT-SLIDE");
+      play2dUiChime("hm_body", 0.68);
+    }
+  }
+
+  /** Rough proximity test used to decide whether `[E]` is a tap or a lean hold. */
+  [[nodiscard]] bool isNearInteractable() const {
+    return !hud_state.interact_prompt.empty();
+  }
+
+  /**
+   * Periodically classifies the listener's acoustic environment by probing the
+   * BVH for an overhead ceiling plus four lateral walls, then retunes the reverb
+   * bus and publishes the `CONCRETE GARAGE` / `OPEN ROOFTOP` HUD badge.
+   */
+  void updateAcousticZone(double dt_s) {
+    acoustic_probe_timer_s += dt_s;
+    if (acoustic_probe_timer_s < 0.25) {
+      return;
+    }
+    acoustic_probe_timer_s = 0.0;
+
+    const shooter::Vec3 ppos = getLocalPlayerPos();
+    const shooter::Vec3 eye{ppos.x, ppos.y + 1.62, ppos.z};
+
+    // Overhead ceiling probe: a solid hit within 14 m means the listener is indoors.
+    shooter::RayQuery up{};
+    up.origin = eye;
+    up.dir = shooter::Vec3{0.0, 1.0, 0.0};
+    up.t_min = 0.0;
+    up.t_max = 14.0;
+    up.layer_mask = shooter::CollisionLayer::kAll;
+    const shooter::RayHit roof_hit = bvh.raycast(up);
+    has_roof_overhead = roof_hit.hit && roof_hit.t > 0.25;
+    roof_clearance_m = has_roof_overhead ? roof_hit.t : 0.0;
+
+    // Four lateral wall probes at chest height classify corridor tightness.
+    static constexpr double kProbeReachM = 3.2;
+    const shooter::Vec3 dirs[4] = {{1.0, 0.0, 0.0},
+                                   {-1.0, 0.0, 0.0},
+                                   {0.0, 0.0, 1.0},
+                                   {0.0, 0.0, -1.0}};
+    nearby_wall_hits = 0;
+    for (const shooter::Vec3& dir : dirs) {
+      shooter::RayQuery lateral{};
+      lateral.origin = ppos + shooter::Vec3{0.0, 1.10, 0.0};
+      lateral.dir = dir;
+      lateral.t_min = 0.0;
+      lateral.t_max = kProbeReachM;
+      lateral.layer_mask = shooter::CollisionLayer::kAll;
+      if (bvh.raycast(lateral).hit) {
+        ++nearby_wall_hits;
+      }
+    }
+
+    zone_profile = fs::audio::classifyAcousticEnvironment(
+        has_roof_overhead, roof_clearance_m, nearby_wall_hits);
+    hud_state.acoustic_zone_label = zone_profile.label;
+    if (audio && audio->initialized()) {
+      fs::audio::applyAcousticZoneToEngine(*audio, zone_profile);
+    }
+    rebuildDoorObstacles();
+  }
+
+  /** Collects closed/partially closed interactive doors as acoustic blockers. */
+  void rebuildDoorObstacles() {
+    door_obstacles.clear();
+    for (const auto& door : interactive_world.doors()) {
+      fs::audio::AcousticDoorObstacle obstacle{};
+      obstacle.hinge_pos = fs::Vector3(static_cast<float>(door.hinge_pos.x),
+                                       static_cast<float>(door.hinge_pos.y),
+                                       static_cast<float>(door.hinge_pos.z));
+      obstacle.half_extents =
+          fs::Vector3(static_cast<float>(door.half_extents.x),
+                      static_cast<float>(door.half_extents.y),
+                      static_cast<float>(door.half_extents.z));
+      obstacle.yaw_rad = door.base_yaw_rad;
+      obstacle.open_ratio = std::clamp(door.open_angle_rad / 1.62, 0.0, 1.0);
+      door_obstacles.push_back(obstacle);
+    }
+  }
+
+  /**
+   * Surface-aware procedural footsteps driven by travelled distance: `WetPuddle`
+   * in open-air rain, `Metal` on steel, `Glass` on glass stairwell partitions,
+   * and `Concrete` everywhere else.
+   */
+  void emitSurfaceFootsteps(double dt_s) {
+    if (!audio || !audio->initialized()) {
+      return;
+    }
+    footstep_cooldown_s = std::max(0.0, footstep_cooldown_s - dt_s);
+    const shooter::CharacterProxyState ch = localProxySnapshot();
+    if (!ch.alive || !ch.grounded || hud_state.inventory_open) {
+      return;
+    }
+    const double horiz_speed = std::hypot(ch.velocity.x, ch.velocity.z);
+    if (horiz_speed < 0.6) {
+      footstep_distance_accum_m = 0.0;
+      return;
+    }
+    footstep_distance_accum_m += horiz_speed * dt_s;
+    const bool sprinting = action_map.isDown("sprint");
+    const double stride_m = sprinting ? 1.55 : (tactical_move.state().prone_active ? 1.9 : 1.15);
+    if (footstep_distance_accum_m < stride_m || footstep_cooldown_s > 0.0) {
+      return;
+    }
+    footstep_distance_accum_m = 0.0;
+    footstep_cooldown_s = sprinting ? 0.16 : 0.22;
+
+    // Probe straight down for the walked surface material.
+    shooter::RayQuery down{};
+    down.origin = ch.position + shooter::Vec3{0.0, 0.25, 0.0};
+    down.dir = shooter::Vec3{0.0, -1.0, 0.0};
+    down.t_min = 0.0;
+    down.t_max = 2.2;
+    down.layer_mask = shooter::CollisionLayer::kAll;
+    const shooter::RayHit ground = bvh.raycast(down);
+
+    fs::audio::FootstepSurface surface = fs::audio::FootstepSurface::Concrete;
+    if (ground.hit) {
+      switch (ground.material) {
+        case shooter::MaterialSurfaceId::SteelRha:
+          surface = fs::audio::FootstepSurface::Metal;
+          break;
+        case shooter::MaterialSurfaceId::GlassSodaLime:
+          surface = fs::audio::FootstepSurface::Glass;
+          break;
+        case shooter::MaterialSurfaceId::WoodTimber:
+          surface = fs::audio::FootstepSurface::Wood;
+          break;
+        default:
+          surface = fs::audio::FootstepSurface::Concrete;
+          break;
+      }
+    }
+    if (weather.rainIntensity() > 0.2 && !has_roof_overhead) {
+      surface = fs::audio::FootstepSurface::WetPuddle;
+    }
+
+    fs::audio::SpatialSourceParams params{};
+    params.position = fs::Vector3(static_cast<float>(ch.position.x),
+                                  static_cast<float>(ch.position.y + 0.05),
+                                  static_cast<float>(ch.position.z));
+    params.gain = sprinting ? 0.46 : 0.34;
+    params.refDistance = 2.2;
+    params.maxDistance = 42.0;
+    params.rolloff = 1.0;
+    params.indoorFactor = zone_profile.indoor_factor;
+    params.enableDoppler = false;
+    (void)audio->playClip3D(fs::audio::footstepClipName(surface), params);
+  }
+
+  /** Squad radio push-to-talk key click around `[Z]` pings and squad chat. */
+  void playRadioPtt(bool closing) {
+    if (!audio || !audio->initialized()) {
+      return;
+    }
+    play2dUiChime(closing ? "radio_ptt_close" : "radio_ptt_open", 0.42);
+  }
+
+  /** `[Shift] + [Z]`: transmits a squad radio message with PTT open/close clicks. */
+  void sendSquadRadioMessage() {
+    const std::string tag = squadStatusTag();
+    char buf[96];
+    std::snprintf(buf, sizeof(buf), "[SQUAD RADIO] %s: HOLDING %s",
+                  player_callsign.c_str(),
+                  tag.empty() ? "POSITION" : tag.c_str());
+    playRadioPtt(false);
+    pushChatLine(buf);
+    hud_state.pushKillFeed(buf);
+    playRadioPtt(true);
+  }
+
+  /** Short flavour tag describing what the squad should hold right now. */
+  [[nodiscard]] std::string squadStatusTag() const {
+    if (hud_state.in_safe_zone) {
+      return "SAFE ZONE";
+    }
+    if (security_events.bossEvent().active && !security_events.bossEvent().defeated) {
+      return "BOSS CONTACT";
+    }
+    if (security_events.airdrop().active && security_events.airdrop().landed &&
+        !security_events.airdrop().looted) {
+      return "AIRDROP";
+    }
+    return std::string();
+  }
+
   /** Appends one live chat line to the HUD log, keeping the newest 6. */
   void pushChatLine(std::string line) {
     if (line.empty()) {
@@ -1009,14 +1411,26 @@ struct SandboxApp {
                          eye_pos.z + rq.dir.z * dist};
   }
 
-  /** Places a live scenario object at the crosshair hit point and syncs 3D props. */
-  void placeScenarioObjectAtAim() {
-    const shooter::Vec3 pos = crosshairPlacementPoint();
-    const shooter::gameplay::ScenarioPropKind kind = map_editor.activeBrush();
-    const double place_yaw = static_cast<double>(yaw_rad);
+  /** Exports the authored scenario to clean JSON and logs the object count. */
+  void exportScenarioJson() {
+    last_exported_scenario_json = map_editor.toJson("custom_scenario");
+    const std::string& json = last_exported_scenario_json;
+    std::printf("[sh_sandbox] scenario JSON (%zu objects):\n%s",
+                map_editor.objectCount(), json.c_str());
+    char buf[96];
+    std::snprintf(buf, sizeof(buf), "[EDITOR] EXPORTED JSON (%zu OBJECTS)",
+                  map_editor.objectCount());
+    hud_state.pushKillFeed(buf);
+    play2dUiChime("hm_body", 0.70);
+  }
 
-    // Spawn matching live gameplay entities so placed brushes are immediately playable.
-    switch (kind) {
+  /**
+   * Materializes the live gameplay entity matching one authored scenario prop, so
+   * both freshly placed brushes and imported JSON rows become immediately playable.
+   */
+  void materializeScenarioProp(const shooter::gameplay::PlacedScenarioObject& obj) {
+    const shooter::Vec3& pos = obj.position;
+    switch (obj.kind) {
       case shooter::gameplay::ScenarioPropKind::ExplosiveBarrel:
         (void)director.addExplosiveBarrel(pos, 35.0f);
         break;
@@ -1048,7 +1462,7 @@ struct SandboxApp {
         break;
       }
       case shooter::gameplay::ScenarioPropKind::GroundWeapon:
-        (void)ground_weapons.spawnGroundWeapon(4u, pos, place_yaw);
+        (void)ground_weapons.spawnGroundWeapon(4u, pos, obj.yaw_rad);
         if (third_person_rig_ready) {
           third_person_rig.syncGroundWeapons(ground_weapons, sim_time_s);
         }
@@ -1067,20 +1481,54 @@ struct SandboxApp {
         shooter::gameplay::InteractiveDoor door{};
         door.label = "SCENARIO SECURITY DOOR";
         door.hinge_pos = pos;
-        door.base_yaw_rad = place_yaw;
+        door.base_yaw_rad = obj.yaw_rad;
         (void)interactive_world.addDoor(door);
         break;
       }
+      case shooter::gameplay::ScenarioPropKind::SecurityCamera: {
+        shooter::gameplay::SecurityCamera cam{};
+        cam.label = "SCENARIO CCTV CAM";
+        cam.mount_pos = shooter::Vec3{pos.x, pos.y + 2.85, pos.z};
+        cam.base_yaw_rad = obj.yaw_rad;
+        cam.current_yaw_rad = cam.base_yaw_rad;
+        cam.floor_index = 0;
+        (void)security_events.addCamera(cam);
+        break;
+      }
+      case shooter::gameplay::ScenarioPropKind::AutoTurret: {
+        shooter::gameplay::AutoTurret turret{};
+        turret.label = "SCENARIO AUTO TURRET";
+        turret.base_pos = pos;
+        turret.yaw_rad = obj.yaw_rad;
+        turret.team_id = 1;
+        (void)security_events.addTurret(turret);
+        break;
+      }
+      case shooter::gameplay::ScenarioPropKind::AirdropPad:
+        security_events.triggerAirdrop(pos, 18.0);
+        hud_state.raid_event_banner = "AIRDROP INCOMING - AUTHORED PAD";
+        break;
       case shooter::gameplay::ScenarioPropKind::BotSpawn:
       case shooter::gameplay::ScenarioPropKind::SafeZoneAnchor:
       default:
         break;
     }
+  }
+
+  /** Places a live scenario object at the crosshair hit point and syncs 3D props. */
+  void placeScenarioObjectAtAim() {
+    const shooter::Vec3 pos = crosshairPlacementPoint();
+    const shooter::gameplay::ScenarioPropKind kind = map_editor.activeBrush();
+    const double place_yaw = static_cast<double>(yaw_rad);
 
     const shooter::gameplay::PlacedScenarioObject placed =
         map_editor.placeAt(kind, pos, place_yaw, 0u);
+    // Spawn the matching live gameplay entity so the brush is immediately playable.
+    materializeScenarioProp(placed);
     hud_state.map_editor_count = map_editor.objectCount();
     hud_state.map_editor_brush = shooter::gameplay::scenarioPropKindName(kind);
+    hud_state.active_cameras = security_events.activeCameraCount();
+    hud_state.active_turrets = security_events.activeTurretCount();
 
     char buf[128];
     std::snprintf(buf, sizeof(buf), "[EDITOR] PLACED #%u %s AT (%.1f, %.1f, %.1f)",
@@ -1091,19 +1539,72 @@ struct SandboxApp {
                   placed.position.z);
     hud_state.pushKillFeed(buf);
     pe_scene.syncInteractiveWorld(interactive_world, sim_time_s);
+    pe_scene.syncSecurityAndEvents(security_events, sim_time_s);
     play2dUiChime("hm_body", 0.62);
   }
 
-  /** Exports the authored scenario to clean JSON and logs the object count. */
-  void exportScenarioJson() {
-    const std::string json = map_editor.toJson("custom_scenario");
-    std::printf("[sh_sandbox] scenario JSON (%zu objects):\n%s",
-                map_editor.objectCount(), json.c_str());
-    char buf[96];
-    std::snprintf(buf, sizeof(buf), "[EDITOR] EXPORTED JSON (%zu OBJECTS)",
-                  map_editor.objectCount());
+  /**
+   * Imports the last exported scenario JSON (or the saved `custom_scenario.json`
+   * on disk) and materializes every authored prop, including security cameras,
+   * auto turrets, and airdrop pads.
+   */
+  void importScenarioJson() {
+    std::string json = last_exported_scenario_json;
+    std::string source = "IN-MEMORY EXPORT";
+    if (json.empty()) {
+      namespace fs_path = std::filesystem;
+      std::error_code ec;
+      const fs_path::path path{"custom_scenario.json"};
+      if (fs_path::exists(path, ec)) {
+        std::ifstream in(path, std::ios::binary);
+        if (in) {
+          std::string text((std::istreambuf_iterator<char>(in)),
+                           std::istreambuf_iterator<char>());
+          if (!text.empty()) {
+            json = std::move(text);
+            source = "custom_scenario.json";
+          }
+        }
+      }
+    }
+    if (json.empty()) {
+      hud_state.pushKillFeed("[EDITOR] NO SCENARIO JSON TO IMPORT - EXPORT FIRST");
+      play2dUiChime("hm_body", 0.45);
+      return;
+    }
+
+    std::size_t loaded = 0u;
+    std::string why;
+    if (!map_editor.importScenarioJson(json, &loaded, &why)) {
+      hud_state.pushKillFeed("[EDITOR] IMPORT FAILED: " + why);
+      play2dUiChime("hm_body", 0.40);
+      return;
+    }
+
+    // Materialize each imported row into the live world.
+    std::size_t cameras = 0u;
+    std::size_t turrets = 0u;
+    for (const auto& obj : map_editor.objects()) {
+      materializeScenarioProp(obj);
+      if (obj.kind == shooter::gameplay::ScenarioPropKind::SecurityCamera) {
+        ++cameras;
+      } else if (obj.kind == shooter::gameplay::ScenarioPropKind::AutoTurret) {
+        ++turrets;
+      }
+    }
+
+    hud_state.map_editor_count = map_editor.objectCount();
+    hud_state.active_cameras = security_events.activeCameraCount();
+    hud_state.active_turrets = security_events.activeTurretCount();
+    pe_scene.syncInteractiveWorld(interactive_world, sim_time_s);
+    pe_scene.syncSecurityAndEvents(security_events, sim_time_s);
+
+    char buf[160];
+    std::snprintf(buf, sizeof(buf),
+                  "[EDITOR] IMPORTED %zu OBJECTS FROM %s (CAM x%zu / TUR x%zu)",
+                  loaded, source.c_str(), cameras, turrets);
     hud_state.pushKillFeed(buf);
-    play2dUiChime("hm_body", 0.70);
+    play2dUiChime("hm_body", 0.72);
   }
 
   /** Hit-tests every clickable 3D Gunsmith workbench control at cursor `(cx, cy)`. */
@@ -1201,6 +1702,10 @@ struct SandboxApp {
     }
     if (layout.btn_export_json.contains(cx, cy)) {
       exportScenarioJson();
+      return true;
+    }
+    if (layout.btn_import_json.contains(cx, cy)) {
+      importScenarioJson();
       return true;
     }
     return true;
@@ -1966,6 +2471,15 @@ struct SandboxApp {
     action_map.bindKey("on_foot", "flashbang", "KeyC");
     action_map.bindKey("on_foot", "inventory", "Tab");
     action_map.bindKey("on_foot", "inventory", "KeyI");
+    // Step 12: tactical movement. `[E]` stays bound to `interact` and doubles as the
+    // held Lean Right key (tap < 0.20 s still interacts cleanly). `[Ctrl]` is
+    // disambiguated in the raw key handler: double-tap drops prone, Shift + forward
+    // triggers the sprint-slide.
+    action_map.bindKey("on_foot", "lean_left", "KeyQ");
+    action_map.bindKey("on_foot", "stance_toggle", "Period");
+    action_map.bindKey("on_foot", "mount_weapon", "AltLeft");
+    action_map.bindKey("on_foot", "mount_weapon", "Semicolon");
+    action_map.bindKey("on_foot", "check_mag", "Comma");
     fs::input::LookSettings look{};
     look.sensitivity = kMouseSensitivity;
     look.adsSensitivityScale = 0.55;
@@ -2954,6 +3468,34 @@ struct SandboxApp {
           ev.preventDefault();
           return;
         }
+        // Step 12 hotkeys: post-FX preset cycle and dynamic raid events.
+        if (code == "F4") {
+          cyclePostFxPreset();
+          ev.preventDefault();
+          return;
+        }
+        if (code == "F8") {
+          triggerNextRaidEvent();
+          ev.preventDefault();
+          return;
+        }
+        // Step 12: `[Ctrl]` + `[Shift]` while moving forward triggers the
+        // tactical sprint-slide; a plain `[Ctrl]` double-tap toggles prone.
+        if (code == "ControlLeft") {
+          const bool forward_held = action_map.axis("move_y") > 0.5;
+          if (action_map.isDown("sprint") && forward_held) {
+            tryTacticalSprintSlide();
+            ev.preventDefault();
+            return;
+          }
+          if (control_double_tap_s > 0.0 && control_double_tap_s < 0.34) {
+            control_double_tap_s = 0.0;
+            toggleProneStance();
+            ev.preventDefault();
+            return;
+          }
+          control_double_tap_s = 0.34;
+        }
         if (code == "Escape" && dev_state.panel_open) {
           setDevPanelOpen(false);
           ev.preventDefault();
@@ -3094,7 +3636,6 @@ struct SandboxApp {
       }
       action_map.feedKey(code, false);
     };
-
     auto on_pointer_down = [this](fs::dom::Event& ev) {
       syncCursorFromEvent(ev, true);
       if (hud_state.inventory_open) {
@@ -3533,6 +4074,94 @@ struct SandboxApp {
     play2dUiChime("hm_body", 0.65);
   }
 
+  /**
+   * Performs the clean `[E]` interaction, in strict priority order:
+   * landed rooftop airdrop crate -> powered doors / breakers -> Safe Zone NPC ->
+   * supply crate -> ground loot drop.
+   */
+  void performInteractAction(const shooter::Vec3& player_pos) {
+    // Step 12: a landed airdrop crate grants credits, a keycard, and a rare launcher.
+    std::uint32_t drop_credits = 0u;
+    std::uint16_t drop_weapon = 0u;
+    const std::string drop_log = security_events.lootAirdropNearest(
+        player_pos, &interactive_world, &drop_credits, &drop_weapon);
+    if (!drop_log.empty()) {
+      wallet_credits += drop_credits;
+      if (drop_weapon != 0u) {
+        (void)ground_weapons.spawnGroundWeapon(
+            drop_weapon, player_pos + shooter::Vec3{0.9, 0.02, -1.1},
+            static_cast<double>(yaw_rad));
+        if (third_person_rig_ready) {
+          third_person_rig.syncGroundWeapons(ground_weapons, sim_time_s);
+        }
+      }
+      hud_state.raid_event_banner.clear();
+      hud_state.pushKillFeed(drop_log);
+      pe_scene.syncSecurityAndEvents(security_events, sim_time_s);
+      play2dUiChime("hm_kill", 0.88);
+      return;
+    }
+
+    // Step 11: powered doors and floor breakers take interaction priority so
+    // cutting floor power or breaching a locked armory is always reachable.
+    std::uint32_t opened_door_id = 0u;
+    std::uint32_t toggled_breaker_id = 0u;
+    const bool breach = action_map.isDown("sprint");
+    const std::string world_log = interactive_world.interactNearest(
+        player_pos, 2.8, breach, &opened_door_id, &toggled_breaker_id);
+    if (!world_log.empty()) {
+      hud_state.pushKillFeed(world_log);
+      pe_scene.syncInteractiveWorld(interactive_world, sim_time_s);
+      applyFloorBreakerLighting();
+      play2dUiChime("hm_body", 0.68);
+      return;
+    }
+
+    if (const shooter::gameplay::SafeZoneNpc* npc =
+            npc_registry.findNearest(player_pos, 3.4)) {
+      // First check proximity to a Safe-Zone NPC to open their modal tab directly.
+      openInventoryModal();
+      hud_state.inventory_tab = std::clamp(npc->modal_tab_index, 0, 4);
+      hud_state.pushKillFeed("[SAFE ZONE] " + npc->name + " (" + npc->title + ")");
+      play2dUiChime("hm_body", 0.65);
+      return;
+    }
+
+    std::string crate_lbl;
+    std::vector<shooter::gameplay::LootItem> looted;
+    if (crate_registry.searchAndLootNearest(player_pos, 2.8, inventory, &looted,
+                                             &crate_lbl)) {
+      for (const auto& item : looted) {
+        if (item.kind == shooter::gameplay::LootItemKind::ValuableIntel ||
+            item.kind == shooter::gameplay::LootItemKind::Attachment) {
+          for (auto& bs : backpack_slots) {
+            if (!bs.occupied) {
+              bs.occupied = true;
+              bs.item = item;
+              break;
+            }
+          }
+        }
+      }
+      notifyQuestProgress(shooter::gameplay::QuestObjectiveKind::SearchCrates, 1u);
+      hud_state.pushKillFeed("LOOT: SEARCHED " + crate_lbl);
+      play2dUiChime("hm_body", 0.65);
+      return;
+    }
+
+    shooter::gameplay::LootItem picked{};
+    if (loot_registry.tryPickupNearest(player_pos, 3.0, inventory, &picked)) {
+      for (auto& bs : backpack_slots) {
+        if (!bs.occupied) {
+          bs.occupied = true;
+          bs.item = picked;
+          break;
+        }
+      }
+      hud_state.pushKillFeed("LOOT: " + picked.label);
+    }
+  }
+
   void handleGameplayActions() {
     if (dev_jump_suppressed && !action_anim.state().isActive()) {
       dev_jump_suppressed = false;
@@ -3588,10 +4217,17 @@ struct SandboxApp {
       const shooter::gameplay::SquadPing ping = squad.placePingRaycast(
           local_player_id, 0, shooter::gameplay::PingKind::Enemy, eye_pos,
           look_dir, bvh, 180.0);
+      // Step 12: squad radio push-to-talk click bracketing the ping.
+      playRadioPtt(false);
       char buf[96];
       std::snprintf(buf, sizeof(buf), "[SQUAD] Ping placed at (%.1f, %.1f)",
                     ping.position.x, ping.position.z);
       hud_state.pushKillFeed(buf);
+      if (action_map.isDown("sprint")) {
+        // Held sprint turns the ping into a full squad radio transmission.
+        sendSquadRadioMessage();
+      }
+      playRadioPtt(true);
     }
 
     if (action_map.wasPressed("smoke")) {
@@ -3614,62 +4250,54 @@ struct SandboxApp {
 
     // Q/E drive the free-orbit inspection camera, so they must not loot/open NPCs.
     const bool orbit_keys_reserved = dev_state.third_person && dev_state.free_orbit_cam;
+    const bool interact_held = action_map.isDown("interact") && !orbit_keys_reserved;
     if (action_map.wasPressed("interact") && !orbit_keys_reserved) {
-      // Step 11: powered doors and floor breakers take interaction priority so
-      // cutting floor power or breaching a locked armory is always reachable.
-      std::uint32_t opened_door_id = 0u;
-      std::uint32_t toggled_breaker_id = 0u;
-      const bool breach = action_map.isDown("sprint");
-      const std::string world_log = interactive_world.interactNearest(
-          player_pos, 2.8, breach, &opened_door_id, &toggled_breaker_id);
-      if (!world_log.empty()) {
-        hud_state.pushKillFeed(world_log);
-        pe_scene.syncInteractiveWorld(interactive_world, sim_time_s);
-        applyFloorBreakerLighting();
-        play2dUiChime("hm_body", 0.68);
-      } else if (const shooter::gameplay::SafeZoneNpc* npc =
-                     npc_registry.findNearest(player_pos, 3.4)) {
-        // First check proximity to a Safe-Zone NPC to open their modal tab directly.
-        openInventoryModal();
-        hud_state.inventory_tab = std::clamp(npc->modal_tab_index, 0, 4);
-        hud_state.pushKillFeed("[SAFE ZONE] " + npc->name + " (" + npc->title + ")");
-        play2dUiChime("hm_body", 0.65);
-      } else {
-        std::string crate_lbl;
-        std::vector<shooter::gameplay::LootItem> looted;
-        if (crate_registry.searchAndLootNearest(player_pos, 2.8, inventory, &looted, &crate_lbl)) {
-          for (const auto& item : looted) {
-            if (item.kind == shooter::gameplay::LootItemKind::ValuableIntel ||
-                item.kind == shooter::gameplay::LootItemKind::Attachment) {
-              for (auto& bs : backpack_slots) {
-                if (!bs.occupied) {
-                  bs.occupied = true;
-                  bs.item = item;
-                  break;
-                }
-              }
-            }
-          }
-          notifyQuestProgress(shooter::gameplay::QuestObjectiveKind::SearchCrates, 1u);
-          hud_state.pushKillFeed("LOOT: SEARCHED " + crate_lbl);
-          play2dUiChime("hm_body", 0.65);
-        } else {
-          shooter::gameplay::LootItem picked{};
-          if (loot_registry.tryPickupNearest(player_pos, 3.0, inventory, &picked)) {
-            bool stored = false;
-            for (auto& bs : backpack_slots) {
-              if (!bs.occupied) {
-                bs.occupied = true;
-                bs.item = picked;
-                stored = true;
-                break;
-              }
-            }
-            (void)stored;
-            hud_state.pushKillFeed("LOOT: " + picked.label);
-          }
-        }
+      interact_hold_s = 0.0;
+      interact_started_near = isNearInteractable();
+    }
+    if (interact_held) {
+      interact_hold_s += shooter::kFixedDt;
+    }
+    // Step 12: a sustained `[E]` away from any interactable leans right, while a
+    // quick sub-0.20 s tap still performs the normal interact cleanly on release.
+    lean_right_active =
+        interact_held && interact_hold_s > 0.16 && !interact_started_near;
+    if (action_map.wasReleased("interact") && !orbit_keys_reserved) {
+      // Near an interactable the release always interacts; in the open only a
+      // short tap does, so a long hold is purely the Lean Right gesture.
+      if (!lean_right_active && (interact_hold_s < 0.20 || interact_started_near)) {
+        performInteractAction(player_pos);
       }
+      interact_hold_s = 0.0;
+      interact_started_near = false;
+      lean_right_active = false;
+    }
+
+    // ---------------------------------------------------------------------
+    // Step 12: tactical movement (lean / prone / slide / mount / mag check).
+    // ---------------------------------------------------------------------
+    // `[Q]` leans left while held; the free-orbit camera keeps priority.
+    if (!orbit_keys_reserved) {
+      double lean_target = 0.0;
+      if (action_map.isDown("lean_left")) {
+        lean_target -= 1.0;
+      }
+      if (lean_right_active) {
+        lean_target += 1.0;
+      }
+      tactical_move.setLeanTarget(lean_target);
+    } else {
+      tactical_move.setLeanTarget(0.0);
+    }
+
+    if (action_map.wasPressed("stance_toggle")) {
+      toggleProneStance();
+    }
+    if (action_map.wasPressed("mount_weapon")) {
+      toggleWeaponMountAction();
+    }
+    if (action_map.wasPressed("check_mag")) {
+      checkMagAction();
     }
 
     if (action_map.wasPressed("cycle_attachment")) {
@@ -3805,12 +4433,17 @@ struct SandboxApp {
         stealth.target_firing_recently = (recent_shot_timer_s > 0.0);
         director.setStealthEnvironment(stealth);
 
-        // Update nearby interact prompt (Step 11 doors/breakers, NPC, crate, loot).
+        // Update nearby interact prompt (Step 12 airdrop, Step 11 doors/breakers,
+        // NPC, supply crate, ground loot).
+        const std::string airdrop_prompt =
+            security_events.nearestAirdropPrompt(local_ch->position, 3.2);
         const std::string world_prompt =
             interactive_world.nearestInteractPrompt(local_ch->position, 2.8);
         const shooter::gameplay::SafeZoneNpc* near_npc =
             npc_registry.findNearest(local_ch->position, 3.4);
-        if (!world_prompt.empty()) {
+        if (!airdrop_prompt.empty()) {
+          hud_state.interact_prompt = airdrop_prompt;
+        } else if (!world_prompt.empty()) {
           hud_state.interact_prompt = world_prompt;
         } else if (near_npc != nullptr) {
           hud_state.interact_prompt =
@@ -3893,6 +4526,142 @@ struct SandboxApp {
     }
   }
 
+  /** Advances the tactical movement controller on the fixed simulation clock. */
+  void stepTacticalMovement() {
+    if (control_double_tap_s > 0.0) {
+      control_double_tap_s = std::max(0.0, control_double_tap_s - shooter::kFixedDt);
+    }
+    shooter::CharacterProxyState* ch = findLocalCharacterMut();
+    if (ch == nullptr) {
+      // Networked UDP mode owns character authority; step a predicted copy so lean,
+      // slide, and brace readouts still drive the camera and HUD.
+      if (udp_client && udp_client->isSocketOpen()) {
+        tactical_proxy = udp_client->predicted().localPredictedState();
+        tactical_move.step(shooter::kFixedDt, tactical_proxy, bvh);
+        publishTacticalMovementState();
+      }
+      return;
+    }
+    tactical_move.step(shooter::kFixedDt, *ch, bvh);
+    publishTacticalMovementState();
+  }
+
+  /** Mirrors the tactical movement readouts into the HUD state. */
+  void publishTacticalMovementState() {
+    const shooter::gameplay::TacticalMovementState& st = tactical_move.state();
+    hud_state.lean_amount = st.lean_amount;
+    hud_state.prone_active = st.prone_active;
+    hud_state.slide_active = st.sliding;
+    hud_state.weapon_mounted = st.weapon_mounted;
+    if (!st.last_mag_label.empty() && st.check_mag_timer_s > 0.0) {
+      hud_state.mag_check_text = st.last_mag_label;
+    }
+    // Fade the tactile check-mag readout over its inspection window.
+    hud_state.mag_check_alpha = std::clamp(st.check_mag_timer_s / 1.2, 0.0, 1.0);
+    if (st.check_mag_timer_s <= 0.0) {
+      hud_state.mag_check_text.clear();
+    }
+  }
+
+  /** Read-only local character snapshot that also works in networked UDP mode. */
+  [[nodiscard]] shooter::CharacterProxyState localProxySnapshot() const {
+    if (udp_client && udp_client->isSocketOpen()) {
+      return udp_client->predicted().localPredictedState();
+    }
+    if (const auto* slot = server.findPlayer(local_player_id)) {
+      return slot->character;
+    }
+    shooter::CharacterProxyState fallback{};
+    fallback.position = spawn_safe_pos;
+    return fallback;
+  }
+
+
+  /**
+   * Steps power-linked security cameras and auto turrets, forwards turret fire
+   * damage (suppressed by God Mode / Safe Zone), plays `camera_alert` and
+   * `turret_fire` spatial audio with tracers, and syncs the 3D hardware.
+   */  void stepSecurityAndEvents(double dt_s) {
+    const shooter::Vec3 player_pos = getLocalPlayerPos();
+    const bool player_alive = !hud_state.player_dead && !hud_state.player_downed;
+    const bool safe = hud_state.in_safe_zone || dev_state.god_mode;
+    const double stealth_scale = std::clamp(1.0 - tactical.suppressionAlpha() * 0.35,
+                                           0.35, 1.0);
+    const shooter::gameplay::SecurityEventTickOutput out =
+        security_events.step(dt_s, player_pos, player_alive,
+                             safe, stealth_scale, bvh,
+                             interactive_world,
+                             (udp_client && udp_client->isSocketOpen()) ? nullptr
+                                                                       : &server);
+
+    // Camera alarm: loud indoor-biased chirp plus a HUD log line.
+    if (out.camera_alarm_triggered && audio && audio->initialized()) {
+      fs::audio::SpatialSourceParams params{};
+      params.position = fs::Vector3(static_cast<float>(out.alarm_pos.x),
+                                    static_cast<float>(out.alarm_pos.y + 1.4),
+                                    static_cast<float>(out.alarm_pos.z));
+      params.gain = 0.68;
+      params.refDistance = 6.0;
+      params.maxDistance = 90.0;
+      params.indoorFactor = zone_profile.indoor_factor;
+      params.enableDoppler = false;
+      (void)audio->playClip3D("camera_alert", params);
+    }
+
+    // Turret burst: tracer + spatial shot, then real damage unless protected.
+    if (out.turret_fired) {
+      pe_scene.vfx.addTracer(out.turret_muzzle, out.turret_target, 0xff8a3cu);
+      if (audio && audio->initialized()) {
+        fs::audio::SpatialSourceParams params{};
+        params.position = fs::Vector3(static_cast<float>(out.turret_muzzle.x),
+                                      static_cast<float>(out.turret_muzzle.y),
+                                      static_cast<float>(out.turret_muzzle.z));
+        params.gain = 0.72;
+        params.refDistance = 7.0;
+        params.maxDistance = 140.0;
+        params.indoorFactor = zone_profile.indoor_factor;
+        params.enableDoppler = false;
+        (void)audio->playClip3D("turret_fire", params);
+      }
+      if (!safe && player_alive && out.player_damage_taken > 0.0) {
+        for (auto& slot : server.playersMut()) {
+          if (slot.character.entity_id != local_player_id) {
+            continue;
+          }
+          const double new_health =
+              std::max(0.0, static_cast<double>(slot.character.health) -
+                                out.player_damage_taken);
+          slot.character.health = static_cast<float>(new_health);
+          if (!(new_health > 0.0)) {
+            slot.character.alive = false;
+          }
+          break;
+        }
+        addCameraShake(0.12);
+        const shooter::Vec3 delta = out.turret_muzzle - player_pos;
+        hud_state.addDamageDirection(
+            std::atan2(delta.x, -delta.z), 0.55);
+      }
+    }
+
+    for (const std::string& msg : out.log_messages) {
+      hud_state.pushKillFeed(msg);
+    }
+    if (out.airdrop_landed_now) {
+      hud_state.raid_event_banner = "AIRDROP LANDED - LOOT THE CRATE";
+      play2dUiChime("hm_kill", 0.82);
+    }
+    if (out.boss_defeated_now) {
+      hud_state.raid_event_banner.clear();
+      wallet_credits += security_events.bossEvent().bounty_credits;
+      play2dUiChime("hm_kill", 0.95);
+    }
+
+    hud_state.active_cameras = security_events.activeCameraCount();
+    hud_state.active_turrets = security_events.activeTurretCount();
+    pe_scene.syncSecurityAndEvents(security_events, sim_time_s);
+  }
+
   void stepFixedTick() {
     action_map.beginTick();
 
@@ -3938,6 +4707,10 @@ struct SandboxApp {
         }
       }
       stepGameplayAndModes(shooter::kFixedDt);
+      stepTacticalMovement();
+      // Step 12: remote-authority servers own the world, so the client only steps
+      // local camera state while the 3D hardware mirrors the replicated state.
+      pe_scene.syncSecurityAndEvents(security_events, sim_time_s);
       updatePrevHealthMaps();
       ++sim_tick;
       sim_time_s += shooter::kFixedDt;
@@ -3987,6 +4760,7 @@ struct SandboxApp {
     director.stepTacticalBots(server, bvh, &tactical, shooter::kFixedDt);
 
     stepGameplayAndModes(shooter::kFixedDt);
+    stepTacticalMovement();
 
     const auto& local_state = client.localPredictedState();
     server.stepTick();
@@ -4023,6 +4797,17 @@ struct SandboxApp {
     for (const auto& shot : server.lastTickShots()) {
       if (shot.shooter_id == local_player_id) {
         recent_shot_timer_s = 2.5;
+        // Step 12: forward every player shot into the security hardware so
+        // cameras and turrets can be shot out of the world.
+        std::string hit_log;
+        if (security_events.applyBulletHit(shot.muzzle_pos, shot.dir, 220.0,
+                                           28.0, &hit_log)) {
+          hud_state.pushKillFeed(hit_log);
+          hud_state.active_cameras = security_events.activeCameraCount();
+          hud_state.active_turrets = security_events.activeTurretCount();
+          pe_scene.syncSecurityAndEvents(security_events, sim_time_s);
+          play2dUiChime("hm_armor", 0.80);
+        }
         break;
       }
     }
@@ -4068,8 +4853,13 @@ struct SandboxApp {
                                    bvh,
                                    eye_pos,
                                    fwd,
-                                   audio.get());
+                                   audio.get(),
+                                   zone_profile.indoor_factor,
+                                   &door_obstacles);
     }
+
+    // Step 12: cameras, turrets, airdrop descent, and boss defeat detection.
+    stepSecurityAndEvents(shooter::kFixedDt);
 
     // Server -> Client snapshot serialization and loopback delivery.
     {
@@ -4281,6 +5071,39 @@ struct SandboxApp {
     hud_state.chat_lines = chat_log;
   }
 
+  /**
+   * Step 12 per-frame driver: advances PBR wetness from the live rain front,
+   * re-classifies the acoustic zone, emits surface-aware procedural footsteps,
+   * and pushes the smoothed post-FX channels into the renderer.
+   */
+  void stepStep12Systems(double dt_s) {
+    const double scaled_dt = std::max(0.0, dt_s);
+
+    // --- PBR rain wetness accumulation / drying on static world surfaces. ---
+    pe_scene.updateSurfaceWetness(scaled_dt, weather.rainIntensity());
+    hud_state.surface_wetness = pe_scene.wetness_system.wetness();
+
+    // --- Acoustic Environment 2.0 zone classification + door blockers. ---
+    updateAcousticZone(scaled_dt);
+
+    // --- Surface-aware procedural footsteps. ---
+    emitSurfaceFootsteps(scaled_dt);
+
+    // --- Post-FX preset, suppression, concussion, and storm exposure channels. ---
+    fs::env::PostFxFrameParams fx{};
+    fx.dt_s = scaled_dt;
+    fx.base_exposure = 0.85;
+    fx.suppression_alpha = std::clamp(tactical.suppressionAlpha(), 0.0, 1.0);
+    fx.concussion_alpha = std::clamp(shake_trauma * 0.85, 0.0, 1.0);
+    fx.lightning_flash = std::clamp(weather.lightningFlashAlpha(), 0.0, 1.0);
+    fx.rain_wetness = std::clamp(weather.rainIntensity(), 0.0, 1.0);
+    fx.nvg_active = nvg_enabled;
+    postfx_ctrl.applyToRenderer(renderer, fx);
+    hud_state.postfx_label = postfx_ctrl.presetName();
+    hud_state.active_cameras = security_events.activeCameraCount();
+    hud_state.active_turrets = security_events.activeTurretCount();
+  }
+
   void updateHudState(double dt_s) {
     const bool networked = (udp_client != nullptr && udp_client->isSocketOpen());
     const shooter::net::PredictedClient& pred =
@@ -4393,7 +5216,9 @@ struct SandboxApp {
     // Step 5: mode, objective badges, inventory consumables, and extraction telemetry.
     hud_state.map_label =
         use_baunatal ? "BAUNATAL ZOB"
-                     : (use_parkhaus ? "PARKHAUS" : "RANGE");
+                     : (use_custom_glb
+                            ? "CUSTOM GLB"
+                            : (use_parkhaus ? "PARKHAUS" : "RANGE"));
     const bool is_domination =
         (game_modes.mode() == shooter::gameplay::GameModeKind::Domination);
     hud_state.mode_label = is_domination ? "DOMINATION" : "EXTRACTION";
@@ -4632,7 +5457,9 @@ struct SandboxApp {
         sizeof(buf),
         "Progressive Engine Shooter Sandbox [%s/%s] | FPS: %.0f | RTT: %u ms | Ammo: %u/%u | Hits: %zu | Recon: %.3f m | Hitbox: %s | ALife: %zu/%zu",
         use_baunatal ? "BAUNATAL"
-                     : (use_parkhaus ? "PARKHAUS" : "RANGE"),
+                     : (use_custom_glb
+                            ? "CUSTOM GLB"
+                            : (use_parkhaus ? "PARKHAUS" : "RANGE")),
         hud_state.mode_label.c_str(),
         fps_ema,
         static_cast<unsigned>(rtt_ms),
@@ -4706,9 +5533,22 @@ struct SandboxApp {
                                      bvh,
                                      eye_pos,
                                      fwd,
-                                     audio.get());
+                                     audio.get(),
+                                     zone_profile.indoor_factor,
+                                     &door_obstacles);
+        // Step 12: remote shots also damage live security hardware.
+        for (const auto& shot : ev.shots) {
+          std::string hit_log;
+          if (security_events.applyBulletHit(shot.muzzle_pos, shot.dir, 220.0,
+                                             28.0, &hit_log)) {
+            hud_state.pushKillFeed(hit_log);
+          }
+        }
       }
       pending_combat_events.clear();
+      hud_state.active_cameras = security_events.activeCameraCount();
+      hud_state.active_turrets = security_events.activeTurretCount();
+      pe_scene.syncSecurityAndEvents(security_events, sim_time_s);
       pe_scene.syncFromRemoteEntities(pred, &bvh, show_hitboxes, 0.0, dt_s);
       // Step 11: render every remote player through full articulated 3P rigs.
       pe_scene.syncRemotePlayers3P(pred.remoteEntities(),
@@ -4753,6 +5593,10 @@ struct SandboxApp {
       pose.stance = local_ch != nullptr ? local_ch->stance : shooter::Stance::Standing;
       pose.grounded = local_ch != nullptr ? local_ch->grounded : true;
       pose.aiming_ads = ads_alpha > 0.5;
+      // Step 12: forward the tactical lean, slide, and brace into the 3P rig.
+      pose.lean_amount = tactical_move.state().lean_amount;
+      pose.sliding = tactical_move.state().sliding;
+      pose.weapon_mounted = tactical_move.state().weapon_mounted;
       pose.visible = true;
       pose.action_anim = action_anim.state();
       pose.carried_weapons = mount_loadout.entries();
@@ -4806,14 +5650,19 @@ struct SandboxApp {
         const double shake_sq = shake_trauma * shake_trauma;
         const double sh_yaw = 0.032 * shake_sq * std::sin(shake_clock_s * 41.3);
         const double sh_pitch = 0.028 * shake_sq * std::cos(shake_clock_s * 53.7);
-        const double sh_roll =
-            0.025 * shake_sq * std::sin(shake_clock_s * 37.1) + dev_fp_camera_roll_rad;
+        // Step 12: Q/E lean rolls and laterally offsets the first-person eye so the
+        // operator peeks around hard cover without exposing the whole hitbox.
+        const shooter::gameplay::TacticalMovementState& tm = tactical_move.state();
+        const double sh_roll = 0.025 * shake_sq * std::sin(shake_clock_s * 37.1) +
+                               dev_fp_camera_roll_rad + tm.lean_roll_rad;
         const double total_yaw = static_cast<double>(yaw_rad) + recoil_yaw_rad + sh_yaw;
         const double total_pitch = std::clamp(
             static_cast<double>(pitch_rad) + recoil_pitch_rad + sh_pitch, -1.50, 1.50);
         pe_scene.camera->rotation.order(fs::Euler::YXZ);
         pe_scene.camera->rotation.set(total_pitch, total_yaw, sh_roll);
-        pe_scene.camera->position.y += dev_fp_camera_dip_m;
+        pe_scene.camera->position.x += tm.lean_eye_offset.x;
+        pe_scene.camera->position.y += dev_fp_camera_dip_m + tm.lean_eye_offset.y;
+        pe_scene.camera->position.z += tm.lean_eye_offset.z;
         pe_scene.camera->updateMatrixWorld(true);
       }
     }
@@ -5005,7 +5854,12 @@ struct SandboxApp {
                                      : 0.0;
       viewmodel.update(*pe_scene.camera, wm_state, dt_s);
       if (wm_state.trigger_pulled) {
-        recoil_pitch_rad += viewmodel.cameraPunchPitchRad() * 0.35;
+        // Step 12: a braced weapon/bipod cuts camera recoil kick by ~65%.
+        const double mount_mult =
+            std::clamp(tactical_move.state().mount_recoil_mult, 0.0, 1.0);
+        recoil_pitch_rad += viewmodel.cameraPunchPitchRad() * 0.35 * mount_mult;
+        recoil_yaw_rad +=
+            viewmodel.cameraPunchRollRad() * 0.18 * mount_mult;
       }
     }
 
@@ -5024,8 +5878,27 @@ struct SandboxApp {
       audio->updateAll();
     }
 
+    // Step 12: wetness, acoustic zone, footsteps, and post-FX channels per frame.
+    stepStep12Systems(dt_s);
+
     if (pe_scene.scene && pe_scene.camera) {
-      renderer.render(*pe_scene.scene, *pe_scene.camera);
+      if (postfx_ctrl.giPipelineEnabled()) {
+        // HDR scene -> GTAO/SSGI -> bilateral denoise -> bloom -> ACES + FXAA.
+        const double sun_elev_rad = day_night.sunElevationDeg() * (kPi / 180.0);
+        const double sun_azim_rad = day_night.sunAzimuthDeg() * (kPi / 180.0);
+        const fs::Vector3 sun_dir(
+            std::sin(sun_azim_rad) * std::cos(sun_elev_rad),
+            std::sin(sun_elev_rad),
+            -std::cos(sun_azim_rad) * std::cos(sun_elev_rad));
+        const double sun_intensity =
+            std::clamp(1.35 * (1.0 - 0.75 * day_night.darkness()), 0.10, 1.60);
+        gi_pipeline.render(renderer, *pe_scene.scene, *pe_scene.camera, sun_dir,
+                           fs::Color(1.0, 0.96, 0.90), sun_intensity);
+      } else {
+        // Stock CLASSIC preset: zero offscreen passes, bit-identical direct render.
+        gi_pipeline.dispose();
+        renderer.render(*pe_scene.scene, *pe_scene.camera);
+      }
     }
 
     updateHudState(dt_s);
@@ -5076,15 +5949,55 @@ int main(int argc, char** argv) {
   }
 
   const bool headless_mode = (headless_frames > 0);
+  // Step 12: any authored `.glb` building can replace the built-in arena. The bytes
+  // are ingested by `buildBaunatalParkhausArenaFromFile`, which auto-discovers
+  // walkable floor bands, a clear spawn, a rooftop overlook, and cover positions.
+  const bool use_custom_glb = !glb_path.empty();
 
   auto app = std::make_unique<SandboxApp>();
-  app->use_parkhaus = use_parkhaus;
+  app->use_parkhaus = use_parkhaus || use_custom_glb;
   app->use_baunatal = use_baunatal;
+  app->use_custom_glb = use_custom_glb;
+  app->launched_glb_name =
+      use_custom_glb
+          ? std::filesystem::path(glb_path).filename().string()
+          : std::string();
   app->initial_mode = (mode_arg == "extraction")
                           ? shooter::gameplay::GameModeKind::Extraction
                           : shooter::gameplay::GameModeKind::Domination;
 
   shooter::ArenaGeometrySpec spec{};
+  // Shared metadata projection out of a generated / ingested building arena.
+  auto applyParkhausSpec = [&spec](const shooter::spatial::ParkhausArenaInfo& info) {
+    spec.bvh_triangle_count = info.bvh_triangle_count;
+    spec.pe_static_mesh_count = info.static_mesh_count;
+    spec.glb_loaded = true;
+    spec.glb_triangle_count = info.bvh_triangle_count;
+    spec.player_spawn_pos = info.player_spawn;
+    if (!info.bot_spawns.empty()) {
+      spec.bot_patrol_20m_a = info.bot_spawns[0];
+      spec.bot_patrol_20m_b = info.bot_spawns[
+          std::min<std::size_t>(1u, info.bot_spawns.size() - 1u)];
+    }
+    if (info.bot_spawns.size() >= 4u) {
+      spec.bot_patrol_40m_a = info.bot_spawns[2];
+      spec.bot_patrol_40m_b = info.bot_spawns[3];
+    }
+    if (info.bot_spawns.size() >= 6u) {
+      spec.bot_patrol_65m_a = info.bot_spawns[4];
+      spec.bot_patrol_65m_b = info.bot_spawns[5];
+    }
+    if (shooter::distance(spec.bot_patrol_20m_a, spec.bot_patrol_20m_b) < 1.0) {
+      spec.bot_patrol_20m_b = spec.bot_patrol_20m_a + shooter::Vec3{2.4, 0.0, 0.0};
+    }
+    if (shooter::distance(spec.bot_patrol_40m_a, spec.bot_patrol_40m_b) < 1.0) {
+      spec.bot_patrol_40m_b = spec.bot_patrol_40m_a + shooter::Vec3{2.4, 0.0, 0.0};
+    }
+    if (shooter::distance(spec.bot_patrol_65m_a, spec.bot_patrol_65m_b) < 1.0) {
+      spec.bot_patrol_65m_b = spec.bot_patrol_65m_a + shooter::Vec3{2.4, 0.0, 0.0};
+    }
+  };
+
   if (use_baunatal) {
     std::string baunatal_path;
 #ifdef SH_SOURCE_DIR
@@ -5093,69 +6006,28 @@ int main(int argc, char** argv) {
 #endif
     app->parkhaus_info = shooter::spatial::buildBaunatalParkhausArenaFromFile(
         app->bvh, &app->pe_scene, baunatal_path);
-    spec.bvh_triangle_count = app->parkhaus_info.bvh_triangle_count;
-    spec.pe_static_mesh_count = app->parkhaus_info.static_mesh_count;
-    spec.glb_loaded = true;
-    spec.glb_triangle_count = app->parkhaus_info.bvh_triangle_count;
-    spec.player_spawn_pos = app->parkhaus_info.player_spawn;
-    if (!app->parkhaus_info.bot_spawns.empty()) {
-      spec.bot_patrol_20m_a = app->parkhaus_info.bot_spawns[0];
-      spec.bot_patrol_20m_b = app->parkhaus_info.bot_spawns[
-          std::min<std::size_t>(1u, app->parkhaus_info.bot_spawns.size() - 1u)];
-    }
-    if (app->parkhaus_info.bot_spawns.size() >= 4u) {
-      spec.bot_patrol_40m_a = app->parkhaus_info.bot_spawns[2];
-      spec.bot_patrol_40m_b = app->parkhaus_info.bot_spawns[3];
-    }
-    if (app->parkhaus_info.bot_spawns.size() >= 6u) {
-      spec.bot_patrol_65m_a = app->parkhaus_info.bot_spawns[4];
-      spec.bot_patrol_65m_b = app->parkhaus_info.bot_spawns[5];
-    }
-    if (shooter::distance(spec.bot_patrol_20m_a, spec.bot_patrol_20m_b) < 1.0) {
-      spec.bot_patrol_20m_b = spec.bot_patrol_20m_a + shooter::Vec3{2.4, 0.0, 0.0};
-    }
-    if (shooter::distance(spec.bot_patrol_40m_a, spec.bot_patrol_40m_b) < 1.0) {
-      spec.bot_patrol_40m_b = spec.bot_patrol_40m_a + shooter::Vec3{2.4, 0.0, 0.0};
-    }
-    if (shooter::distance(spec.bot_patrol_65m_a, spec.bot_patrol_65m_b) < 1.0) {
-      spec.bot_patrol_65m_b = spec.bot_patrol_65m_a + shooter::Vec3{2.4, 0.0, 0.0};
-    }
+    applyParkhausSpec(app->parkhaus_info);
+  } else if (use_custom_glb) {
+    app->parkhaus_info = shooter::spatial::buildBaunatalParkhausArenaFromFile(
+        app->bvh, &app->pe_scene, glb_path);
+    applyParkhausSpec(app->parkhaus_info);
+    std::printf("[sh_sandbox] --glb '%s': floors=%zu spawn=(%.2f, %.2f, %.2f)\n",
+                glb_path.c_str(), app->parkhaus_info.floor_y_m.size(),
+                app->parkhaus_info.player_spawn.x,
+                app->parkhaus_info.player_spawn.y,
+                app->parkhaus_info.player_spawn.z);
   } else if (use_parkhaus) {
     app->parkhaus_info =
         shooter::spatial::buildParkhausArena(app->bvh, &app->pe_scene);
-    spec.bvh_triangle_count = app->parkhaus_info.bvh_triangle_count;
-    spec.pe_static_mesh_count = app->parkhaus_info.static_mesh_count;
-    spec.glb_loaded = true;
-    spec.glb_triangle_count = app->parkhaus_info.bvh_triangle_count;
-    spec.player_spawn_pos = app->parkhaus_info.player_spawn;
-    if (!app->parkhaus_info.bot_spawns.empty()) {
-      spec.bot_patrol_20m_a = app->parkhaus_info.bot_spawns[0];
-      spec.bot_patrol_20m_b = app->parkhaus_info.bot_spawns[
-          std::min<std::size_t>(1u, app->parkhaus_info.bot_spawns.size() - 1u)];
-    }
-    if (app->parkhaus_info.bot_spawns.size() >= 4u) {
-      spec.bot_patrol_40m_a = app->parkhaus_info.bot_spawns[2];
-      spec.bot_patrol_40m_b = app->parkhaus_info.bot_spawns[3];
-    }
-    if (app->parkhaus_info.bot_spawns.size() >= 6u) {
-      spec.bot_patrol_65m_a = app->parkhaus_info.bot_spawns[4];
-      spec.bot_patrol_65m_b = app->parkhaus_info.bot_spawns[5];
-    }
-    if (shooter::distance(spec.bot_patrol_20m_a, spec.bot_patrol_20m_b) < 1.0) {
-      spec.bot_patrol_20m_b = spec.bot_patrol_20m_a + shooter::Vec3{2.4, 0.0, 0.0};
-    }
-    if (shooter::distance(spec.bot_patrol_40m_a, spec.bot_patrol_40m_b) < 1.0) {
-      spec.bot_patrol_40m_b = spec.bot_patrol_40m_a + shooter::Vec3{2.4, 0.0, 0.0};
-    }
-    if (shooter::distance(spec.bot_patrol_65m_a, spec.bot_patrol_65m_b) < 1.0) {
-      spec.bot_patrol_65m_b = spec.bot_patrol_65m_a + shooter::Vec3{2.4, 0.0, 0.0};
-    }
+    applyParkhausSpec(app->parkhaus_info);
   } else {
     spec = shooter::buildMultiStoryRangeArena(app->bvh, &app->pe_scene, glb_path);
   }
   std::printf(
       "[sh_sandbox] arena ready (%s): bvh_tris=%zu static_meshes=%zu glb_loaded=%d glb_tris=%zu\n",
-      use_baunatal ? "baunatal" : (use_parkhaus ? "parkhaus" : "range"),
+      use_baunatal ? "baunatal"
+                   : (use_custom_glb ? "custom-glb"
+                                     : (use_parkhaus ? "parkhaus" : "range")),
       spec.bvh_triangle_count,
       spec.pe_static_mesh_count,
       spec.glb_loaded ? 1 : 0,
@@ -5253,6 +6125,7 @@ int main(int argc, char** argv) {
     app->setupStep8Systems(spec.player_spawn_pos, app->loot_drop_positions);
     app->setupStep9Systems(spec.player_spawn_pos);
     app->setupStep11Systems(spec.player_spawn_pos);
+    app->setupStep12Systems(spec.player_spawn_pos);
   } else {
     app->server.setWorldBvh(&app->bvh);
     app->server.setImpactBallistics(&app->ballistics_adapter);
@@ -5292,6 +6165,7 @@ int main(int argc, char** argv) {
     app->setupStep8Systems(spec.player_spawn_pos, app->loot_drop_positions);
     app->setupStep9Systems(spec.player_spawn_pos);
     app->setupStep11Systems(spec.player_spawn_pos);
+    app->setupStep12Systems(spec.player_spawn_pos);
   }
 
   app->attachInputHandlers();

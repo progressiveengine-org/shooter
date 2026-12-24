@@ -128,16 +128,22 @@ void testScenarioPropNamesAndBrush() {
   assert(std::string(scenarioPropKindName(ScenarioPropKind::SafeZoneAnchor)) == "SAFE ZONE");
   assert(std::string(scenarioPropKindName(ScenarioPropKind::InteractiveDoor)) ==
          "SECURITY DOOR");
+  assert(std::string(scenarioPropKindName(ScenarioPropKind::SecurityCamera)) ==
+         "SECURITY CAMERA");
+  assert(std::string(scenarioPropKindName(ScenarioPropKind::AutoTurret)) ==
+         "AUTO TURRET");
+  assert(std::string(scenarioPropKindName(ScenarioPropKind::AirdropPad)) ==
+         "AIRDROP PAD");
 
   ScenarioMapEditor editor;
   assert(editor.activeBrush() == ScenarioPropKind::ExplosiveBarrel);
-  for (int i = 1; i <= 8; ++i) {
+  for (int i = 1; i <= 11; ++i) {
     editor.cycleBrush();
-    assert(static_cast<int>(editor.activeBrush()) == (i % 8));
+    assert(static_cast<int>(editor.activeBrush()) == (i % 11));
   }
   assert(editor.activeBrush() == ScenarioPropKind::ExplosiveBarrel);
 
-  std::printf("[PASS] scenarioPropKindName and cycleBrush wrapping across all 8 prop kinds\n");
+  std::printf("[PASS] scenarioPropKindName and cycleBrush wrapping across all 11 prop kinds\n");
 }
 
 void testScenarioMapEditorRoundtripAndErrors() {

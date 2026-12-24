@@ -243,7 +243,34 @@ void drawTopTacticalTelemetry(fs::Ctx2D& g, const CombatHudState& s, int w) {
                    std::to_string(s.portal_culled_rooms) + "C";
   }
 
+  // Step 12: compact environment badge (post-FX preset, acoustic zone, wetness
+  // sheen, and live powered security hardware) folded into the top status strip.
+  std::string env_badge;
+  if (!s.postfx_label.empty()) {
+    env_badge = s.postfx_label;
+  }
+  if (!s.acoustic_zone_label.empty()) {
+    if (!env_badge.empty()) {
+      env_badge += " ";
+    }
+    env_badge += "| " + s.acoustic_zone_label;
+  }
+  if (s.surface_wetness > 0.08) {
+    const int wet_pct = static_cast<int>(
+        std::lround(std::clamp(s.surface_wetness, 0.0, 1.0) * 100.0));
+    char wb[24];
+    std::snprintf(wb, sizeof(wb), " | WET %d%%", wet_pct);
+    env_badge += wb;
+  }
+  if (s.active_cameras > 0u || s.active_turrets > 0u) {
+    env_badge += " | CAM x" + std::to_string(s.active_cameras) + " / TUR x" +
+                 std::to_string(s.active_turrets);
+  }
+
   std::string line = time_lbl;
+  if (!env_badge.empty()) {
+    line += " | " + env_badge;
+  }
   if (!weather_badge.empty()) {
     line += " | " + weather_badge;
   }
@@ -775,7 +802,11 @@ void drawSafeZoneBadge(fs::Ctx2D& g, const CombatHudState& s, int w) {
   const double bw = std::min(fw - 24.0, 336.0);
   const double bh = 24.0;
   const double bx = (fw - bw) * 0.5;
-  const double by = (!s.zones.empty() && s.winner_team >= 0) ? 172.0 : 148.0;
+  // Shift down whenever the Step 12 raid event banner occupies the compass slot.
+  const double raid_banner_offset = s.raid_event_banner.empty() ? 0.0 : 28.0;
+  const double by =
+      (((!s.zones.empty() && s.winner_team >= 0) ? 172.0 : 148.0) +
+       raid_banner_offset);
 
   const int emerald_r = 52;
   const int emerald_g = 188;
@@ -1232,7 +1263,10 @@ void drawCompassAndObjective(fs::Ctx2D& g, const CombatHudState& s, int w) {
 
   const double obj_w = std::max(120.0, std::min(fw - 24.0, 380.0));
   const double obj_x = (fw - obj_w) * 0.5;
-  const double obj_y = 68.0;
+  // Step 12: a live raid event banner occupies the slot right under the compass,
+  // so the objective / mode bar slides down cleanly beneath it.
+  const double raid_banner_offset = s.raid_event_banner.empty() ? 0.0 : 28.0;
+  const double obj_y = 68.0 + raid_banner_offset;
   const double pad_x = 10.0;
   const double pad_y = 6.0;
   const double header_h = 18.0;
@@ -2988,6 +3022,212 @@ void drawHazardWarningPill(fs::Ctx2D& g, const CombatHudState& s, int w, int h) 
   g.textAlign("left");
 }
 
+/** Draws one compact tactical status pill and returns its occupied width. */
+double drawTacticalStatusPill(fs::Ctx2D& g, double x, double y,
+                              const std::string& label, int r, int gr, int b,
+                              bool bright, double pulse = 0.0) {
+  if (label.empty()) {
+    return 0.0;
+  }
+  g.font("700 8.5px ui-monospace, monospace");
+  const double text_w = g.measureText(label).width;
+  const double pad_x = 7.0;
+  const double h = 18.0;
+  const double w = text_w + pad_x * 2.0;
+  const double glow = std::clamp(pulse, 0.0, 1.0);
+
+  g.fillStyle(rgbaCss(r, gr, b, bright ? 0.24 + 0.12 * glow : 0.14));
+  g.beginPath();
+  g.roundRect(x, y, w, h, 3.5);
+  g.fill();
+  g.strokeStyle(rgbaCss(r, gr, b, bright ? 0.86 + 0.14 * glow : 0.62));
+  g.lineWidth(bright ? 1.6 : 1.1);
+  g.beginPath();
+  g.roundRect(x, y, w, h, 3.5);
+  g.stroke();
+
+  g.textAlign("center");
+  g.textBaseline("middle");
+  g.fillStyle(bright ? rgbaCss(238, 252, 246, 0.99)
+                     : rgbaCss(kTextR, kTextG, kTextB, 0.94));
+  g.fillText(label, x + w * 0.5, y + h * 0.5 + 0.5, w - 4.0);
+  g.textAlign("left");
+  return w;
+}
+
+/**
+ * Step 12: stance / movement pills anchored beside the bottom-left vitals stack:
+ * `[LEAN L]`, `[LEAN R]`, `[PRONE]`, `[SLIDE]`, and the bright
+ * `[MOUNTED -65% REC]` brace indicator.
+ */
+void drawTacticalMovementPills(fs::Ctx2D& g, const CombatHudState& s, int w, int h) {
+  struct Pill {
+    std::string label;
+    int r;
+    int gr;
+    int b;
+    bool bright;
+    bool pulse;
+  };
+  std::vector<Pill> pills;
+
+  // Cyan is reserved for stable stances, amber for transitional movement.
+  const int cyan_r = 84;
+  const int cyan_g = 206;
+  const int cyan_b = 218;
+
+  if (s.lean_amount > 0.25) {
+    pills.push_back(Pill{"[LEAN R]", cyan_r, cyan_g, cyan_b, true, false});
+  } else if (s.lean_amount < -0.25) {
+    pills.push_back(Pill{"[LEAN L]", cyan_r, cyan_g, cyan_b, true, false});
+  }
+  if (s.prone_active) {
+    pills.push_back(Pill{"[PRONE]", cyan_r, cyan_g, cyan_b, true, false});
+  }
+  if (s.slide_active) {
+    pills.push_back(Pill{"[SLIDE]", kAmberR, kAmberG, kAmberB, true, true});
+  }
+  if (s.weapon_mounted) {
+    pills.push_back(Pill{"[MOUNTED -65% REC]", cyan_r, cyan_g, cyan_b, true, true});
+  }
+  if (pills.empty()) {
+    return;
+  }
+
+  static double pill_clock = 0.0;
+  pill_clock += 0.16;
+  const double pulse = 0.5 + 0.5 * std::sin(pill_clock);
+
+  const double fw = static_cast<double>(w);
+  const double fh = static_cast<double>(h);
+  const double vw = 244.0;
+  const double vh = 86.0;
+  const double vy = std::max(16.0, fh - vh - 16.0);
+
+  // One horizontal badge row in the vitals band: it clears the squad/chat log
+  // above (x <= 308), the centered quick hotbar below (y >= fh - 64) and the
+  // weapon info box on the right (x >= fw - 280).
+  const double row_x = std::max(320.0, 16.0 + vw + 12.0);
+  const double row_right = fw - 280.0 - 8.0;
+  const double available = row_right - row_x;
+  if (available < 96.0) {
+    return;
+  }
+
+  const double gap = 6.0;
+  double x = row_x;
+  const double y = vy + 4.0;
+
+  for (const Pill& pill : pills) {
+    g.font("700 8.5px ui-monospace, monospace");
+    const double pill_w = g.measureText(pill.label).width + 14.0;
+    if (x + pill_w > row_right) {
+      break;
+    }
+    x += drawTacticalStatusPill(g, x, y, pill.label, pill.r, pill.gr, pill.b,
+                                pill.bright, pill.pulse ? pulse : 0.0) +
+         gap;
+  }
+  g.textAlign("left");
+}
+
+/**
+ * Step 12: tactile Check-Mag readout floating just above the weapon info box,
+ * fading out with `mag_check_alpha` so it never competes with live ammo.
+ */
+void drawMagCheckReadout(fs::Ctx2D& g, const CombatHudState& s, int w, int h) {
+  if (s.mag_check_text.empty() || !(s.mag_check_alpha > 0.02)) {
+    return;
+  }
+  const double alpha = std::clamp(s.mag_check_alpha, 0.0, 1.0);
+  const double pw = 264.0;
+  const double ph = 92.0;
+  const double px = std::max(8.0, static_cast<double>(w) - pw - 16.0);
+  const double py = std::max(16.0, static_cast<double>(h) - ph - 16.0);
+
+  g.font("700 9px ui-monospace, monospace");
+  const double text_w = g.measureText(s.mag_check_text).width;
+  const double bh = 20.0;
+  const double bw = std::min(pw, std::max(132.0, text_w + 26.0));
+  const double bx = px + pw - bw;
+  const double by = std::max(8.0, py - bh - 8.0);
+
+  // Amber inspection tint: a qualitative feel check, not a numeric counter.
+  g.fillStyle(rgbaCss(30, 26, 12, 0.90 * alpha));
+  g.beginPath();
+  g.roundRect(bx, by, bw, bh, 4.0);
+  g.fill();
+  g.strokeStyle(rgbaCss(kAmberR, kAmberG, kAmberB, 0.94 * alpha));
+  g.lineWidth(1.3);
+  g.beginPath();
+  g.roundRect(bx, by, bw, bh, 4.0);
+  g.stroke();
+
+  g.fillStyle(rgbaCss(kAmberR, kAmberG, kAmberB, 0.94 * alpha));
+  g.beginPath();
+  g.roundRect(bx + 5.0, by + 4.0, 3.5, bh - 8.0, 1.5);
+  g.fill();
+
+  g.textAlign("center");
+  g.textBaseline("middle");
+  g.fillStyle(rgbaCss(250, 236, 186, 0.98 * alpha));
+  g.fillText(s.mag_check_text, bx + bw * 0.5 + 2.0, by + bh * 0.5 + 0.5,
+             bw - 14.0);
+  g.textAlign("left");
+}
+
+/**
+ * Step 12: dynamic raid event banner (`"AIRDROP INCOMING - ROOFTOP"`,
+ * `"BOSS SQUAD: WARDEN HEAVY-01"`) cleanly centered below the compass.
+ */
+void drawRaidEventBanner(fs::Ctx2D& g, const CombatHudState& s, int w) {
+  if (s.raid_event_banner.empty()) {
+    return;
+  }
+  const double fw = static_cast<double>(w);
+  g.font("700 11px ui-monospace, monospace");
+  const double text_w = g.measureText(s.raid_event_banner).width;
+  const double bw = std::min(fw - 24.0, std::max(220.0, text_w + 40.0));
+  const double bh = 24.0;
+  const double bx = (fw - bw) * 0.5;
+  // Clears the compass panel and its numeric bearing readout above.
+  const double by = 70.0;
+
+  static double banner_clock = 0.0;
+  banner_clock += 0.20;
+  const double pulse = 0.5 + 0.5 * std::sin(banner_clock);
+
+  g.fillStyle(rgbaCss(34, 24, 10, 0.90 + 0.06 * pulse));
+  g.beginPath();
+  g.roundRect(bx, by, bw, bh, 5.0);
+  g.fill();
+  g.strokeStyle(rgbaCss(kAmberR, kAmberG, kAmberB, 0.72 + 0.26 * pulse));
+  g.lineWidth(1.3 + 0.8 * pulse);
+  g.beginPath();
+  g.roundRect(bx, by, bw, bh, 5.0);
+  g.stroke();
+
+  // Paired amber chevrons frame the event text.
+  g.fillStyle(rgbaCss(kAmberR, kAmberG, kAmberB, 0.90));
+  for (int side = 0; side < 2; ++side) {
+    const double cx = (side == 0) ? (bx + 11.0) : (bx + bw - 11.0);
+    const double dir = (side == 0) ? 1.0 : -1.0;
+    g.beginPath();
+    g.moveTo(cx - dir * 3.4, by + bh * 0.5 - 4.4);
+    g.lineTo(cx + dir * 1.6, by + bh * 0.5);
+    g.lineTo(cx - dir * 3.4, by + bh * 0.5 + 4.4);
+    g.closePath();
+    g.fill();
+  }
+
+  g.textAlign("center");
+  g.textBaseline("middle");
+  g.fillStyle(rgbaCss(252, 232, 178, 0.98));
+  g.fillText(s.raid_event_banner, bx + bw * 0.5, by + bh * 0.5 + 0.5,
+             bw - 40.0);
+  g.textAlign("left");
+}
+
 /** Right-side 3D Gunsmith workbench: 5 hardpoints, live stat bars, RESET/CLOSE. */
 void drawGunsmithInspectPanel(fs::Ctx2D& g, const CombatHudState& s, int w, int h) {
   if (!s.gunsmith_inspect_open) {
@@ -3209,27 +3449,32 @@ void drawMapEditorPanel(fs::Ctx2D& g, const CombatHudState& s, int w, int h) {
                       kCrimsonR, kCrimsonG, kCrimsonB);
   drawWorkbenchButton(g, layout.btn_export_json, "EXPORT JSON", false,
                       92, 194, 126);
+  drawWorkbenchButton(g, layout.btn_import_json, "IMPORT JSON", false,
+                      kBlueR, kBlueG, kBlueB);
 
   // Placed object count + crosshair snap hint.
   char count_buf[64];
   std::snprintf(count_buf, sizeof(count_buf), "PLACED OBJECTS: %zu",
                 s.map_editor_count);
+  const double row_y = layout.btn_export_json.y + layout.btn_export_json.h;
   g.font("700 9px ui-monospace, monospace");
   g.textAlign("left");
   g.textBaseline("middle");
   g.fillStyle(rgbaCss(kAmberR, kAmberG, kAmberB, 0.96));
-  g.fillText(count_buf, p.x + 10.0,
-             layout.btn_export_json.y + layout.btn_export_json.h + 14.0,
-             p.w - 20.0);
+  g.fillText(count_buf, p.x + 10.0, row_y + 14.0, p.w - 20.0);
 
   g.font("600 8px ui-monospace, monospace");
   g.fillStyle(rgbaCss(kMutedR, kMutedG, kMutedB, 0.92));
-  g.fillText("SNAPS TO CROSSHAIR BVH HIT POINT", p.x + 10.0,
-             layout.btn_export_json.y + layout.btn_export_json.h + 28.0,
+  g.fillText("SNAPS TO CROSSHAIR BVH HIT POINT", p.x + 10.0, row_y + 27.0,
              p.w - 20.0);
-  g.fillText("[F3] CLOSE EDITOR", p.x + 10.0,
-             layout.btn_export_json.y + layout.btn_export_json.h + 42.0,
-             p.w - 20.0);
+  // Compact CLI hint: any authored building mesh can replace the arena floor plan.
+  g.fillStyle(rgbaCss(kBlueR, kBlueG, kBlueB, 0.94));
+  g.fillText(s.custom_glb_name.empty()
+                 ? std::string("CLI: --glb <file.glb>")
+                 : ("CLI: --glb " + s.custom_glb_name),
+             p.x + 10.0, row_y + 40.0, p.w - 20.0);
+  g.fillStyle(rgbaCss(kMutedR, kMutedG, kMutedB, 0.92));
+  g.fillText("[F3] CLOSE EDITOR", p.x + 10.0, row_y + 53.0, p.w - 20.0);
   g.textAlign("left");
 }
 
@@ -3535,14 +3780,20 @@ void CombatHudRenderer::paint(const CombatHudState& state) {
   drawTopTacticalTelemetry(g, state, width_);
   drawEnemyEspOverlay(g, state);
   drawCompassAndObjective(g, state, width_);
+  // Step 12: live raid event banner sits directly below the compass.
+  drawRaidEventBanner(g, state, width_);
   if (state.in_safe_zone) {
     drawSafeZoneBadge(g, state, width_);
   }
   drawMinimapRadar(g, state, width_);
   drawSquadFrame(g, state);
   drawVitalsAndLog(g, state, height_);
+  // Step 12: stance / movement pills beside the vitals stack.
+  drawTacticalMovementPills(g, state, width_, height_);
   drawQuickHotbar(g, state, icons_, width_, height_);
   drawWeaponPanel(g, state, width_, height_);
+  // Step 12: tactile check-mag readout above the weapon info box.
+  drawMagCheckReadout(g, state, width_, height_);
   if (state.weapon_jammed) {
     drawWeaponJammedBanner(g, state, width_, height_);
   }
@@ -3824,8 +4075,15 @@ MapEditorLayout computeMapEditorLayout(int view_w, int view_h) noexcept {
   layout.btn_undo = HudRect{px + pad_x, py + 92.0, act_w, 22.0};
   layout.btn_clear = HudRect{px + pad_x + act_w + act_gap, py + 92.0, act_w, 22.0};
 
-  // EXPORT JSON full-width footer action.
-  layout.btn_export_json = HudRect{px + pad_x, py + 120.0, inner_w, 24.0};
+  // EXPORT / IMPORT JSON half-width footer action row: the import chip sits
+  // immediately to the right of the export chip on the same baseline, with an
+  // 8 px gutter, so both stay inside `panel` and never overlap the brush,
+  // PLACE, UNDO or CLEAR controls above them.
+  constexpr double kJsonGap = 8.0;
+  const double json_w = std::max(1.0, (inner_w - kJsonGap) * 0.5);
+  layout.btn_export_json = HudRect{px + pad_x, py + 120.0, json_w, 24.0};
+  layout.btn_import_json =
+      HudRect{px + pad_x + json_w + kJsonGap, py + 120.0, json_w, 24.0};
   return layout;
 }
 

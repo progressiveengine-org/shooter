@@ -693,8 +693,16 @@ void ThirdPersonCharacterRig::update(const ThirdPersonPoseInput& pose, double dt
   const double ads = pose.aiming_ads ? 1.0 : 0.0;
   const double airborne = pose.grounded ? 0.0 : 1.0;
 
+  // Step 12 tactical modifiers: lateral lean, prone, sprint-slide and weapon mount.
+  const bool prone = (pose.stance == Stance::Prone);
+  const double lean = std::clamp(pose.lean_amount, -1.0, 1.0);
+  const double slide = pose.sliding ? 1.0 : 0.0;
+  const double mounted = pose.weapon_mounted ? 1.0 : 0.0;
+  // Mounted and prone braces kill the walk bob so the sight picture stays nailed down.
+  const double bob_scale = mounted > 0.0 ? 0.15 : 1.0;
+
   // Base articulated targets.
-  double pelvis_y = 0.955 + step_bob - 0.32 * crouch - 0.08 * airborne;
+  double pelvis_y = 0.955 + step_bob * bob_scale - 0.32 * crouch - 0.08 * airborne;
   double pelvis_x = 0.0;
   double pelvis_rot_x = -0.18 * crouch;
   double pelvis_rot_y = 0.0;
@@ -799,7 +807,78 @@ void ThirdPersonCharacterRig::update(const ThirdPersonPoseInput& pose, double dt
     forearm_l_x += 1.05 * env;
   }
 
+  // Step 12 tactical poses. Pivot convention in this rig: a positive X rotation tips a
+  // limb forward/down toward -Z (the facing direction), a negative one lifts it up.
+  const double active_lean = prone ? 0.0 : lean;
+
+  if (prone) {
+    // Prone: the spine goes horizontal so the chest lies on the deck and the boots trail
+    // behind. This rig treats a negative X rotation as a forward tip (compare the crouch
+    // lean above), so the authored magnitudes of a 1.38 rad forward pelvis pitch and a
+    // 1.15 rad head lift are applied as -1.38 and +1.15 to keep the operator face-forward.
+    constexpr double kProneForwardPitchRad = 1.38;
+    constexpr double kProneHeadLiftRad = 1.15;
+
+    pelvis_y = 0.26;
+    pelvis_rot_x = -kProneForwardPitchRad;
+    pelvis_rot_z = 0.0;
+    torso_rot_x = 0.0;
+    torso_rot_y = 0.0;
+    head_rot_x = kProneHeadLiftRad +
+                 std::clamp(-pose.pitch_rad * 0.25, -0.20, 0.20);
+
+    // The pelvis pitch already lays the thighs along the deck, so no extra fold is needed:
+    // a large negative thigh rotation here would swing the boots back up in front.
+    leg_l_x = 0.05;
+    leg_r_x = -0.04;
+    shin_l_x = -0.08;
+    shin_r_x = -0.08;
+
+    // Elbows planted, both hands forward on the weapon.
+    arm_l_x += 0.30;
+    arm_r_x += 0.20;
+    forearm_l_x = 0.95;
+    forearm_r_x = 1.05;
+  }
+
+  if (slide > 0.0) {
+    // Sprint-slide: hips dropped, torso 0.32 rad reclined backward (positive X tips the
+    // chest back in this rig), leading leg kicked forward, trailing knee tucked beneath.
+    constexpr double kSlideReclineRad = 0.32;
+
+    pelvis_y = 0.48;
+    pelvis_rot_x = 0.16;
+    torso_rot_x = kSlideReclineRad;
+    head_rot_x += 0.18;
+
+    leg_l_x = 1.28;
+    shin_l_x = -0.36;
+    leg_r_x = 0.34;
+    shin_r_x = -1.88;
+
+    arm_l_x += 0.18;
+    arm_r_x += 0.10;
+    weapon_roll += 0.20;
+  }
+
+  if (mounted > 0.0) {
+    // Weapon mounted on cover or a bipod: both arms braced tightly forward, minimal sway.
+    const double brace = 0.85;
+    arm_l_x += (0.78 - arm_l_x) * brace;
+    arm_l_z += (0.34 - arm_l_z) * brace;
+    forearm_l_x += (0.86 - forearm_l_x) * brace;
+    arm_r_x += (0.62 - arm_r_x) * brace;
+    arm_r_z += (-0.30 - arm_r_z) * brace;
+    forearm_r_x += (0.92 - forearm_r_x) * brace;
+  }
+
+  // Lateral lean shifts the torso sideways and rolls torso/head into the peek.
+  const double lean_offset_x = active_lean * 0.16;
+  torso_rot_z += -active_lean * 0.28;
+  head_rot_z += -active_lean * 0.12;
+
   // Apply articulated joint transforms.
+  torso_->position.set(lean_offset_x, 0.10, 0.0);
   pelvis_->position.set(pelvis_x, pelvis_y, 0.0);
   pelvis_->rotation.set(pelvis_rot_x, pelvis_rot_y, pelvis_rot_z);
 

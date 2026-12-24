@@ -62,6 +62,18 @@ enum class ScenarioPropKind : std::uint8_t {
   BotSpawn = 5,
   SafeZoneAnchor = 6,
   InteractiveDoor = 7,
+  SecurityCamera = 8,
+  AutoTurret = 9,
+  AirdropPad = 10,
+};
+
+struct CustomGlbBuildingSummary {
+  bool loaded = false;
+  std::string filename;
+  std::size_t floor_count = 0;
+  std::size_t triangle_count = 0;
+  Vec3 spawn_pos{};
+  Vec3 rooftop_pos{};
 };
 
 struct PlacedScenarioObject {
@@ -105,6 +117,17 @@ class ScenarioMapEditor {
 
   /** Parses JSON produced by `toJson`, replacing `objects_` on success. */
   bool fromJson(const std::string& json_text, std::string* why = nullptr);
+
+  /** Exports a compact single-line JSON share payload suitable for clipboard/localStorage. */
+  [[nodiscard]] std::string exportCompactJson(const std::string& map_name = "custom_scenario") const;
+
+  /**
+   * Imports a scenario JSON string (either pretty or compact) and optionally reports
+   * how many objects were loaded.
+   */
+  bool importScenarioJson(const std::string& json_text,
+                          std::size_t* out_loaded_count = nullptr,
+                          std::string* why = nullptr);
 
  private:
   bool enabled_ = false;

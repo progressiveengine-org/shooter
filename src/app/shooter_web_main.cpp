@@ -16,6 +16,14 @@
 
 #if defined(__EMSCRIPTEN__) && __has_include(<emscripten.h>)
 #include <emscripten.h>
+#define SH_WASM_EXPORT extern "C" EMSCRIPTEN_KEEPALIVE
+#define SH_HAS_EMSCRIPTEN_BRIDGE 1
+#else
+// Host syntax checks (`g++-14 -D__EMSCRIPTEN__`) have no Emscripten SDK
+// installed, so the export macro becomes plain C linkage without the
+// keepalive attribute and the file still compiles cleanly.
+#define SH_WASM_EXPORT extern "C"
+#define SH_HAS_EMSCRIPTEN_BRIDGE 0
 #endif
 
 #if SH_HAS_PROGRESSIVE_ENGINE
@@ -25,7 +33,9 @@
 #include "engine/atmosphere.h"
 #include "engine/debug_draw.h"
 #include "engine/engine.h"
+#include "engine/lighting_gi.h"
 #include "engine/renderer.h"
+#include "engine/surface_fx.h"
 #include "engine/weather.h"
 #include "gameplay/dev_sandbox_and_anim.hpp"
 #include "gameplay/economy_and_gunsmith.hpp"
@@ -36,7 +46,9 @@
 #include "gameplay/quests_and_factions.hpp"
 #include "gameplay/respawn_and_stealth.hpp"
 #include "gameplay/safe_zone_and_world.hpp"
+#include "gameplay/security_and_events.hpp"
 #include "gameplay/squad_and_tactical.hpp"
+#include "gameplay/tactical_movement.hpp"
 #include "input/actionmap.h"
 #include "net/bitstream.hpp"
 #include "net/client_interp.hpp"
@@ -68,6 +80,9 @@ constexpr shooter::EntityId kDevFenceObjectIdB = 0x5F10DE02ULL;
 constexpr shooter::EntityId kEditorFenceFirstObjectId = 0x5F11E001ULL;
 constexpr shooter::EntityId kEditorFenceLastObjectId = 0x5F11EFFFULL;
 constexpr const char* kEditorStorageKey = "shooter_custom_scenario_json";
+// Compact single-line share payload kept beside the pretty JSON so the
+// collapsible web menu can restore the scenario after a page refresh.
+constexpr const char* kEditorCompactStorageKey = "shooter_scenario_json";
 
 bool isEditorFenceObjectId(shooter::EntityId id) noexcept {
   return id >= kEditorFenceFirstObjectId && id <= kEditorFenceLastObjectId;
@@ -76,6 +91,24 @@ bool isEditorFenceObjectId(shooter::EntityId id) noexcept {
 bool isVaultFenceObjectId(shooter::EntityId id) noexcept {
   return id == kDevFenceObjectIdA || id == kDevFenceObjectIdB ||
          isEditorFenceObjectId(id);
+}
+
+/** Split the Scenario Editor footer row into EXPORT JSON / IMPORT JSON halves. */
+struct MapEditorFooterRects {
+  shooter::render::HudRect export_json{};
+  shooter::render::HudRect import_json{};
+};
+
+MapEditorFooterRects splitMapEditorFooter(
+    const shooter::render::MapEditorLayout& layout) {
+  MapEditorFooterRects out{};
+  const shooter::render::HudRect& row = layout.btn_export_json;
+  constexpr double kGap = 6.0;
+  const double half_w = std::max(1.0, (row.w - kGap) * 0.5);
+  out.export_json = shooter::render::HudRect{row.x, row.y, half_w, row.h};
+  out.import_json =
+      shooter::render::HudRect{row.x + half_w + kGap, row.y, half_w, row.h};
+  return out;
 }
 
 std::string fitTextLabel(const std::string& text, std::size_t max_chars) {
@@ -613,6 +646,34 @@ struct WebShooterApp {
   std::string last_sent_chat_text;
   double last_sent_chat_time_s = -10.0;
 
+  // Step 12 state: tactical movement (lean/prone/slide/mount/mag-check),
+  // power-linked security cameras and auto turrets, dynamic raid events, PBR
+  // surface wetness, Post-FX tiers, and Combat Audio 2.0 acoustic environments.
+  shooter::gameplay::TacticalMovementController tactical_move;
+  shooter::gameplay::SecurityAndEventsSystem security_events;
+  fs::env::PostFxController postfx_ctrl;
+  fs::LightingGiPipeline gi_pipeline;
+  fs::audio::AcousticZoneProfile acoustic_zone =
+      fs::audio::presetAcousticZone(fs::audio::AcousticZoneKind::OpenAir);
+  bool acoustics_registered = false;
+  bool lean_left_key = false;
+  bool e_key_down = false;
+  double e_key_down_time_s = 0.0;
+  double e_lean_hold_s = 0.0;
+  bool e_tap_interact_pending = false;
+  double ctrl_tap_time_s = -10.0;
+  double footstep_travel_m = 0.0;
+  double mag_check_hold_s = 0.0;
+  std::string raid_banner;
+  double raid_banner_timer_s = 0.0;
+  std::string custom_glb_name;
+  std::size_t custom_glb_floor_count = 0u;
+  std::size_t custom_glb_triangle_count = 0u;
+  std::vector<double> arena_floor_ys;
+  shooter::Vec3 arena_rooftop_pos{};
+  shooter::Vec3 airdrop_pad_pos{0.0, 0.0, -18.0};
+  int raid_event_cycle = 0;
+
   // Step 6 tactical survival state: snapshot interpolation, squad pings, utility, mod pack.
   shooter::net::SnapshotInterpolator interpolator;
   shooter::gameplay::SquadCoordinator squad;
@@ -742,7 +803,9 @@ struct WebShooterApp {
     action_map.loadDefaultShooterProfile();
     action_map.clearActionBindings("on_foot", "plate");
     action_map.clearActionBindings("on_foot", "medkit");
-    action_map.bindKey("on_foot", "interact", "KeyE");
+    // Step 12: `E` is tap-for-interact / hold-for-lean-right, resolved by the
+    // tactical movement controller instead of an instant action binding.
+    action_map.clearActionBindings("on_foot", "interact");
     action_map.bindKey("on_foot", "cycle_attachment", "KeyF");
     action_map.bindKey("on_foot", "use_plate", "Digit4");
     action_map.bindKey("on_foot", "use_medkit", "Digit5");
@@ -1547,6 +1610,8 @@ struct WebShooterApp {
     setupStep10DevArena(spawn_pos);
     // Step 11: attach weather rain streaks, portal cells, and interactive props.
     setupStep11World(spawn_pos);
+    // Step 12: rebuild wetness surfaces, security cameras/turrets and tactical state.
+    setupStep12Systems(spawn_pos);
 
     squadmate_state = shooter::CharacterProxyState{};
     squadmate_state.entity_id = squadmate_entity_id;
@@ -1574,6 +1639,305 @@ struct WebShooterApp {
                   std::to_string(baunatal_info.glb_byte_size) +
                   " bvh_tris=" + std::to_string(baunatal_info.bvh_triangle_count) +
                   " meshes=" + std::to_string(baunatal_info.static_mesh_count));
+  }
+
+  /**
+   * Step 12 drag & drop raid launcher: builds any user-supplied `.glb` building into
+   * the active world BVH + Progressive Engine scene, re-seats the player on the
+   * discovered spawn, and re-initializes wetness, props, cameras and turrets.
+   */
+  void loadCustomGlbBuilding(const std::vector<std::uint8_t>& glb_bytes,
+                             const std::string& filename) {
+    if (glb_bytes.empty()) {
+      hud_state.pushKillFeed("[GLB] EMPTY FILE REJECTED");
+      return;
+    }
+    const std::string label =
+        filename.empty() ? std::string("custom_building.glb") : filename;
+
+    // Reset VFX attachment so the rebuilt scene gets its own combat VFX group.
+    pe_scene.vfx = shooter::render::CombatVfxSystem{};
+    const shooter::spatial::ParkhausArenaInfo info =
+        shooter::spatial::buildBaunatalParkhausArena(bvh, &pe_scene, glb_bytes);
+    const shooter::Vec3 spawn_pos = info.player_spawn;
+
+    for (const auto& kv : cached_world_textures) {
+      if (kv.second.img) {
+        pe_scene.registerWorldTexture(
+            kv.first, kv.second.img, kv.second.repeat_u, kv.second.repeat_v);
+      }
+    }
+
+    weapon_viewmodel.init(pe_scene.scene);
+    if (!cached_bolt_glb_bytes.empty()) {
+      std::string why;
+      if (!weapon_viewmodel.loadBoltRifleGlbBytes(cached_bolt_glb_bytes, &why)) {
+        fs::plat::warn("[shooter_web] custom glb bolt reload failed: " + why);
+      }
+    }
+
+    is_parkhaus_map = true;
+    is_baunatal_map = false;
+    map_label = "CUSTOM GLB";
+    custom_glb_name = label.substr(0, 40);
+    custom_glb_floor_count = info.floor_y_m.size();
+    custom_glb_triangle_count = info.bvh_triangle_count;
+    populateGameplayForParkhaus(info);
+    configureGameMode(game_modes.mode() == shooter::gameplay::GameModeKind::Extraction);
+
+    server = shooter::net::AuthoritativeCellWorld{};
+    server.setWorldBvh(&bvh);
+    server.setImpactBallistics(&ballistics_adapter);
+    server.setCharacterProxy(&body_rig_adapter);
+    server.setLagCompensationEnabled(true);
+
+    local_player_id = server.spawnPlayer(spawn_pos, 0);
+    for (std::size_t i = 0; i < info.bot_spawns.size() && i < 6u; ++i) {
+      const shooter::Vec3& p = info.bot_spawns[i];
+      const double dir_x = (i % 2 == 0) ? 1.0 : -1.0;
+      server.spawnPatrolBot({p.x - 4.0 * dir_x, p.y, p.z},
+                            {p.x + 4.0 * dir_x, p.y, p.z},
+                            3.2 + 0.4 * static_cast<double>(i % 3),
+                            1);
+    }
+
+    player_spawn_pos = spawn_pos;
+    yaw_rad = 0.0f;
+    pitch_rad = 0.0f;
+    client.init(local_player_id, spawn_pos);
+    c2s_channel.clear();
+    s2c_channel.clear();
+    interpolator.clear();
+    applyAttachmentFlagsFromInventory();
+    setupStep7Director(spawn_pos);
+
+    std::vector<shooter::Vec3> extra_crates;
+    if (info.loot_spawns.size() >= 1u) {
+      extra_crates.push_back(info.loot_spawns[0]);
+    }
+    if (info.loot_spawns.size() >= 2u) {
+      extra_crates.push_back(info.loot_spawns[1]);
+    }
+    setupStep8Systems(spawn_pos, extra_crates);
+    npc_registry.spawnDefaultCampNpcs(spawn_pos);
+    pe_scene.syncSafeZoneNpcs(npc_registry, sim_time_s);
+    setupStep10DevArena(spawn_pos);
+    setupStep11World(spawn_pos);
+    // Step 12: rebuild wetness surfaces, cameras, turrets and tactical state.
+    setupStep12Systems(spawn_pos);
+
+    squadmate_state = shooter::CharacterProxyState{};
+    squadmate_state.entity_id = squadmate_entity_id;
+    squadmate_state.position = spawn_pos + shooter::Vec3{3.6, 0.0, -3.0};
+    squadmate_state.team_id = 0;
+    squadmate_state.alive = true;
+    squadmate_state.health = 100.0f;
+    squadmate_state.armor = 50.0f;
+    squad.clear();
+    shooter::gameplay::SquadMemberStatus op_status{};
+    op_status.entity_id = local_player_id;
+    op_status.callsign = "OP-1";
+    op_status.position = spawn_pos;
+    op_status.is_leader = true;
+    squad.setMember(op_status);
+    squad.updateMemberFromState(squadmate_state, spawn_pos);
+
+    was_local_alive = true;
+    prev_local_weapon_phase = shooter::weapons::WeaponPhase::Ready;
+    hud_state.player_dead = false;
+    pe_scene.syncObjectivesAndLoot(game_modes, loot_registry, sim_time_s);
+    pe_scene.syncFromWorld(server, client, show_hitboxes, 0.0, 0.0);
+    hud_state.custom_glb_name = custom_glb_name;
+
+    char banner[160];
+    std::snprintf(banner,
+                  sizeof(banner),
+                  "[GLB LOADED] %s (%zu floors, %zu tris)",
+                  custom_glb_name.c_str(),
+                  custom_glb_floor_count,
+                  custom_glb_triangle_count);
+    hud_state.pushKillFeed(banner);
+    pushRaidBanner(banner, 7.0);
+    fs::plat::log(std::string("[shooter_web] custom glb loaded: ") + banner);
+  }
+
+  /**
+   * Spawns one placed scenario object live into the running world. Shared by the
+   * in-game map editor brush and the JSON import path so both stay identical.
+   */
+  std::string spawnScenarioObjectLive(
+      const shooter::gameplay::PlacedScenarioObject& placed) {
+    using shooter::gameplay::ScenarioPropKind;
+    const ScenarioPropKind kind = placed.kind;
+    const std::string label =
+        placed.label.empty()
+            ? std::string(shooter::gameplay::scenarioPropKindName(kind))
+            : placed.label;
+    switch (kind) {
+      case ScenarioPropKind::ExplosiveBarrel:
+        director.addExplosiveBarrel(placed.position, 35.0f);
+        break;
+      case ScenarioPropKind::VaultFence: {
+        shooter::gameplay::VaultableFence f{};
+        f.fence_id = 9200u + placed.object_id;
+        f.center = {placed.position.x, placed.position.y + 0.52, placed.position.z};
+        f.half_extents = {2.2, 0.52, 0.14};
+        vault_fences.push_back(f);
+        syncVaultFencesToBvh();
+        third_person_rig.syncVaultFences(vault_fences);
+        break;
+      }
+      case ScenarioPropKind::SupplyCrate: {
+        shooter::gameplay::LootItem a{};
+        a.item_id = 500u + placed.object_id;
+        a.kind = shooter::gameplay::LootItemKind::AmmoBox;
+        a.subtype = 1;
+        a.quantity = 45;
+        a.value_credits = 50;
+        a.label = "5.56 AMMO BOX";
+        shooter::gameplay::LootItem b{};
+        b.item_id = 600u + placed.object_id;
+        b.kind = shooter::gameplay::LootItemKind::Medkit;
+        b.subtype = 0;
+        b.quantity = 1;
+        b.value_credits = 200;
+        b.label = "FIELD MEDKIT";
+        (void)crate_registry.addCrate("EDITOR SUPPLY CRATE", placed.position, {a, b});
+        break;
+      }
+      case ScenarioPropKind::GroundWeapon: {
+        const std::uint16_t wid =
+            (placed.subtype >= 1u && placed.subtype <= 7u) ? placed.subtype : 5u;
+        (void)ground_weapons.spawnGroundWeapon(wid, placed.position, placed.yaw_rad);
+        third_person_rig.syncGroundWeapons(ground_weapons, sim_time_s);
+        break;
+      }
+      case ScenarioPropKind::HazardPocket: {
+        shooter::gameplay::HazardZone hz{};
+        hz.kind = (placed.subtype == static_cast<std::uint16_t>(
+                                      shooter::gameplay::HazardKind::Radiation))
+                      ? shooter::gameplay::HazardKind::Radiation
+                      : shooter::gameplay::HazardKind::ToxicGas;
+        hz.label = label;
+        hz.center = placed.position;
+        hz.radius_m = 3.5;
+        hz.dps = (hz.kind == shooter::gameplay::HazardKind::Radiation) ? 10.0 : 12.0;
+        (void)interactive_world.addHazard(hz);
+        break;
+      }
+      case ScenarioPropKind::BotSpawn: {
+        static std::uint16_t editor_bot_seq = 0u;
+        if (editor_bot_seq < 65000u) {
+          ++editor_bot_seq;
+        }
+        const shooter::EntityId bot_id = server.spawnPatrolBotWithId(
+            0x7000ULL + editor_bot_seq,
+            placed.position + shooter::Vec3{-2.0, 0.0, 0.0},
+            placed.position + shooter::Vec3{2.0, 0.0, 0.0},
+            3.2,
+            1);
+        editor_bot_ids[placed.object_id] = bot_id;
+        director.registerTacticalBot(bot_id, placed.position);
+        prev_bot_phases.push_back(shooter::weapons::WeaponPhase::Ready);
+        break;
+      }
+      case ScenarioPropKind::SafeZoneAnchor: {
+        shooter::gameplay::SafeZoneVolume sz{};
+        sz.id = 100u + placed.object_id;
+        sz.center = placed.position;
+        sz.radius_m = 5.0;
+        sz.min_y = placed.position.y - 2.0;
+        sz.max_y = placed.position.y + 6.0;
+        sz.stash_access = true;
+        director.addSafeZone(sz);
+        break;
+      }
+      case ScenarioPropKind::InteractiveDoor: {
+        shooter::gameplay::InteractiveDoor door{};
+        door.label = "EDITOR DOOR";
+        door.hinge_pos = placed.position;
+        door.base_yaw_rad = placed.yaw_rad;
+        door.locked = false;
+        (void)interactive_world.addDoor(door);
+        break;
+      }
+      case ScenarioPropKind::SecurityCamera: {
+        shooter::gameplay::SecurityCamera cam{};
+        cam.label = "EDITOR CCTV";
+        cam.mount_pos = {placed.position.x, placed.position.y + 2.45, placed.position.z};
+        cam.base_yaw_rad = placed.yaw_rad;
+        cam.current_yaw_rad = placed.yaw_rad;
+        for (std::size_t i = 0; i < arena_floor_ys.size(); ++i) {
+          if (placed.position.y >= arena_floor_ys[i] - 0.4) {
+            cam.floor_index = static_cast<int>(i);
+          }
+        }
+        (void)security_events.addCamera(cam);
+        break;
+      }
+      case ScenarioPropKind::AutoTurret: {
+        shooter::gameplay::AutoTurret tur{};
+        tur.label = "EDITOR TURRET";
+        tur.base_pos = {placed.position.x, placed.position.y + 1.05, placed.position.z};
+        tur.yaw_rad = placed.yaw_rad;
+        for (std::size_t i = 0; i < arena_floor_ys.size(); ++i) {
+          if (placed.position.y >= arena_floor_ys[i] - 0.4) {
+            tur.floor_index = static_cast<int>(i);
+          }
+        }
+        (void)security_events.addTurret(tur);
+        break;
+      }
+      case ScenarioPropKind::AirdropPad: {
+        airdrop_pad_pos = placed.position;
+        pushRaidBanner("[RAID] AIRDROP PAD MARKED - PRESS F8");
+        break;
+      }
+      default:
+        break;
+    }
+    return label;
+  }
+
+  /**
+   * Step 12 Scenario Editor 2.0 import: parses scenario JSON, rebuilds every placed
+   * object live in the running world, and reports a confirmation toast.
+   */
+  bool importScenarioJsonLive(const std::string& json_text) {
+    // Validate into a staging editor first so a malformed payload never destroys
+    // the live world.
+    shooter::gameplay::ScenarioMapEditor staging;
+    std::size_t loaded = 0u;
+    std::string why;
+    if (!staging.importScenarioJson(json_text, &loaded, &why)) {
+      hud_state.pushKillFeed("[EDITOR] JSON IMPORT REJECTED: " +
+                             (why.empty() ? std::string("PARSE ERROR") : why));
+      return false;
+    }
+
+    // Tear down the previous live scenario objects (bots, fences, placed props).
+    clearEditorProps();
+    syncVaultFencesToBvh();
+
+    // Restore the parsed list on the live editor so a later EXPORT JSON keeps it.
+    if (!map_editor.importScenarioJson(json_text, &loaded, &why)) {
+      hud_state.pushKillFeed("[EDITOR] JSON IMPORT REJECTED: " +
+                             (why.empty() ? std::string("PARSE ERROR") : why));
+      return false;
+    }
+
+    std::size_t spawned = 0u;
+    for (const auto& placed : map_editor.objects()) {
+      (void)spawnScenarioObjectLive(placed);
+      ++spawned;
+    }
+    map_editor.setEnabled(false);
+    syncStep11Buttons();
+
+    hud_state.pushKillFeed("[EDITOR] IMPORTED " + std::to_string(spawned) + " OBJECTS");
+    pushRaidBanner("[SCENARIO] IMPORTED " + std::to_string(spawned) + " OBJECTS", 5.0);
+    playSfxTone("ui_click");
+    return true;
   }
 
   fs::Task<void> loadTextureAssetCoroutine(std::string rel_path,
@@ -1967,6 +2331,17 @@ struct WebShooterApp {
     return nullptr;
   }
 
+  /** Copy of the live local character proxy used by stance/lean/mount queries. */
+  shooter::CharacterProxyState currentCharacterCopy() const {
+    if (isWsLive() && ws_client) {
+      return ws_client->predicted().localPredictedState();
+    }
+    if (const auto* slot = server.findPlayer(local_player_id)) {
+      return slot->character;
+    }
+    return client.localPredictedState();
+  }
+
   void unlockAudio() {
     if (audio && audio->initialized()) {
       if (audio->context().state() == "suspended") {
@@ -2107,6 +2482,19 @@ struct WebShooterApp {
       case shooter::net::ChatChannel::All:
       default:
         return "ALL";
+    }
+  }
+
+  /** Keeps the Step-12 menu pills in sync with the live Post-FX preset label. */
+  void syncStep12Buttons() {
+    if (auto btn = fs::dom::getElementById("postfx-btn")) {
+      btn.textContent(std::string("Post-FX [F4]: ") + postfx_ctrl.presetName());
+      btn.toggleClass("active", postfx_ctrl.preset() != fs::env::PostFxPreset::Classic);
+    }
+    if (auto btn = fs::dom::getElementById("raid-event-btn")) {
+      const bool active = security_events.airdrop().active ||
+                           security_events.bossEvent().active;
+      btn.toggleClass("active", active);
     }
   }
 
@@ -2363,7 +2751,7 @@ struct WebShooterApp {
       map_editor.cycleBrush();
     } else {
       const int cur = static_cast<int>(map_editor.activeBrush());
-      const int next = ((cur + delta) % 8 + 8) % 8;
+      const int next = ((cur + delta) % 11 + 11) % 11;
       map_editor.setBrush(static_cast<shooter::gameplay::ScenarioPropKind>(next));
     }
     hud_state.pushKillFeed(std::string("[EDITOR] BRUSH: ") +
@@ -2383,6 +2771,11 @@ struct WebShooterApp {
     if (b >= e) {
       return;
     }
+    // Step 12: SQUAD chat keys the radio PTT squelch around the transmission.
+    if (chat_channel == 1) {
+      ensureExtendedCombatAudio();
+      playRadioClick(false);
+    }
     const std::string text = raw_text.substr(b, e - b);
     const char* ch_lbl = chatChannelLabel(chat_channel);
     if (ws_client && ws_client->isConnected()) {
@@ -2391,6 +2784,9 @@ struct WebShooterApp {
       last_sent_chat_time_s = sim_time_s;
     }
     pushChatLine(std::string("[") + ch_lbl + "] " + player_callsign + ": " + text);
+    if (chat_channel == 1) {
+      playRadioClick(true);
+    }
     playSfxTone("ui_click");
   }
 
@@ -2464,8 +2860,13 @@ struct WebShooterApp {
       clearEditorProps();
       return;
     }
-    if (layout.btn_export_json.contains(px, py)) {
+    const MapEditorFooterRects footer = splitMapEditorFooter(layout);
+    if (footer.export_json.contains(px, py)) {
       exportEditorJson();
+      return;
+    }
+    if (footer.import_json.contains(px, py)) {
+      importScenarioJsonFromStorage();
       return;
     }
     if (!layout.panel.contains(px, py)) {
@@ -2537,94 +2938,8 @@ struct WebShooterApp {
     const shooter::gameplay::PlacedScenarioObject placed = map_editor.placeAt(
         kind, target, static_cast<double>(yaw_rad), subtype, label);
 
-    switch (kind) {
-      case shooter::gameplay::ScenarioPropKind::ExplosiveBarrel:
-        director.addExplosiveBarrel(placed.position, 35.0f);
-        break;
-      case shooter::gameplay::ScenarioPropKind::VaultFence: {
-        shooter::gameplay::VaultableFence f{};
-        f.fence_id = 9200u + placed.object_id;
-        f.center = {placed.position.x, placed.position.y + 0.52, placed.position.z};
-        f.half_extents = {2.2, 0.52, 0.14};
-        vault_fences.push_back(f);
-        syncVaultFencesToBvh();
-        third_person_rig.syncVaultFences(vault_fences);
-        break;
-      }
-      case shooter::gameplay::ScenarioPropKind::SupplyCrate: {
-        shooter::gameplay::LootItem a{};
-        a.item_id = 500u + placed.object_id;
-        a.kind = shooter::gameplay::LootItemKind::AmmoBox;
-        a.subtype = 1;
-        a.quantity = 45;
-        a.value_credits = 50;
-        a.label = "5.56 AMMO BOX";
-        shooter::gameplay::LootItem b{};
-        b.item_id = 600u + placed.object_id;
-        b.kind = shooter::gameplay::LootItemKind::Medkit;
-        b.subtype = 0;
-        b.quantity = 1;
-        b.value_credits = 200;
-        b.label = "FIELD MEDKIT";
-        (void)crate_registry.addCrate("EDITOR SUPPLY CRATE", placed.position, {a, b});
-        break;
-      }
-      case shooter::gameplay::ScenarioPropKind::GroundWeapon: {
-        const std::uint16_t wid = (subtype >= 1u && subtype <= 7u) ? subtype : 5u;
-        (void)ground_weapons.spawnGroundWeapon(wid, placed.position, placed.yaw_rad);
-        third_person_rig.syncGroundWeapons(ground_weapons, sim_time_s);
-        break;
-      }
-      case shooter::gameplay::ScenarioPropKind::HazardPocket: {
-        shooter::gameplay::HazardZone hz{};
-        hz.kind = (subtype == static_cast<std::uint16_t>(
-                               shooter::gameplay::HazardKind::Radiation))
-                      ? shooter::gameplay::HazardKind::Radiation
-                      : shooter::gameplay::HazardKind::ToxicGas;
-        hz.label = label;
-        hz.center = placed.position;
-        hz.radius_m = 3.5;
-        hz.dps = (hz.kind == shooter::gameplay::HazardKind::Radiation) ? 10.0 : 12.0;
-        (void)interactive_world.addHazard(hz);
-        break;
-      }
-      case shooter::gameplay::ScenarioPropKind::BotSpawn: {
-        static std::uint16_t editor_bot_seq = 0u;
-        if (editor_bot_seq < 65000u) {
-          ++editor_bot_seq;
-        }
-        const shooter::EntityId bot_id = server.spawnPatrolBotWithId(
-            0x7000ULL + editor_bot_seq,
-            placed.position + shooter::Vec3{-2.0, 0.0, 0.0},
-            placed.position + shooter::Vec3{2.0, 0.0, 0.0},
-            3.2,
-            1);
-        editor_bot_ids[placed.object_id] = bot_id;
-        director.registerTacticalBot(bot_id, placed.position);
-        prev_bot_phases.push_back(shooter::weapons::WeaponPhase::Ready);
-        break;
-      }
-      case shooter::gameplay::ScenarioPropKind::SafeZoneAnchor: {
-        shooter::gameplay::SafeZoneVolume sz{};
-        sz.id = 100u + placed.object_id;
-        sz.center = placed.position;
-        sz.radius_m = 5.0;
-        sz.min_y = placed.position.y - 2.0;
-        sz.max_y = placed.position.y + 6.0;
-        sz.stash_access = true;
-        director.addSafeZone(sz);
-        break;
-      }
-      case shooter::gameplay::ScenarioPropKind::InteractiveDoor: {
-        shooter::gameplay::InteractiveDoor door{};
-        door.label = "EDITOR DOOR";
-        door.hinge_pos = placed.position;
-        door.base_yaw_rad = placed.yaw_rad;
-        door.locked = false;
-        (void)interactive_world.addDoor(door);
-        break;
-      }
-    }
+    // Step 12: one shared spawner keeps editor placement and JSON import identical.
+    (void)spawnScenarioObjectLive(placed);
 
     hud_state.pushKillFeed("[EDITOR] PLACED " + label);
     playSfxTone("ui_click");
@@ -2695,11 +3010,444 @@ struct WebShooterApp {
   void exportEditorJson() {
     const std::string json = map_editor.toJson(map_label);
     const bool saved = fs::plat::localStorage().setItem(kEditorStorageKey, json);
+    // Step 12: keep a compact share payload beside the pretty JSON so the web panel
+    // can restore the scenario with one click after a page refresh.
+    const bool compact_saved = fs::plat::localStorage().setItem(
+        kEditorCompactStorageKey, map_editor.exportCompactJson(map_label));
+    // Mirror the payload into the page's own auto-save slot for one-click restore.
+    pushScenarioJsonToPage(json);
     hud_state.pushKillFeed("[EDITOR] SAVED " + std::to_string(map_editor.objectCount()) +
                            " OBJECTS TO JSON");
     fs::plat::log("[shooter_web] scenario json exported bytes=" +
-                  std::to_string(json.size()) + " saved=" + (saved ? "1" : "0"));
+                  std::to_string(json.size()) + " saved=" + (saved ? "1" : "0") +
+                  " compact_saved=" + (compact_saved ? "1" : "0"));
     playSfxTone("ui_click");
+  }
+
+  /**
+   * Hands the freshly exported scenario JSON to the page's `shExportScenarioJson`
+   * hook so `localStorage` keeps the compact payload for one-click restore. This is
+   * the only place that reaches into JavaScript, and it disappears entirely when the
+   * Emscripten SDK is absent (host syntax checks).
+   */
+  void pushScenarioJsonToPage(const std::string& json) {
+#if SH_HAS_EMSCRIPTEN_BRIDGE
+    if (json.empty()) {
+      return;
+    }
+    EM_ASM(
+        {
+          if (typeof window !== 'undefined' &&
+              typeof window.shExportScenarioJson === 'function') {
+            window.shExportScenarioJson(UTF8ToString($0));
+          }
+        },
+        json.c_str());
+#else
+    (void)json;
+#endif
+  }
+
+  /** Restores the auto-saved scenario JSON from `localStorage` with one click. */
+  void importScenarioJsonFromStorage() {
+    std::string json;
+    if (const auto stored = fs::plat::localStorage().getItem(kEditorCompactStorageKey)) {
+      json = *stored;
+    }
+    if (json.empty()) {
+      if (const auto stored = fs::plat::localStorage().getItem(kEditorStorageKey)) {
+        json = *stored;
+      }
+    }
+    if (json.empty()) {
+      hud_state.pushKillFeed("[EDITOR] NO SAVED SCENARIO JSON - PRESS EXPORT JSON FIRST");
+      return;
+    }
+    (void)importScenarioJsonLive(json);
+  }
+
+  // -------------------------------------------------------------------------
+  // Step 12: Tactical Movement, Security/Events, Post-FX, Wetness & Acoustics 2.0.
+  // -------------------------------------------------------------------------
+
+  /** Shows a short-lived centered raid banner (airdrop, boss squad, GLB load). */
+  void pushRaidBanner(const std::string& text, double duration_s = 6.0) {
+    raid_banner = text;
+    raid_banner_timer_s = duration_s;
+  }
+
+  /** Registers Combat Audio 2.0 clips (footsteps, radio PTT, camera chirp, turret). */
+  void ensureExtendedCombatAudio() {
+    if (acoustics_registered || !audio || !audio->initialized()) {
+      return;
+    }
+    fs::audio::registerExtendedCombatClips(*audio);
+    acoustics_registered = true;
+  }
+
+  /** Plays a short tactical radio PTT click (squad pings and SQUAD chat). */
+  void playRadioClick(bool closing_squelch) {
+    if (!audio || !audio->initialized()) {
+      return;
+    }
+    const char* clip = closing_squelch ? "radio_ptt_close" : "radio_ptt_open";
+    if (!audio->hasClip(clip)) {
+      return;
+    }
+    fs::audio::SpatialSourceParams params{};
+    params.position = audio->listener().position;
+    params.gain = 0.42;
+    params.refDistance = 1.4;
+    params.maxDistance = 24.0;
+    params.enableDoppler = false;
+    params.indoorFactor = 0.35;
+    audio->playClip3D(clip, params);
+  }
+
+  /** Schedules the Step-12 default security force, wetness surfaces and acoustics. */
+  void setupStep12Systems(const shooter::Vec3& spawn_pos) {
+    ensureExtendedCombatAudio();
+
+    // Collect one walkable Y band per power breaker so cameras and turrets sit on
+    // real decks and go dark whenever their floor breaker is switched off.
+    arena_floor_ys.clear();
+    for (const auto& breaker : interactive_world.breakers()) {
+      if (std::abs(breaker.min_y - spawn_pos.y) > 0.6) {
+        arena_floor_ys.push_back(breaker.min_y);
+      }
+    }
+    if (arena_floor_ys.empty()) {
+      arena_floor_ys.push_back(spawn_pos.y);
+      arena_floor_ys.push_back(spawn_pos.y + 3.2);
+    }
+    std::sort(arena_floor_ys.begin(), arena_floor_ys.end());
+
+    const shooter::Aabb3 bounds = bvh.worldBounds();
+    const double roof_y = std::max(bounds.max.y, arena_floor_ys.back() + 0.1);
+    arena_rooftop_pos = {spawn_pos.x, roof_y, spawn_pos.z - 6.0};
+    airdrop_pad_pos = {spawn_pos.x + 2.0, roof_y, spawn_pos.z - 12.0};
+
+    security_events.clear();
+    security_events.spawnDefaultSecurity(spawn_pos, arena_floor_ys, arena_rooftop_pos);
+    raid_event_cycle = 0;
+
+    tactical_move.reset();
+    lean_left_key = false;
+    e_key_down = false;
+    e_lean_hold_s = 0.0;
+    e_tap_interact_pending = false;
+    ctrl_tap_time_s = -10.0;
+    footstep_travel_m = 0.0;
+    mag_check_hold_s = 0.0;
+
+    // PBR rain-wetness registration for every opaque concrete/metal world surface.
+    const std::size_t wet_surfaces = pe_scene.initWetnessSurfaces(true);
+    fs::plat::log("[shooter_web] step12 wetness surfaces=" +
+                  std::to_string(wet_surfaces) + " cameras=" +
+                  std::to_string(security_events.cameras().size()) + " turrets=" +
+                  std::to_string(security_events.turrets().size()));
+    syncStep12Buttons();
+  }
+
+  /** Numeric Post-FX preset (0=CLASSIC, 1=GI+BLOOM, 2=ULTRA+FXAA) for the web panel. */
+  int postFxPresetIndex() const noexcept {
+    return static_cast<int>(postfx_ctrl.preset());
+  }
+
+  /** `F4`: cycles CLASSIC -> GI+BLOOM -> ULTRA+FXAA post-processing tiers. */
+  void cyclePostFx() {
+    postfx_ctrl.cyclePreset();
+    hud_state.pushKillFeed(std::string("[POSTFX] PRESET: ") + postfx_ctrl.presetName());
+    playSfxTone("ui_click");
+    syncStep12Buttons();
+  }
+
+  /** `F8`: cycles the dynamic raid events (rooftop airdrop crate then boss squad). */
+  void triggerRaidEvent() {
+    const bool airdrop_first = ((raid_event_cycle++ % 2) == 0);
+    if (airdrop_first) {
+      security_events.triggerAirdrop(airdrop_pad_pos, 26.0);
+      pushRaidBanner("[RAID] AIRDROP INBOUND - ORANGE SMOKE ON THE ROOF");
+      hud_state.pushKillFeed("[RAID] AIRDROP CRATE DEPLOYING (KEYCARD + CREDITS + 40MM)");
+    } else {
+      security_events.triggerBossPatrol(airdrop_pad_pos, isWsLive() ? nullptr : &server);
+      pushRaidBanner("[RAID] WARDEN HEAVY-01 ELITE SQUAD DEPLOYED");
+      hud_state.pushKillFeed("[RAID] BOSS SQUAD WARDEN HEAVY-01 ON THE MOVE");
+    }
+    playRadioClick(false);
+    playRadioClick(true);
+    playSfxTone("ui_click");
+    syncStep12Buttons();
+  }
+
+  /** Builds door acoustic obstacles from the live interactive doors for reverb occlusion. */
+  std::vector<fs::audio::AcousticDoorObstacle> buildDoorObstacles() const {
+    std::vector<fs::audio::AcousticDoorObstacle> obstacles;
+    const auto& doors = interactive_world.doors();
+    obstacles.reserve(doors.size());
+    for (const auto& door : doors) {
+      fs::audio::AcousticDoorObstacle ob{};
+      ob.hinge_pos.set(door.hinge_pos.x, door.hinge_pos.y, door.hinge_pos.z);
+      ob.half_extents.set(door.half_extents.x, door.half_extents.y, door.half_extents.z);
+      ob.yaw_rad = door.base_yaw_rad;
+      ob.open_ratio = std::clamp(door.open_angle_rad / 1.62, 0.0, 1.0);
+      obstacles.push_back(ob);
+    }
+    return obstacles;
+  }
+
+  /** Current effective indoor-reverb factor of the classified acoustic zone. */
+  double acousticIndoorFactor() const noexcept { return acoustic_zone.indoor_factor; }
+
+  /**
+   * Classifies `CONCRETE GARAGE` vs `OPEN ROOFTOP` (or `STEEL CORRIDOR` / `TIGHT
+   * ROOM`) by casting a ceiling ray and four lateral wall rays through the world
+   * BVH, then retunes the shared reverb bus of the spatial audio engine.
+   */
+  void updateAcousticZone(const shooter::Vec3& eye) {
+    bool has_roof = false;
+    double roof_clearance = 12.0;
+    if (!bvh.empty()) {
+      shooter::RayQuery up{};
+      up.origin = eye;
+      up.dir = {0.0, 1.0, 0.0};
+      up.t_min = 0.15;
+      up.t_max = 14.0;
+      const shooter::RayHit hit = bvh.raycast(up);
+      if (hit.hit) {
+        has_roof = true;
+        roof_clearance = std::clamp(hit.t, 0.0, 14.0);
+      }
+    }
+    int nearby_walls = 0;
+    static const double kWallDirs[4][2] = {
+        {1.0, 0.0}, {-1.0, 0.0}, {0.0, 1.0}, {0.0, -1.0}};
+    if (!bvh.empty()) {
+      for (const auto& d : kWallDirs) {
+        shooter::RayQuery q{};
+        q.origin = eye;
+        q.dir = {d[0], 0.0, d[1]};
+        q.t_min = 0.15;
+        q.t_max = 3.2;
+        if (bvh.raycast(q).hit) {
+          ++nearby_walls;
+        }
+      }
+    }
+    const fs::audio::AcousticZoneProfile profile =
+        fs::audio::classifyAcousticEnvironment(has_roof, roof_clearance, nearby_walls);
+    const bool changed = (profile.kind != acoustic_zone.kind);
+    acoustic_zone = profile;
+    if (changed && audio && audio->initialized()) {
+      ensureExtendedCombatAudio();
+      fs::audio::applyAcousticZoneToEngine(*audio, acoustic_zone);
+    }
+  }
+
+  /** Surface-aware footstep cadence: concrete, metal, glass, wood or wet puddle. */
+  void stepFootstepAudio(const shooter::CharacterProxyState& ch, double dt_s) {
+    if (!ch.grounded || !ch.alive) {
+      return;
+    }
+    const double hspeed = std::hypot(ch.velocity.x, ch.velocity.z);
+    if (hspeed < 0.6) {
+      return;
+    }
+    footstep_travel_m += hspeed * dt_s;
+    const double stride = (ch.stance == shooter::Stance::Prone) ? 1.35 : 1.95;
+    if (footstep_travel_m < stride) {
+      return;
+    }
+    footstep_travel_m = 0.0;
+
+    fs::audio::FootstepSurface surface = fs::audio::FootstepSurface::Concrete;
+    if (!bvh.empty()) {
+      shooter::RayQuery down{};
+      down.origin = {ch.position.x, ch.position.y + 0.25, ch.position.z};
+      down.dir = {0.0, -1.0, 0.0};
+      down.t_min = 0.02;
+      down.t_max = 1.6;
+      const shooter::RayHit hit = bvh.raycast(down);
+      if (hit.hit) {
+        switch (hit.material) {
+          case shooter::MaterialSurfaceId::SteelRha:
+            surface = fs::audio::FootstepSurface::Metal;
+            break;
+          case shooter::MaterialSurfaceId::GlassSodaLime:
+            surface = fs::audio::FootstepSurface::Glass;
+            break;
+          case shooter::MaterialSurfaceId::WoodTimber:
+            surface = fs::audio::FootstepSurface::Wood;
+            break;
+          default:
+            surface = fs::audio::FootstepSurface::Concrete;
+            break;
+        }
+      }
+    }
+    if (pe_scene.wetness_system.wetness() > 0.45 &&
+        surface == fs::audio::FootstepSurface::Concrete) {
+      surface = fs::audio::FootstepSurface::WetPuddle;
+    }
+    if (!audio || !audio->initialized()) {
+      return;
+    }
+    const char* clip = fs::audio::footstepClipName(surface);
+    if (!audio->hasClip(clip)) {
+      return;
+    }
+    fs::audio::SpatialSourceParams params{};
+    params.position = fs::Vector3(ch.position.x, ch.position.y + 0.06, ch.position.z);
+    params.gain = 0.34;
+    params.refDistance = 1.2;
+    params.maxDistance = 18.0;
+    params.enableDoppler = false;
+    params.indoorFactor = acoustic_zone.indoor_factor;
+    audio->playClip3D(clip, params);
+  }
+
+  /** Applies bullet impact rays against live cameras/turrets (destructible hardware). */
+  void applySecurityHardwareHits(
+      const std::vector<shooter::combat::ProjectileImpactEvent>& impacts,
+      const shooter::Vec3& eye_pos) {
+    for (const auto& imp : impacts) {
+      const shooter::Vec3 to_point{imp.point.x - eye_pos.x,
+                                   imp.point.y - eye_pos.y,
+                                   imp.point.z - eye_pos.z};
+      const double reach = std::sqrt(to_point.x * to_point.x +
+                                     to_point.y * to_point.y +
+                                     to_point.z * to_point.z);
+      if (reach < 0.05) {
+        continue;
+      }
+      const shooter::Vec3 dir{to_point.x / reach, to_point.y / reach, to_point.z / reach};
+      std::string log_line;
+      const double damage = 18.0 + 0.02 * std::max(0.0, imp.impact_speed_mps);
+      if (security_events.applyBulletHit(eye_pos, dir, reach + 0.35, damage, &log_line) &&
+          !log_line.empty()) {
+        hud_state.pushKillFeed("[SECURITY] " + log_line);
+        playSfxTone("hit_armor");
+      }
+    }
+  }
+
+  /**
+   * Advances Step-12 tactical movement (lean, prone, sprint-slide, weapon mount and
+   * tactile magazine check) against the authoritative character proxy for this tick.
+   */
+  void stepTacticalMovement(double dt_s, bool ws_live) {
+    shooter::CharacterProxyState ch = currentCharacterCopy();
+
+    double lean_target = 0.0;
+    if (lean_left_key) {
+      lean_target -= 1.0;
+    }
+    if (e_key_down && e_lean_hold_s > 0.16) {
+      lean_target += 1.0;
+    }
+    tactical_move.setLeanTarget(std::clamp(lean_target, -1.0, 1.0));
+
+    // Shift + Ctrl while moving forward kicks off a momentum sprint-slide.
+    const double fwd_axis = action_map.axis("move_forward");
+    if (action_map.isDown("sprint") && action_map.isDown("crouch") && fwd_axis > 0.2) {
+      (void)tactical_move.tryStartSprintSlide(ch, static_cast<double>(yaw_rad), fwd_axis, true);
+    }
+
+    tactical_move.step(dt_s, ch, bvh);
+    if (!ws_live) {
+      if (auto* slot = findLocalServerSlotMut()) {
+        slot->character.stance = ch.stance;
+      }
+    }
+  }
+
+  /**
+   * Steps power-linked cameras, auto turrets, airdrop descent and boss patrol,
+   * applies turret damage to the local operator, and mirrors results into 3D.
+   */
+  void stepSecurityAndEvents(double dt_s) {
+    if (security_events.cameras().empty() && security_events.turrets().empty()) {
+      return;
+    }
+    const shooter::Vec3 player_pos = currentLocalPlayerPos();
+    const bool alive = !hud_state.player_dead;
+    const bool in_safe_zone = director.isInsideAnySafeZone(player_pos);
+    const double stealth = std::clamp(1.0 - 0.55 * day_night.darkness(), 0.25, 1.0);
+
+    const shooter::gameplay::SecurityEventTickOutput out = security_events.step(
+        dt_s,
+        player_pos,
+        alive,
+        in_safe_zone,
+        stealth,
+        bvh,
+        interactive_world,
+        isWsLive() ? nullptr : &server);
+
+    if (out.camera_alarm_triggered) {
+      playRadioClick(false);
+      if (audio && audio->initialized() && audio->hasClip("camera_alert")) {
+        fs::audio::SpatialSourceParams params{};
+        params.position = fs::Vector3(out.alarm_pos.x, out.alarm_pos.y, out.alarm_pos.z);
+        params.gain = 0.55;
+        params.refDistance = 3.0;
+        params.maxDistance = 60.0;
+        params.enableDoppler = false;
+        params.indoorFactor = acoustic_zone.indoor_factor;
+        audio->playClip3D("camera_alert", params);
+      }
+      hud_state.pushKillFeed("[SECURITY] CCTV ALARM - CAMERA HAS EYES ON YOU");
+    }
+    if (out.turret_fired) {
+      if (audio && audio->initialized() && audio->hasClip("turret_fire")) {
+        fs::audio::SpatialSourceParams params{};
+        params.position =
+            fs::Vector3(out.turret_muzzle.x, out.turret_muzzle.y, out.turret_muzzle.z);
+        params.gain = 0.70;
+        params.refDistance = 4.0;
+        params.maxDistance = 120.0;
+        params.enableSpeedOfSoundDelay = true;
+        params.indoorFactor = acoustic_zone.indoor_factor;
+        audio->playClip3D("turret_fire", params);
+      }
+      pe_scene.vfx.spawnMuzzleFlash(
+          out.turret_muzzle,
+          shooter::normalized(out.turret_target - out.turret_muzzle, {0.0, 0.0, -1.0}));
+    }
+    if (out.player_damage_taken > 0.0 && !dev_state.god_mode && alive &&
+        !in_safe_zone && !respawn.isInSpawnGrace(local_player_id)) {
+      const float dmg = static_cast<float>(out.player_damage_taken);
+      if (isWsLive()) {
+        ws_hazard_health_debt = std::min(99.0f, ws_hazard_health_debt + dmg);
+        ws_consumable_state.health = std::max(0.0f, ws_consumable_state.health - dmg);
+        if (ws_consumable_state.health <= 0.15f) {
+          ws_consumable_state.alive = false;
+        }
+      } else if (auto* slot = findLocalServerSlotMut()) {
+        slot->character.health = std::max(0.0f, slot->character.health - dmg);
+        if (slot->character.health <= 0.0f) {
+          slot->character.alive = false;
+        }
+      }
+      hud_state.addDamageDirection(std::atan2(out.turret_muzzle.x - player_pos.x,
+                                              out.turret_muzzle.z - player_pos.z),
+                                   0.85);
+    }
+    if (out.airdrop_landed_now) {
+      pushRaidBanner("[RAID] AIRDROP LANDED - PRESS [E] TO LOOT");
+      hud_state.pushKillFeed("[RAID] AIRDROP CRATE TOUCHED DOWN");
+    }
+    if (out.boss_defeated_now) {
+      pushRaidBanner("[RAID] WARDEN HEAVY-01 ELIMINATED");
+      hud_state.pushKillFeed("[RAID] BOSS SQUAD CLEARED - BOUNTY PAID");
+    }
+    for (const auto& msg : out.log_messages) {
+      hud_state.pushKillFeed(msg);
+    }
+
+    hud_state.active_cameras = security_events.activeCameraCount();
+    hud_state.active_turrets = security_events.activeTurretCount();
+    pe_scene.syncSecurityAndEvents(security_events, sim_time_s);
   }
 
   void applyFloorPowerLighting() {
@@ -3350,6 +4098,87 @@ struct WebShooterApp {
           ev.preventDefault();
           return;
         }
+        // Step 12: F4 cycles Post-FX tiers, F8 triggers a dynamic raid event.
+        if (ev.code == "F4") {
+          cyclePostFx();
+          ev.preventDefault();
+          return;
+        }
+        if (ev.code == "F8") {
+          triggerRaidEvent();
+          ev.preventDefault();
+          return;
+        }
+        // Step 12: Q holds Lean Left; E tap interacts, E hold (>0.16 s) leans right.
+        if (ev.code == "KeyQ") {
+          lean_left_key = true;
+          ev.preventDefault();
+          return;
+        }
+        if (ev.code == "KeyE") {
+          e_key_down = true;
+          e_key_down_time_s = sim_time_s;
+          e_lean_hold_s = 0.0;
+          ev.preventDefault();
+          return;
+        }
+        // Step 12: Period toggles Prone; a second Control tap within 0.32 s does too.
+        if (ev.code == "Period" || ev.code == "NumpadDecimal") {
+          shooter::CharacterProxyState ch = currentCharacterCopy();
+          if (tactical_move.toggleProne(ch, bvh)) {
+            const bool prone_now = tactical_move.state().prone_active;
+            hud_state.pushKillFeed(prone_now ? "[MOVE] PRONE" : "[MOVE] STOOD UP");
+            if (auto* slot = findLocalServerSlotMut()) {
+              slot->character.stance = ch.stance;
+            }
+            playSfxTone("ui_click");
+          } else {
+            hud_state.pushKillFeed("[MOVE] NOT ENOUGH HEADROOM TO PRONE");
+          }
+          ev.preventDefault();
+          return;
+        }
+        if (ev.code == "ControlLeft" || ev.code == "ControlRight") {
+          if ((sim_time_s - ctrl_tap_time_s) < 0.32) {
+            shooter::CharacterProxyState ch = currentCharacterCopy();
+            if (tactical_move.toggleProne(ch, bvh)) {
+              const bool prone_now = tactical_move.state().prone_active;
+              hud_state.pushKillFeed(prone_now ? "[MOVE] PRONE" : "[MOVE] STOOD UP");
+              if (auto* slot = findLocalServerSlotMut()) {
+                slot->character.stance = ch.stance;
+              }
+            }
+            ctrl_tap_time_s = -10.0;
+            ev.preventDefault();
+            return;
+          }
+          ctrl_tap_time_s = sim_time_s;
+        }
+        // Step 12: Alt / semicolon braces the weapon on a ledge or bipod (-65% recoil).
+        if (ev.code == "AltLeft" || ev.code == "AltRight" || ev.code == "Semicolon") {
+          const shooter::CharacterProxyState ch = currentCharacterCopy();
+          if (tactical_move.toggleWeaponMount(ch, bvh)) {
+            hud_state.pushKillFeed(tactical_move.state().weapon_mounted
+                                       ? "[MOUNT] WEAPON BRACED - RECOIL -65%"
+                                       : "[MOUNT] WEAPON LOWERED");
+            playSfxTone("ui_click");
+          } else {
+            hud_state.pushKillFeed("[MOUNT] NO LEDGE OR PARAPET IN REACH");
+          }
+          ev.preventDefault();
+          return;
+        }
+        // Step 12: Comma runs the tactile magazine check with a qualitative readout.
+        if (ev.code == "Comma") {
+          const shooter::weapons::WeaponState ws_now = activeLocalWeaponState();
+          const shooter::weapons::WeaponSpec& sp = weaponSpecForId(ws_now.weapon_id);
+          tactical_move.startCheckMag(
+              ws_now.ammo_in_mag, sp.mag_capacity, ws_now.round_in_chamber);
+          mag_check_hold_s = 1.35;
+          hud_state.pushKillFeed("[MAG] CHECKING MAGAZINE...");
+          ev.preventDefault();
+          return;
+        }
         if (ev.code == "KeyF") {
           if (const auto* gw = ground_weapons.findNearest(currentLocalPlayerPos(), 2.6)) {
             if (action_anim.startPickupFloorWeapon(*gw)) {
@@ -3499,12 +4328,28 @@ struct WebShooterApp {
 
     auto on_keyup = [this](fs::dom::Event& ev) {
       action_map.feedKey(ev.code, false);
+      // Text inputs swallow their own keys, so never arm the tactical E tap there.
+      if (isTextInputFocused()) {
+        e_key_down = false;
+        e_lean_hold_s = 0.0;
+        return;
+      }
       if (ev.code == "Space") {
         space_vault_suppress = false;
       } else if (ev.code == "ArrowLeft") {
         orbit_key_left = false;
       } else if (ev.code == "ArrowRight") {
         orbit_key_right = false;
+      } else if (ev.code == "KeyQ") {
+        lean_left_key = false;
+      } else if (ev.code == "KeyE") {
+        // Step 12: a short `E` tap stays Interact; a >0.16 s hold was Lean Right.
+        const double held_s = std::max(0.0, sim_time_s - e_key_down_time_s);
+        e_key_down = false;
+        e_lean_hold_s = 0.0;
+        if (held_s < 0.20) {
+          e_tap_interact_pending = true;
+        }
       }
     };
 
@@ -3645,10 +4490,19 @@ struct WebShooterApp {
     fs::dom::window().on("pointermove", on_pointer_move);
     fs::dom::window().on("blur", [this](fs::dom::Event&) {
       action_map.clearHeldState();
+      // Step 12: release lean holds so the camera never stays rolled after tabbing away.
+      lean_left_key = false;
+      e_key_down = false;
+      e_lean_hold_s = 0.0;
+      tactical_move.setLeanTarget(0.0);
     });
     fs::dom::document().on("pointerlockchange", [this](fs::dom::Event&) {
       if (fs::dom::pointerLockElement() != canvas) {
         action_map.clearHeldState();
+        lean_left_key = false;
+        e_key_down = false;
+        e_lean_hold_s = 0.0;
+        tactical_move.setLeanTarget(0.0);
       }
     });
     canvas.on("pointerdown", on_pointer_down);
@@ -4100,8 +4954,22 @@ struct WebShooterApp {
       const shooter::Vec3& eye_pos,
       const shooter::Vec3& fwd) {
     static const std::vector<shooter::net::ShotFiredNetEvent> kNoShots;
-    pe_scene.processCombatEvents(
-        kNoShots, tracers, impacts, detonations, bvh, eye_pos, fwd, audio.get());
+    // Step 12: Combat Audio 2.0 - closed-door acoustic obstacles plus the live indoor
+    // factor from the classified CONCRETE GARAGE / OPEN ROOFTOP environment.
+    const std::vector<fs::audio::AcousticDoorObstacle> door_obstacles = buildDoorObstacles();
+    pe_scene.processCombatEvents(kNoShots,
+                                 tracers,
+                                 impacts,
+                                 detonations,
+                                 bvh,
+                                 eye_pos,
+                                 fwd,
+                                 audio.get(),
+                                 acousticIndoorFactor(),
+                                 door_obstacles.empty() ? nullptr : &door_obstacles);
+
+    // Step 12: player bullets damage and destroy power-linked cameras and turrets.
+    applySecurityHardwareHits(impacts, eye_pos);
 
     // Register enemy near-miss tracers for tactical suppression feedback.
     // Step 11: tactile tracer rounds render a bright green tracer trail.
@@ -4183,6 +5051,10 @@ struct WebShooterApp {
       const double dist = shooter::distance(eye_pos, ping.position);
       hud_state.pushKillFeed("[SQUAD] PING MARKED " +
                              std::to_string(static_cast<int>(std::lround(dist))) + "M");
+      // Step 12: tactical radio PTT click confirms the squad ping went out.
+      ensureExtendedCombatAudio();
+      playRadioClick(false);
+      playRadioClick(true);
     }
 
     // KeyX / Digit6: deploy smoke cloud ahead of player.
@@ -4238,6 +5110,15 @@ struct WebShooterApp {
     tactical.step(dt_s);
     squad.step(dt_s);
 
+    // Step 12: advance lean/prone/slide/mount/mag-check and track the E lean hold.
+    if (e_key_down) {
+      e_lean_hold_s += dt_s;
+    }
+    stepTacticalMovement(dt_s, ws_live);
+    if (mag_check_hold_s > 0.0) {
+      mag_check_hold_s = std::max(0.0, mag_check_hold_s - dt_s);
+    }
+
     // Step 6 sprint stamina telemetry (0..100).
     const shooter::CharacterProxyState& local_ch =
         ws_live ? ws_client->predicted().localPredictedState() : client.localPredictedState();
@@ -4251,7 +5132,13 @@ struct WebShooterApp {
     }
 
     // KeyE: talk to Safe-Zone NPC if near, else interact with doors/breakers, else crates/loot.
+    // Step 12: a quick `E` tap interacts while a hold leans right, so the tap is
+    // resolved on key release instead of a raw action binding.
     if (action_map.wasPressed("interact")) {
+      e_tap_interact_pending = true;
+    }
+    if (e_tap_interact_pending) {
+      e_tap_interact_pending = false;
       if (const auto* near_npc = npc_registry.findNearest(player_pos, 3.4)) {
         hud_state.inventory_tab = std::clamp(near_npc->modal_tab_index, 0, 4);
         setInventoryOpen(true);
@@ -4266,7 +5153,27 @@ struct WebShooterApp {
           }
           playSfxTone("ui_click");
         } else {
-          searchNearestCrateOrPickupLoot(player_pos);
+          // Step 12: a landed airdrop crate outranks crates and floor loot.
+          std::uint32_t loot_credits = 0u;
+          std::uint16_t loot_weapon = 0u;
+          const std::string drop_msg = security_events.lootAirdropNearest(
+              player_pos, &interactive_world, &loot_credits, &loot_weapon, 3.2);
+          if (!drop_msg.empty()) {
+            hud_state.pushKillFeed("[RAID] " + drop_msg);
+            if (loot_credits > 0u) {
+              wallet_credits += loot_credits;
+              saveWalletPersistence();
+            }
+            if (loot_weapon >= 1u && loot_weapon <= 7u) {
+              (void)ground_weapons.spawnGroundWeapon(
+                  loot_weapon, player_pos + shooter::Vec3{0.9, 0.0, 0.0}, 0.0);
+              third_person_rig.syncGroundWeapons(ground_weapons, sim_time_s);
+            }
+            pushRaidBanner("[RAID] AIRDROP LOOTED");
+            playSfxTone("ui_click");
+          } else {
+            searchNearestCrateOrPickupLoot(player_pos);
+          }
         }
       }
     }
@@ -4376,6 +5283,11 @@ struct WebShooterApp {
                      player_pos, static_cast<double>(yaw_rad), bvh)
                      .can_vault) {
         hud_state.interact_prompt = "[SPACE] VAULT FENCE";
+      }
+      // Step 12: a landed airdrop crate outranks every other interact prompt.
+      const std::string drop_prompt = security_events.nearestAirdropPrompt(player_pos, 3.2);
+      if (!drop_prompt.empty()) {
+        hud_state.interact_prompt = drop_prompt;
       }
     }
 
@@ -7047,26 +7959,30 @@ struct WebShooterApp {
       const char* w_name = weather.presetName();
       const int mask_pct = static_cast<int>(
           std::lround(std::clamp(gas_mask.filter_ratio, 0.0, 1.0) * 100.0));
-      char line_buf[128];
+      const int wet_pct = static_cast<int>(std::lround(
+          std::clamp(pe_scene.wetness_system.wetness(), 0.0, 1.0) * 100.0));
+      char line_buf[192];
       if (gas_mask.equipped) {
         std::snprintf(line_buf,
                       sizeof(line_buf),
-                      "WX %s | PORTALS %zu/%zu | MASK %d%%",
+                      "WX %s | PORTALS %zu/%zu | MASK %d%% | WET %d%%",
                       w_name,
                       portal_visibility.visible_rooms.size(),
                       portal_visibility.rooms_culled,
-                      mask_pct);
+                      mask_pct,
+                      wet_pct);
       } else {
         std::snprintf(line_buf,
                       sizeof(line_buf),
-                      "WX %s | PORTALS %zu/%zu",
+                      "WX %s | PORTALS %zu/%zu | WET %d%%",
                       w_name,
                       portal_visibility.visible_rooms.size(),
-                      portal_visibility.rooms_culled);
+                      portal_visibility.rooms_culled,
+                      wet_pct);
       }
       const double bx = 12.0;
       const double by = narrow ? 182.0 : 96.0;
-      const double bw = narrow ? 186.0 : 204.0;
+      const double bw = narrow ? 232.0 : 262.0;
       const double bh = 18.0;
       const bool storm = (weather.preset() != fs::env::WeatherPreset::Clear);
       g.fillStyle("rgba(15, 20, 18, 0.82)");
@@ -7369,6 +8285,7 @@ struct WebShooterApp {
     if (map_editor.isEnabled()) {
       const shooter::render::MapEditorLayout layout =
           shooter::render::computeMapEditorLayout(w, h);
+      const MapEditorFooterRects footer = splitMapEditorFooter(layout);
       const shooter::render::HudRect& p = layout.panel;
       g.fillStyle("rgba(16, 22, 18, 0.92)");
       g.beginPath();
@@ -7458,7 +8375,10 @@ struct WebShooterApp {
       drawEdBtn(layout.btn_place, "PLACE AT AIM", true, 216, 169, 72);
       drawEdBtn(layout.btn_undo, "UNDO", false, 88, 178, 242);
       drawEdBtn(layout.btn_clear, "CLEAR", false, 240, 74, 72);
-      drawEdBtn(layout.btn_export_json, "EXPORT JSON", false, 92, 194, 126);
+      // Step 12: the footer carries EXPORT JSON (auto-save) and IMPORT JSON
+      // (one-click restore of the auto-saved scenario).
+      drawEdBtn(footer.export_json, "EXPORT JSON", false, 92, 194, 126);
+      drawEdBtn(footer.import_json, "IMPORT JSON", false, 92, 176, 226);
 
       char count_buf[64];
       std::snprintf(count_buf,
@@ -7488,9 +8408,147 @@ struct WebShooterApp {
   }
 
   /** Step 10/11 custom HUD overlay pass: Enemy ESP, Dev Sandbox, Weather, Hazards, Gunsmith, Map Editor. */
+  /**
+   * Step 12 HUD pass: tactical body-state badges (LEAN / PRONE / SLIDE / MOUNTED),
+   * the qualitative magazine check readout, the PostFX + acoustics + wetness strip,
+   * CAM/TUR hardware counters, and the centered dynamic raid-event banner.
+   */
+  void drawStep12Hud(fs::Ctx2D& g, int w, int h) {
+    const double fw = static_cast<double>(w);
+    const double fh = static_cast<double>(h);
+    const bool narrow = (w < 920);
+    const shooter::gameplay::TacticalMovementState& tst = tactical_move.state();
+
+    auto drawPill = [&](double x,
+                        double y,
+                        const std::string& label,
+                        int r,
+                        int gr,
+                        int b,
+                        bool filled) {
+      g.font("700 8.5px ui-monospace, monospace");
+      const double tw = g.measureText(label).width;
+      const double pill_w = tw + 14.0;
+      const double pill_h = 16.0;
+      g.fillStyle(filled ? rgbaCss(r, gr, b, 0.30) : "rgba(14, 19, 16, 0.86)");
+      g.beginPath();
+      g.roundRect(x, y, pill_w, pill_h, 3.5);
+      g.fill();
+      g.strokeStyle(rgbaCss(r, gr, b, 0.92));
+      g.lineWidth(1.1);
+      g.beginPath();
+      g.roundRect(x, y, pill_w, pill_h, 3.5);
+      g.stroke();
+      g.textAlign("left");
+      g.textBaseline("middle");
+      g.fillStyle(rgbaCss(r, gr, b, 0.99));
+      g.fillText(label, x + 7.0, y + pill_h * 0.5 + 0.5);
+      return pill_w;
+    };
+
+    // 1) Body-state badge row docked directly above the vitals panel.
+    {
+      const double vitals_ph = (w < 1020 || h < 560) ? 68.0 : 74.0;
+      const double by = std::max(12.0, fh - vitals_ph - 12.0 - 22.0);
+      double bx = 14.0;
+      if (tst.lean_amount < -0.12) {
+        bx += drawPill(bx, by, "[LEAN L]", 112, 196, 248, false) + 5.0;
+      }
+      if (tst.lean_amount > 0.12) {
+        bx += drawPill(bx, by, "[LEAN R]", 112, 196, 248, false) + 5.0;
+      }
+      if (tst.prone_active) {
+        bx += drawPill(bx, by, "[PRONE]", 176, 214, 130, false) + 5.0;
+      }
+      if (tst.sliding) {
+        bx += drawPill(bx, by, "[SLIDE]", 236, 188, 92, true) + 5.0;
+      }
+      if (tst.weapon_mounted) {
+        bx += drawPill(bx, by, "[MOUNTED -65%]", 216, 169, 72, true) + 5.0;
+      }
+
+      // 2) Qualitative Check-Mag readout, fading after the inspection animation.
+      const double mag_alpha = std::clamp(
+          mag_check_hold_s > 0.0 ? 1.0 : (1.0 - tst.check_mag_timer_s * 0.4), 0.0, 1.0);
+      if (mag_alpha > 0.02 && !tst.last_mag_label.empty()) {
+        const std::string mag_txt = "[MAG] " + tst.last_mag_label;
+        g.font("700 9px ui-monospace, monospace");
+        const double tw = g.measureText(mag_txt).width;
+        const double pw = tw + 18.0;
+        const double px = (fw - pw) * 0.5;
+        const double py = std::max(96.0, fh * 0.5 + 96.0);
+        g.fillStyle(rgbaCss(18, 24, 20, 0.90 * mag_alpha));
+        g.beginPath();
+        g.roundRect(px, py, pw, 19.0, 3.5);
+        g.fill();
+        g.strokeStyle(rgbaCss(216, 169, 72, 0.92 * mag_alpha));
+        g.lineWidth(1.1);
+        g.beginPath();
+        g.roundRect(px, py, pw, 19.0, 3.5);
+        g.stroke();
+        g.textAlign("center");
+        g.textBaseline("middle");
+        g.fillStyle(rgbaCss(246, 226, 168, 0.99 * mag_alpha));
+        g.fillText(mag_txt, px + pw * 0.5, py + 10.0, pw - 8.0);
+      }
+    }
+
+    // 3) Centered dynamic raid-event banner (airdrop, boss, GLB load, import).
+    if (raid_banner_timer_s > 0.0 && !raid_banner.empty()) {
+      const double fade = std::clamp(raid_banner_timer_s, 0.0, 1.0);
+      g.font("700 10px ui-monospace, monospace");
+      const double tw = g.measureText(raid_banner).width;
+      const double pw = std::min(fw - 32.0, std::max(240.0, tw + 28.0));
+      const double ph = 22.0;
+      const double px = (fw - pw) * 0.5;
+      const double py = 40.0;
+      g.fillStyle(rgbaCss(30, 22, 10, 0.86 * fade));
+      g.beginPath();
+      g.roundRect(px, py, pw, ph, 4.0);
+      g.fill();
+      g.strokeStyle(rgbaCss(232, 176, 84, 0.94 * fade));
+      g.lineWidth(1.3);
+      g.beginPath();
+      g.roundRect(px, py, pw, ph, 4.0);
+      g.stroke();
+      g.textAlign("center");
+      g.textBaseline("middle");
+      g.fillStyle(rgbaCss(250, 234, 186, 0.99 * fade));
+      g.fillText(raid_banner, px + pw * 0.5, py + ph * 0.5 + 0.5, pw - 12.0);
+    }
+
+    // 4) PostFX / acoustics / wetness / hardware counters along the bottom edge.
+    {
+      char strip[224];
+      std::snprintf(strip,
+                    sizeof(strip),
+                    "POSTFX %s | AC %s | WET %d%% | CAM %zu TUR %zu",
+                    postfx_ctrl.presetName(),
+                    acoustic_zone.label,
+                    static_cast<int>(std::lround(
+                        std::clamp(pe_scene.wetness_system.wetness(), 0.0, 1.0) * 100.0)),
+                    security_events.activeCameraCount(),
+                    security_events.activeTurretCount());
+      g.font("700 8px ui-monospace, monospace");
+      const double tw = g.measureText(strip).width;
+      const double pw = std::min(fw - 24.0, tw + 16.0);
+      const double px = narrow ? 12.0 : std::max(12.0, (fw - pw) * 0.5);
+      const double py = fh - 18.0;
+      g.fillStyle("rgba(12, 17, 14, 0.80)");
+      g.beginPath();
+      g.roundRect(px, py, pw, 14.0, 3.0);
+      g.fill();
+      g.textAlign("left");
+      g.textBaseline("middle");
+      g.fillStyle("rgba(186, 202, 176, 0.94)");
+      g.fillText(fitTextLabel(strip, narrow ? 46u : 74u), px + 8.0, py + 7.5);
+    }
+  }
+
   void drawCustomHud(fs::Ctx2D& g, int w, int h) {
     drawDevEspMarkers(g, w, h);
     drawStep11Hud(g, w, h);
+    drawStep12Hud(g, w, h);
     drawDevSandboxOverlay(g, w, h);
   }
 
@@ -7918,6 +8976,28 @@ struct WebShooterApp {
         shooter::gameplay::scenarioPropKindName(map_editor.activeBrush());
     hud_state.map_editor_count = map_editor.objectCount();
 
+    // Step 12: tactical movement, security hardware, Post-FX, acoustics and wetness.
+    {
+      const shooter::gameplay::TacticalMovementState& tst = tactical_move.state();
+      hud_state.lean_amount = std::clamp(tst.lean_amount, -1.0, 1.0);
+      hud_state.prone_active = tst.prone_active;
+      hud_state.slide_active = tst.sliding;
+      hud_state.weapon_mounted = tst.weapon_mounted;
+      hud_state.mag_check_text = tst.last_mag_label;
+      hud_state.mag_check_alpha = std::clamp(
+          mag_check_hold_s > 0.0 ? 1.0 : (1.0 - tst.check_mag_timer_s * 0.4), 0.0, 1.0);
+      hud_state.postfx_label = postfx_ctrl.presetName();
+      hud_state.acoustic_zone_label = acoustic_zone.label;
+      hud_state.surface_wetness = std::clamp(pe_scene.wetness_system.wetness(), 0.0, 1.0);
+      hud_state.raid_event_banner = (raid_banner_timer_s > 0.0) ? raid_banner : std::string();
+      hud_state.active_cameras = security_events.activeCameraCount();
+      hud_state.active_turrets = security_events.activeTurretCount();
+      hud_state.custom_glb_name = custom_glb_name;
+    }
+    if (raid_banner_timer_s > 0.0) {
+      raid_banner_timer_s = std::max(0.0, raid_banner_timer_s - dt_s);
+    }
+
     hud_state.step(dt_s);
     paintHud();
   }
@@ -8141,6 +9221,17 @@ struct WebShooterApp {
         const shooter::RayHit lhit = bvh.raycast(lq);
         vm.laser_beam_length_m = lhit.hit ? std::clamp(lhit.t, 0.3, 80.0) : 60.0;
       }
+      // Step 12: leaning off a parapet or bracing on it visibly steadies the gun.
+      {
+        const shooter::gameplay::TacticalMovementState& tst = tactical_move.state();
+        vm.sway_yaw_rad *= tst.mount_sway_mult;
+        vm.sway_pitch_rad *= tst.mount_sway_mult;
+        vm.look_lag_x *= tst.mount_sway_mult;
+        vm.look_lag_y *= tst.mount_sway_mult;
+        if (tst.sliding) {
+          vm.move_speed_norm = std::max(vm.move_speed_norm, 0.85);
+        }
+      }
       vm.in_safe_zone = hud_state.in_safe_zone;
       vm.gunsmith_inspect = gunsmith_inspect.active;
       vm.inspect_yaw_rad = gunsmith_inspect.orbit_yaw_rad;
@@ -8188,6 +9279,10 @@ struct WebShooterApp {
           tp.aiming_ads = ads_alpha >= 0.5;
           tp.visible = true;
           tp.action_anim = action_anim.state();
+          // Step 12: lean, slide and bipod flags drive the articulated rig pose.
+          tp.lean_amount = tactical_move.state().lean_amount;
+          tp.sliding = tactical_move.state().sliding;
+          tp.weapon_mounted = tactical_move.state().weapon_mounted;
           tp.carried_weapons = mount_loadout.entries();
           third_person_rig.update(tp, dt_s);
           third_person_sync_timer_s -= dt_s;
@@ -8196,14 +9291,23 @@ struct WebShooterApp {
             third_person_rig.syncGroundWeapons(ground_weapons, sim_time_s);
           }
         } else {
+          // Step 12: lean adds a lateral eye offset plus a camera Dutch roll.
+          const shooter::gameplay::TacticalMovementState& tst = tactical_move.state();
           pe_scene.camera->rotation.order(fs::Euler::YXZ);
           pe_scene.camera->rotation.set(
               static_cast<double>(active_pred.localPredictedState().pitch_rad) +
                   zeroing_pitch_offset_rad,
               static_cast<double>(active_pred.localPredictedState().yaw_rad),
-              fp_cam_roll_rad);
+              fp_cam_roll_rad + tst.lean_roll_rad);
           if (fp_cam_dip_m != 0.0) {
             pe_scene.camera->position.y += fp_cam_dip_m;
+          }
+          if (std::abs(tst.lean_eye_offset.x) > 1e-5 ||
+              std::abs(tst.lean_eye_offset.y) > 1e-5 ||
+              std::abs(tst.lean_eye_offset.z) > 1e-5) {
+            pe_scene.camera->position.x += static_cast<double>(tst.lean_eye_offset.x);
+            pe_scene.camera->position.y += static_cast<double>(tst.lean_eye_offset.y);
+            pe_scene.camera->position.z += static_cast<double>(tst.lean_eye_offset.z);
           }
           pe_scene.camera->updateMatrixWorld(true);
           weapon_viewmodel.update(*pe_scene.camera, vm, dt_s);
@@ -8276,8 +9380,19 @@ struct WebShooterApp {
       const double cam_aspect =
           (pe_scene.camera->aspect > 0.1) ? pe_scene.camera->aspect : 1.7778;
       portal_visibility = portal_culler.evaluateVisibility(eye, fwd, cam_fov_rad, cam_aspect);
+
+      // Step 12: classify the live acoustic zone (concrete garage vs open rooftop),
+      // trigger surface-aware footsteps, and advance PBR rain-wetness sheen.
+      const shooter::Vec3 ear_pos{latest_ch.position.x,
+                                  latest_ch.position.y + 1.62,
+                                  latest_ch.position.z};
+      updateAcousticZone(ear_pos);
+      stepFootstepAudio(latest_ch, scaled_dt);
+      pe_scene.updateSurfaceWetness(scaled_dt, weather.rainIntensity());
     }
     pe_scene.syncInteractiveWorld(interactive_world, sim_time_s);
+    // Step 12: power-linked CCTV cameras, auto turrets, airdrop and boss raid events.
+    stepSecurityAndEvents(dt_s);
 
     // Smooth squadmate patrol and squad coordinator member sync.
     squadmate_patrol_phase += dt_s * 0.65;
@@ -8321,7 +9436,35 @@ struct WebShooterApp {
     if (pe_scene.scene && pe_scene.camera) {
       // Step 10: refresh Enemy ESP X-ray capsules and projected markers for this frame.
       updateDevEnemyEsp();
-      renderer.render(*pe_scene.scene, *pe_scene.camera);
+      // Step 12: the Post-FX controller drives `renderer.lighting` tiers (CLASSIC /
+      // GI+BLOOM / ULTRA+FXAA) plus ACES exposure from weather, suppression and blast
+      // concussion, and the HDR GI pipeline renders the frame with the live sun rig.
+      fs::env::PostFxFrameParams fx{};
+      fx.dt_s = dt_s;
+      fx.base_exposure = 0.85;
+      fx.suppression_alpha = std::clamp(
+          tactical.suppressionAlpha() + hud_state.suppression_alpha * 0.5, 0.0, 1.0);
+      fx.concussion_alpha = std::clamp(tactical.flashAlpha(), 0.0, 1.0);
+      fx.lightning_flash = std::clamp(weather.lightningFlashAlpha(), 0.0, 1.0);
+      fx.rain_wetness = std::clamp(pe_scene.wetness_system.wetness(), 0.0, 1.0);
+      fx.nvg_active = nvg_enabled;
+      postfx_ctrl.applyToRenderer(renderer, fx);
+      renderer.toneMappingExposure = postfx_ctrl.effectiveExposure();
+
+      fs::Vector3 sun_dir(0.0, 1.0, 0.0);
+      fs::Color sun_color(1.0, 1.0, 1.0);
+      double sun_intensity = 1.0;
+      if (day_night.sun) {
+        const double elev = day_night.sunElevationDeg() * kPi / 180.0;
+        const double azim = day_night.sunAzimuthDeg() * kPi / 180.0;
+        sun_dir.set(std::cos(elev) * std::sin(azim),
+                    std::sin(elev),
+                    std::cos(elev) * std::cos(azim));
+        sun_color = day_night.sun->color;
+        sun_intensity = day_night.sun->intensity;
+      }
+      gi_pipeline.render(
+          renderer, *pe_scene.scene, *pe_scene.camera, sun_dir, sun_color, sun_intensity);
     }
 
     updateHudState(dt_s);
@@ -8503,6 +9646,8 @@ struct WebShooterApp {
     setupStep10DevArena(spawn_pos);
     // Step 11: spawn weather, portal culling, interactive doors/breakers/hazards, and editors.
     setupStep11World(spawn_pos);
+    // Step 12: PBR wetness, power-linked cameras/turrets, Post-FX and acoustics.
+    setupStep12Systems(spawn_pos);
     quest_journal.loadDefaultContracts();
     faction_rep.reset();
     syncStep9UiLists();
@@ -8561,10 +9706,17 @@ struct WebShooterApp {
   }
 };
 
+/**
+ * Live application handle used by the Step-12 `EMSCRIPTEN_KEEPALIVE` C exports so the
+ * browser frontend can drive `.glb` drops, scenario import, Post-FX and raid events.
+ */
+WebShooterApp* g_web_app = nullptr;
+
 }  // namespace
 
 int main() {
   static std::unique_ptr<WebShooterApp> app = std::make_unique<WebShooterApp>();
+  g_web_app = app.get();
   if (!app->init()) {
     return 1;
   }
@@ -8576,6 +9728,75 @@ int main() {
   // Compiled with -s EXIT_RUNTIME=0: returning from main() keeps the static
   // WebShooterApp and Progressive Engine requestAnimationFrame loop alive.
   return 0;
+}
+
+/**
+ * Step-12 WebAssembly bridge: builds a dropped `.glb` building into the live world.
+ * `data`/`size` are the raw GLB bytes, `filename` is the user-visible file name.
+ */
+SH_WASM_EXPORT int sh_load_custom_glb(const std::uint8_t* data,
+                                      int size,
+                                      const char* filename) {
+  if (g_web_app == nullptr || data == nullptr || size <= 0) {
+    return 0;
+  }
+  std::vector<std::uint8_t> bytes(data, data + static_cast<std::size_t>(size));
+  const std::string name =
+      (filename != nullptr) ? std::string(filename) : std::string();
+  g_web_app->loadCustomGlbBuilding(bytes, name);
+  return 1;
+}
+
+/** Step-12 WebAssembly bridge: imports a Scenario Editor 2.0 JSON document. */
+SH_WASM_EXPORT int sh_import_scenario_json(const char* json_str) {
+  if (g_web_app == nullptr || json_str == nullptr) {
+    return 0;
+  }
+  return g_web_app->importScenarioJsonLive(std::string(json_str)) ? 1 : 0;
+}
+
+/** Step-12 WebAssembly bridge: cycles Post-FX tiers exactly like the `F4` hotkey. */
+SH_WASM_EXPORT int sh_cycle_postfx() {
+  if (g_web_app == nullptr) {
+    return 0;
+  }
+  g_web_app->cyclePostFx();
+  return g_web_app->postFxPresetIndex();
+}
+
+/** Step-12 WebAssembly bridge: triggers the next dynamic raid event like `F8`. */
+SH_WASM_EXPORT int sh_trigger_raid_event() {
+  if (g_web_app == nullptr) {
+    return 0;
+  }
+  g_web_app->triggerRaidEvent();
+  return 1;
+}
+
+/** Step-12 WebAssembly bridge: exports and auto-saves the scenario JSON. */
+SH_WASM_EXPORT int sh_export_scenario_json() {
+  if (g_web_app == nullptr) {
+    return 0;
+  }
+  g_web_app->exportEditorJson();
+  return 1;
+}
+
+/** Step-12 WebAssembly bridge: restores the auto-saved scenario JSON. */
+SH_WASM_EXPORT int sh_import_saved_scenario_json() {
+  if (g_web_app == nullptr) {
+    return 0;
+  }
+  g_web_app->importScenarioJsonFromStorage();
+  return 1;
+}
+
+/** Step-12 WebAssembly bridge: returns the current Post-FX preset index. */
+SH_WASM_EXPORT int sh_postfx_preset_index() {
+  if (g_web_app == nullptr) {
+    return 0;
+  }
+  return g_web_app->postFxPresetIndex();
 }
 
 #else

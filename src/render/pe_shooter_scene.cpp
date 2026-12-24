@@ -2249,6 +2249,655 @@ void ShooterPeScene::syncInteractiveWorld(
   dynamic_group->updateMatrixWorld(true);
 }
 
+namespace {
+
+constexpr double kHalfPi = 0.5 * kPi;
+constexpr double kAirdropSmokeHeightM = 6.4;
+
+std::shared_ptr<fs::Mesh> makeSceneBoxMesh(const fs::Vector3& center,
+                                           const fs::Vector3& half_extents,
+                                           const fs::MaterialPtr& material,
+                                           const std::string& name,
+                                           bool cast_shadow = true) {
+  auto geometry = fs::boxGeometry(half_extents.x * 2.0,
+                                  half_extents.y * 2.0,
+                                  half_extents.z * 2.0);
+  auto mesh = fs::make<fs::Mesh>(geometry, material);
+  mesh->name = name;
+  mesh->position.copy(center);
+  mesh->castShadow = cast_shadow;
+  mesh->receiveShadow = false;
+  return mesh;
+}
+
+std::shared_ptr<fs::Mesh> makeSceneCylinderY(double radius_top,
+                                             double radius_bottom,
+                                             double height,
+                                             const fs::Vector3& center,
+                                             const fs::MaterialPtr& material,
+                                             const std::string& name,
+                                             int segments = 12) {
+  auto geometry =
+      fs::cylinderGeometry(radius_top, radius_bottom, height, segments, 1, false);
+  auto mesh = fs::make<fs::Mesh>(geometry, material);
+  mesh->name = name;
+  mesh->position.copy(center);
+  mesh->castShadow = true;
+  mesh->receiveShadow = false;
+  return mesh;
+}
+
+std::shared_ptr<fs::Mesh> makeSceneCylinderZ(double radius,
+                                             double length,
+                                             const fs::Vector3& center,
+                                             const fs::MaterialPtr& material,
+                                             const std::string& name,
+                                             int segments = 12) {
+  auto geometry = fs::cylinderGeometry(radius, radius, length, segments, 1, false);
+  auto mesh = fs::make<fs::Mesh>(geometry, material);
+  mesh->name = name;
+  mesh->position.copy(center);
+  mesh->rotation.set(kHalfPi, 0.0, 0.0);
+  mesh->castShadow = true;
+  mesh->receiveShadow = false;
+  return mesh;
+}
+
+std::shared_ptr<fs::Mesh> makeSceneSphere(double radius,
+                                          const fs::Vector3& center,
+                                          const fs::MaterialPtr& material,
+                                          const std::string& name,
+                                          int width_segments = 12,
+                                          int height_segments = 10) {
+  auto geometry = fs::sphereGeometry(radius, width_segments, height_segments);
+  auto mesh = fs::make<fs::Mesh>(geometry, material);
+  mesh->name = name;
+  mesh->position.copy(center);
+  mesh->castShadow = true;
+  mesh->receiveShadow = false;
+  return mesh;
+}
+
+/** Ceiling bracket (child 0) plus a pan/tilt head (child 1) carrying body, LED and vision cone. */
+std::shared_ptr<fs::Group> buildSecurityCameraGroup() {
+  auto group = fs::make<fs::Group>();
+  group->name = "security_camera_group";
+
+  auto mat_bracket = fs::phong({
+      .color = fs::Color(0x2c323b),
+      .specular = fs::Color(0x7d8794),
+      .shininess = 46.0,
+      .name = "camera_ceiling_bracket",
+  });
+  auto mat_body = fs::phong({
+      .color = fs::Color(0xd7dce3),
+      .specular = fs::Color(0xf2f6fb),
+      .shininess = 64.0,
+      .name = "camera_body_shell",
+  });
+  auto mat_lens = fs::phong({
+      .color = fs::Color(0x11161d),
+      .specular = fs::Color(0x8fa8c8),
+      .shininess = 96.0,
+      .name = "camera_lens_glass",
+  });
+  auto mat_led = fs::basic({
+      .color = fs::Color(0x22e06c),
+      .fog = false,
+      .name = "camera_status_led",
+  });
+  auto mat_cone = fs::basic({
+      .color = fs::Color(0x35d07a),
+      .transparent = true,
+      .opacity = 0.10,
+      .side = fs::Side::Double,
+      .depthWrite = false,
+      .fog = false,
+      .blending = fs::Blending::Additive,
+      .name = "camera_vision_cone",
+  });
+
+  // 0) Ceiling mount plate, drop arm and pivot collar.
+  auto bracket = fs::make<fs::Group>();
+  bracket->name = "camera_ceiling_bracket";
+  bracket->add(
+      makeSceneBoxMesh({0.0, 0.02, 0.0}, {0.17, 0.025, 0.17}, mat_bracket,
+                       "camera_mount_plate"),
+      makeSceneCylinderY(0.032, 0.032, 0.26, {0.0, -0.13, 0.0}, mat_bracket,
+                         "camera_drop_arm", 10),
+      makeSceneCylinderY(0.085, 0.085, 0.05, {0.0, -0.27, 0.0}, mat_bracket,
+                         "camera_pivot_collar", 12));
+  group->add(bracket);
+
+  // 1) Pan/tilt head: ball joint, housing, lens hood, glass, LED and vision cone.
+  auto head = fs::make<fs::Group>();
+  head->name = "camera_head";
+  head->position.set(0.0, -0.30, 0.0);
+  head->rotation.order(fs::Euler::YXZ);
+  head->add(
+      makeSceneSphere(0.048, {0.0, 0.0, 0.0}, mat_bracket, "camera_ball_joint", 10, 8),
+      makeSceneBoxMesh({0.0, -0.02, -0.10}, {0.11, 0.085, 0.17}, mat_body,
+                       "camera_housing"),
+      makeSceneCylinderZ(0.072, 0.10, {0.0, -0.02, -0.30}, mat_body,
+                         "camera_lens_hood", 12),
+      makeSceneCylinderZ(0.056, 0.03, {0.0, -0.02, -0.355}, mat_lens,
+                         "camera_lens_glass", 12));
+  auto led = makeSceneSphere(0.026, {0.085, 0.055, -0.16}, mat_led,
+                             "camera_status_led", 10, 8);
+  led->castShadow = false;
+  head->add(led);
+
+  // Unit cone baked so its apex sits at the head origin and it opens along -Z.
+  auto cone_geometry = fs::coneGeometry(1.0, 1.0, 22, 1, true);
+  cone_geometry->rotateX(kHalfPi);
+  cone_geometry->translate(0.0, 0.0, -0.5);
+  auto cone = fs::make<fs::Mesh>(cone_geometry, mat_cone);
+  cone->name = "camera_vision_cone";
+  cone->position.set(0.0, -0.02, 0.0);
+  cone->castShadow = false;
+  cone->receiveShadow = false;
+  head->add(cone);
+
+  group->add(head);
+  return group;
+}
+
+/** Heavy tripod base (child 0) plus a rotating armored head (child 1) with twin barrels. */
+std::shared_ptr<fs::Group> buildAutoTurretGroup() {
+  auto group = fs::make<fs::Group>();
+  group->name = "auto_turret_group";
+
+  auto mat_frame = fs::phong({
+      .color = fs::Color(0x39424d),
+      .specular = fs::Color(0x9aa6b3),
+      .shininess = 52.0,
+      .name = "turret_tripod_frame",
+  });
+  auto mat_armor = fs::phong({
+      .color = fs::Color(0x2b3138),
+      .specular = fs::Color(0xa7b3c2),
+      .shininess = 72.0,
+      .name = "turret_armored_housing",
+  });
+  auto mat_barrel = fs::phong({
+      .color = fs::Color(0x15181d),
+      .specular = fs::Color(0x8b97a6),
+      .shininess = 88.0,
+      .name = "turret_twin_barrels",
+  });
+  auto mat_targeter = fs::basic({
+      .color = fs::Color(0xffb020),
+      .fog = false,
+      .name = "turret_targeter_led",
+  });
+
+  // 0) Heavy tripod base: ground plate, pedestal and three splayed legs.
+  auto base = fs::make<fs::Group>();
+  base->name = "turret_tripod_base";
+  base->add(
+      makeSceneCylinderY(0.34, 0.40, 0.12, {0.0, 0.06, 0.0}, mat_frame,
+                         "turret_base_plate", 16),
+      makeSceneCylinderY(0.11, 0.16, 0.56, {0.0, 0.40, 0.0}, mat_frame,
+                         "turret_pedestal", 12));
+  for (int i = 0; i < 3; ++i) {
+    auto leg_root = fs::make<fs::Group>();
+    leg_root->name = "turret_leg_root_" + std::to_string(i);
+    leg_root->rotation.set(0.0, 2.0943951023931953 * static_cast<double>(i) + 0.35, 0.0);
+    auto leg = makeSceneCylinderY(0.040, 0.055, 0.86, {0.0, 0.34, 0.30}, mat_frame,
+                                  "turret_tripod_leg_" + std::to_string(i), 8);
+    leg->rotation.set(-0.62, 0.0, 0.0);
+    auto foot = makeSceneBoxMesh({0.0, 0.03, 0.60}, {0.10, 0.03, 0.14}, mat_armor,
+                                 "turret_tripod_foot_" + std::to_string(i));
+    leg_root->add(leg, foot);
+    base->add(leg_root);
+  }
+  group->add(base);
+
+  // 1) Rotating head: yaw ring, armored housing, ammo feed, twin barrels and targeter LED.
+  auto head = fs::make<fs::Group>();
+  head->name = "turret_head";
+  head->position.set(0.0, 0.72, 0.0);
+  head->rotation.order(fs::Euler::YXZ);
+  head->add(
+      makeSceneCylinderY(0.16, 0.19, 0.10, {0.0, -0.05, 0.0}, mat_frame,
+                         "turret_yaw_ring", 14),
+      makeSceneBoxMesh({0.0, 0.10, 0.02}, {0.24, 0.16, 0.26}, mat_armor,
+                       "turret_armored_housing"),
+      makeSceneBoxMesh({0.0, 0.235, 0.10}, {0.17, 0.05, 0.15}, mat_armor,
+                       "turret_ammo_feed"));
+  const double barrel_xs[2] = {-0.095, 0.095};
+  for (int i = 0; i < 2; ++i) {
+    head->add(
+        makeSceneCylinderZ(0.043, 0.60, {barrel_xs[i], 0.10, -0.52}, mat_barrel,
+                           "turret_barrel_" + std::to_string(i), 10),
+        makeSceneCylinderZ(0.057, 0.07, {barrel_xs[i], 0.10, -0.845}, mat_barrel,
+                           "turret_muzzle_ring_" + std::to_string(i), 10));
+  }
+  auto targeter = makeSceneSphere(0.030, {0.0, 0.235, -0.22}, mat_targeter,
+                                  "turret_targeter_led", 10, 8);
+  targeter->castShadow = false;
+  head->add(targeter);
+  group->add(head);
+  return group;
+}
+
+/** Military drop pallet (child 0) and parachute canopy (child 1, hidden after landing). */
+std::shared_ptr<fs::Group> buildAirdropCrateGroup() {
+  auto group = fs::make<fs::Group>();
+  group->name = "airdrop_crate_group";
+
+  auto mat_pallet = fs::lambert({
+      .color = fs::Color(0x4a3b28),
+      .name = "airdrop_wood_pallet",
+  });
+  auto mat_crate = fs::lambert({
+      .color = fs::Color(0x4e5a34),
+      .name = "airdrop_olive_canvas",
+  });
+  auto mat_orange = fs::lambert({
+      .color = fs::Color(0xd2691e),
+      .name = "airdrop_orange_band",
+  });
+  auto mat_metal = fs::phong({
+      .color = fs::Color(0x6a7078),
+      .specular = fs::Color(0xc9d2dc),
+      .shininess = 58.0,
+      .name = "airdrop_steel_banding",
+  });
+  auto mat_chute = fs::lambert({
+      .color = fs::Color(0xe8e2d4),
+      .transparent = true,
+      .opacity = 0.94,
+      .side = fs::Side::Double,
+      .name = "airdrop_parachute_canopy",
+  });
+  auto mat_cord = fs::lambert({
+      .color = fs::Color(0x9aa0a6),
+      .name = "airdrop_parachute_cord",
+  });
+
+  // 0) Drop pallet, olive crate body, orange ID bands and steel lid rim.
+  auto body = fs::make<fs::Group>();
+  body->name = "airdrop_crate_body";
+  body->add(
+      makeSceneBoxMesh({0.0, 0.07, 0.0}, {0.78, 0.07, 0.78}, mat_pallet,
+                       "airdrop_drop_pallet"),
+      makeSceneBoxMesh({0.0, 0.58, 0.0}, {0.52, 0.44, 0.52}, mat_crate,
+                       "airdrop_crate_box"),
+      makeSceneBoxMesh({0.0, 0.30, 0.0}, {0.535, 0.05, 0.535}, mat_orange,
+                       "airdrop_orange_band_low"),
+      makeSceneBoxMesh({0.0, 0.58, 0.0}, {0.545, 0.07, 0.545}, mat_orange,
+                       "airdrop_orange_band_mid"),
+      makeSceneBoxMesh({0.0, 0.86, 0.0}, {0.535, 0.05, 0.535}, mat_orange,
+                       "airdrop_orange_band_high"),
+      makeSceneBoxMesh({0.0, 1.03, 0.0}, {0.56, 0.03, 0.56}, mat_metal,
+                       "airdrop_lid_rim"));
+  group->add(body);
+
+  // 1) Parachute canopy with four shroud lines down to the crate corners.
+  auto chute = fs::make<fs::Group>();
+  chute->name = "airdrop_parachute";
+  chute->position.set(0.0, 4.36, 0.0);
+  auto canopy = fs::make<fs::Mesh>(
+      fs::sphereGeometry(2.30, 22, 12, 0.0, kPi * 2.0, 0.0, kHalfPi), mat_chute);
+  canopy->name = "airdrop_canopy";
+  canopy->castShadow = true;
+  canopy->receiveShadow = false;
+  chute->add(canopy);
+  const double anchor_xz[4][2] = {{-0.62, -0.62}, {0.62, -0.62}, {0.62, 0.62}, {-0.62, 0.62}};
+  for (int i = 0; i < 4; ++i) {
+    chute->add(makeSceneCylinderY(0.012, 0.012, 3.40,
+                                  {anchor_xz[i][0], -1.68, anchor_xz[i][1]}, mat_cord,
+                                  "airdrop_shroud_" + std::to_string(i), 6));
+  }
+  group->add(chute);
+
+  return group;
+}
+
+/** Tall translucent orange smoke beacon column marked from the landed crate. */
+std::shared_ptr<fs::Mesh> buildAirdropSmokeColumn() {
+  auto material = fs::basic({
+      .color = fs::Color(0xf97316),
+      .transparent = true,
+      .opacity = 0.32,
+      .side = fs::Side::Double,
+      .depthWrite = false,
+      .fog = false,
+      .name = "airdrop_smoke_beacon",
+  });
+  auto mesh = fs::make<fs::Mesh>(
+      fs::cylinderGeometry(0.45, 0.85, kAirdropSmokeHeightM, 18, 1, true), material);
+  mesh->name = "airdrop_smoke_beacon";
+  mesh->castShadow = false;
+  mesh->receiveShadow = false;
+  return mesh;
+}
+
+}  // namespace
+
+void ShooterPeScene::syncSecurityAndEvents(
+    const gameplay::SecurityAndEventsSystem& sec, double elapsed_s) {
+  if (!scene || !dynamic_group) {
+    return;
+  }
+
+  const double now_s = std::isfinite(elapsed_s) ? elapsed_s : 0.0;
+
+  // 1) Ceiling security cameras: bracket, pan/tilt head, status LED and sweeping cone.
+  {
+    const auto& cameras = sec.cameras();
+    if (camera_groups.size() != cameras.size()) {
+      for (auto& existing : camera_groups) {
+        if (existing) {
+          existing->removeFromParent();
+        }
+      }
+      camera_groups.clear();
+      camera_groups.reserve(cameras.size());
+      for (std::size_t i = 0; i < cameras.size(); ++i) {
+        auto group = buildSecurityCameraGroup();
+        group->name = "security_camera_" + std::to_string(i);
+        dynamic_group->add(group);
+        camera_groups.push_back(std::move(group));
+      }
+    }
+
+    for (std::size_t i = 0; i < cameras.size(); ++i) {
+      const gameplay::SecurityCamera& cam = cameras[i];
+      auto& group = camera_groups[i];
+      if (!group) {
+        continue;
+      }
+
+      const bool online = cam.powered && !cam.destroyed;
+
+      group->visible = true;
+      group->position.set(cam.mount_pos.x, cam.mount_pos.y, cam.mount_pos.z);
+      group->rotation.set(0.0, 0.0, 0.0);
+      group->scale.set(1.0, 1.0, 1.0);
+      group->userData["camera_id"] = static_cast<double>(cam.camera_id);
+      group->userData["floor_index"] = static_cast<double>(cam.floor_index);
+      group->userData["destroyed"] = cam.destroyed ? 1.0 : 0.0;
+      group->userData["powered"] = cam.powered ? 1.0 : 0.0;
+      group->userData["alerted"] = cam.alerted ? 1.0 : 0.0;
+      group->userData["alert_level"] = cam.alert_level;
+      group->userData["current_yaw_rad"] = cam.current_yaw_rad;
+      group->userData["pitch_down_rad"] = cam.pitch_down_rad;
+      group->userData["detection_range_m"] = cam.detection_range_m;
+      group->userData["cone_half_angle_rad"] = cam.cone_half_angle_rad;
+
+      if (group->children.size() < 2u || !group->children[1]) {
+        continue;
+      }
+      fs::Object3D& head = *group->children[1];
+      head.position.set(0.0, -0.30, 0.0);
+      head.rotation.set(std::clamp(cam.pitch_down_rad, -1.15, 0.45),
+                        cam.current_yaw_rad, 0.0);
+      head.userData["yaw_rad"] = cam.current_yaw_rad;
+      head.userData["pitch_rad"] = cam.pitch_down_rad;
+      head.userData["powered"] = cam.powered ? 1.0 : 0.0;
+
+      std::uint32_t led_hex = 0x2b3038u;
+      std::uint32_t cone_hex = 0x35d07au;
+      double cone_opacity = 0.0;
+      if (online) {
+        if (cam.alerted) {
+          const double pulse =
+              0.5 + 0.5 * std::sin(now_s * 11.0 + static_cast<double>(cam.camera_id) * 1.7);
+          led_hex = 0xff2d2du;
+          cone_hex = 0xff3b30u;
+          cone_opacity = 0.10 + 0.12 * pulse;
+        } else {
+          led_hex = 0x22e06cu;
+          cone_hex = 0x35d07au;
+          cone_opacity =
+              0.09 + 0.02 * std::sin(now_s * 2.2 + static_cast<double>(cam.camera_id));
+        }
+      }
+
+      // Head children: 0 ball joint, 1 housing, 2 hood, 3 glass, 4 LED, 5 vision cone.
+      if (head.children.size() >= 6u) {
+        if (auto led = std::dynamic_pointer_cast<fs::Mesh>(head.children[4])) {
+          if (led->material) {
+            led->material->color.setHex(led_hex);
+            led->material->opacity = online ? 1.0 : 0.55;
+          }
+        }
+        if (auto cone = std::dynamic_pointer_cast<fs::Mesh>(head.children[5])) {
+          const double range_m = std::max(1.0, cam.detection_range_m);
+          const double half_angle =
+              std::clamp(cam.cone_half_angle_rad, 0.05, 1.20);
+          const double base_radius_m =
+              std::max(0.35, std::tan(half_angle) * range_m);
+          cone->visible = online;
+          cone->position.set(0.0, -0.02, 0.0);
+          cone->scale.set(base_radius_m, base_radius_m, range_m);
+          if (cone->material) {
+            cone->material->color.setHex(cone_hex);
+            cone->material->opacity = cone_opacity;
+          }
+        }
+      }
+    }
+  }
+
+  // 2) Auto turrets: heavy tripod, rotating armored head, twin barrels and targeter LED.
+  {
+    const auto& turrets = sec.turrets();
+    if (turret_groups.size() != turrets.size()) {
+      for (auto& existing : turret_groups) {
+        if (existing) {
+          existing->removeFromParent();
+        }
+      }
+      turret_groups.clear();
+      turret_groups.reserve(turrets.size());
+      for (std::size_t i = 0; i < turrets.size(); ++i) {
+        auto group = buildAutoTurretGroup();
+        group->name = "auto_turret_" + std::to_string(i);
+        dynamic_group->add(group);
+        turret_groups.push_back(std::move(group));
+      }
+    }
+
+    for (std::size_t i = 0; i < turrets.size(); ++i) {
+      const gameplay::AutoTurret& turret = turrets[i];
+      auto& group = turret_groups[i];
+      if (!group) {
+        continue;
+      }
+
+      const bool online = turret.powered && !turret.destroyed;
+
+      group->visible = true;
+      group->position.set(turret.base_pos.x, turret.base_pos.y, turret.base_pos.z);
+      group->rotation.set(0.0, 0.0, 0.0);
+      group->scale.set(1.0, 1.0, 1.0);
+      group->userData["turret_id"] = static_cast<double>(turret.turret_id);
+      group->userData["floor_index"] = static_cast<double>(turret.floor_index);
+      group->userData["destroyed"] = turret.destroyed ? 1.0 : 0.0;
+      group->userData["powered"] = turret.powered ? 1.0 : 0.0;
+      group->userData["locked_on"] = turret.locked_on ? 1.0 : 0.0;
+      group->userData["yaw_rad"] = turret.yaw_rad;
+      group->userData["pitch_rad"] = turret.pitch_rad;
+      group->userData["range_m"] = turret.range_m;
+
+      if (group->children.size() < 2u || !group->children[1]) {
+        continue;
+      }
+      fs::Object3D& head = *group->children[1];
+      head.position.set(0.0, 0.72, 0.0);
+      if (online) {
+        head.rotation.set(std::clamp(turret.pitch_rad, -0.75, 0.75), turret.yaw_rad, 0.0);
+      } else {
+        // Unpowered or wrecked turrets droop their barrels onto the deck.
+        head.rotation.set(-0.55, turret.yaw_rad, 0.0);
+      }
+      head.userData["locked_on"] = turret.locked_on ? 1.0 : 0.0;
+      head.userData["powered"] = turret.powered ? 1.0 : 0.0;
+      head.userData["destroyed"] = turret.destroyed ? 1.0 : 0.0;
+
+      std::uint32_t led_hex = 0x33383fu;
+      double led_scale = 1.0;
+      if (online) {
+        if (turret.locked_on) {
+          const double blink = 0.5 + 0.5 * std::sin(now_s * 18.0);
+          led_hex = 0xff1a1au;
+          led_scale = 1.15 + 0.35 * blink;
+        } else {
+          led_hex = 0xffb020u;
+          led_scale = 1.0 + 0.10 * std::sin(now_s * 3.4);
+        }
+      }
+
+      // Head children: 0 yaw ring, 1 housing, 2 ammo feed, 3-6 barrels/muzzles, 7 targeter.
+      if (head.children.size() >= 8u) {
+        if (auto targeter = std::dynamic_pointer_cast<fs::Mesh>(head.children[7])) {
+          targeter->scale.set(led_scale, led_scale, led_scale);
+          if (targeter->material) {
+            targeter->material->color.setHex(led_hex);
+            targeter->material->opacity = online ? 1.0 : 0.5;
+          }
+        }
+      }
+    }
+  }
+
+  // 3) Rooftop airdrop: descending pallet with a parachute, then a smoke beacon.
+  {
+    const gameplay::AirdropSupplyEvent& drop = sec.airdrop();
+    if (drop.active) {
+      if (!airdrop_group) {
+        airdrop_group = buildAirdropCrateGroup();
+        dynamic_group->add(airdrop_group);
+      }
+      airdrop_group->visible = true;
+      airdrop_group->position.set(drop.position.x, drop.position.y, drop.position.z);
+      const double chute_yaw = 0.42 * std::sin(now_s * 0.55);
+      if (drop.landed) {
+        airdrop_group->rotation.set(0.0, chute_yaw, 0.0);
+      } else {
+        airdrop_group->rotation.set(0.055 * std::sin(now_s * 1.35 + 0.7),
+                                    chute_yaw,
+                                    0.050 * std::cos(now_s * 1.70));
+      }
+      airdrop_group->userData["drop_id"] = static_cast<double>(drop.drop_id);
+      airdrop_group->userData["landed"] = drop.landed ? 1.0 : 0.0;
+      airdrop_group->userData["looted"] = drop.looted ? 1.0 : 0.0;
+      airdrop_group->userData["smoke_remaining_s"] = drop.smoke_remaining_s;
+
+      if (airdrop_group->children.size() >= 2u && airdrop_group->children[1]) {
+        airdrop_group->children[1]->visible = !drop.landed;
+        airdrop_group->children[1]->userData["landed"] = drop.landed ? 1.0 : 0.0;
+      }
+
+      if (!airdrop_smoke_mesh) {
+        airdrop_smoke_mesh = buildAirdropSmokeColumn();
+        dynamic_group->add(airdrop_smoke_mesh);
+      }
+      const bool smoke_active =
+          drop.landed && !drop.looted && drop.smoke_remaining_s > 0.0;
+      airdrop_smoke_mesh->visible = smoke_active;
+      airdrop_smoke_mesh->userData["drop_id"] = static_cast<double>(drop.drop_id);
+      airdrop_smoke_mesh->userData["smoke_remaining_s"] = drop.smoke_remaining_s;
+      if (smoke_active) {
+        const double ground_y =
+            std::isfinite(drop.ground_y) ? drop.ground_y : drop.position.y;
+        const double sway_x =
+            0.28 * std::sin(now_s * 1.05) + 0.12 * std::sin(now_s * 2.30 + 1.1);
+        const double sway_z = 0.18 * std::cos(now_s * 0.90);
+        airdrop_smoke_mesh->position.set(drop.position.x + sway_x,
+                                         ground_y + kAirdropSmokeHeightM * 0.5,
+                                         drop.position.z + sway_z);
+        airdrop_smoke_mesh->rotation.set(0.0, now_s * 0.55, 0.085 * std::sin(now_s * 1.40));
+        const double pulse = 0.90 + 0.10 * std::sin(now_s * 2.60);
+        airdrop_smoke_mesh->scale.set(pulse, 1.0, pulse);
+        const double fade = std::clamp(drop.smoke_remaining_s / 6.0, 0.30, 1.0);
+        if (airdrop_smoke_mesh->material) {
+          airdrop_smoke_mesh->material->opacity = 0.10 + 0.26 * fade;
+        }
+      }
+    } else {
+      if (airdrop_group) {
+        airdrop_group->visible = false;
+      }
+      if (airdrop_smoke_mesh) {
+        airdrop_smoke_mesh->visible = false;
+      }
+    }
+  }
+
+  dynamic_group->updateMatrixWorld(true);
+}
+
+std::size_t ShooterPeScene::initWetnessSurfaces(bool attach_micro_relief) {
+  wetness_system.clear();
+  if (!scene) {
+    return 0;
+  }
+
+  auto lowerCopy = [](std::string value) {
+    for (char& c : value) {
+      c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    return value;
+  };
+
+  // Dynamic entities (characters, tracers, UI markers, VFX) must never be darkened as
+  // if they were static wet concrete, so the `dynamic_group` subtree plus the VFX and
+  // character rig roots are skipped entirely.
+  auto insideDynamicSubtrees = [&](const fs::Object3D& obj) {
+    for (const fs::Object3D* node = &obj; node != nullptr; node = node->parent) {
+      if (dynamic_group && node == dynamic_group.get()) {
+        return true;
+      }
+      const std::string& node_name = node->name;
+      if (node_name == "combat_vfx_group" ||
+          node_name == "third_person_operator_root" ||
+          node_name == "third_person_world_props" ||
+          node_name.rfind("weapon_viewmodel", 0) == 0) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  scene->traverse([&](fs::Object3D& obj) {
+    if (!obj.isMesh() || !obj.visible || insideDynamicSubtrees(obj)) {
+      return;
+    }
+    auto* mesh = dynamic_cast<fs::Mesh*>(&obj);
+    if (!mesh || !mesh->material) {
+      return;
+    }
+    if (obj.type == fs::ObjectType::SkinnedMesh) {
+      return;
+    }
+    const fs::MaterialPtr& material = mesh->material;
+    if (material->transparent ||
+        (material->type != fs::MaterialType::Lambert &&
+         material->type != fs::MaterialType::Phong)) {
+      return;
+    }
+    const std::string mesh_name = lowerCopy(mesh->name);
+    const bool metal_like = mesh_name.find("steel") != std::string::npos ||
+                            mesh_name.find("metal") != std::string::npos ||
+                            mesh_name.find("rail") != std::string::npos ||
+                            mesh_name.find("plate") != std::string::npos;
+    const double porosity = metal_like ? 0.30 : 0.86;
+    const double max_shininess = metal_like ? 120.0 : 165.0;
+    wetness_system.registerMaterial(material, porosity, max_shininess,
+                                    attach_micro_relief);
+  });
+
+  return wetness_system.trackedMaterialCount();
+}
+
+void ShooterPeScene::updateSurfaceWetness(double dt_s, double rain_intensity) {
+  wetness_system.update(dt_s, rain_intensity);
+}
+
 void ShooterPeScene::syncRemotePlayers3P(
     const std::vector<net::ReplicatedEntityState>& remotes,
     EntityId local_id,
@@ -2423,17 +3072,35 @@ void ShooterPeScene::processCombatEvents(
     const spatial::Bvh3D& bvh,
     const Vec3& listener_pos,
     const Vec3& listener_fwd,
-    fs::audio::SpatialAudioEngine* audio) {
+    fs::audio::SpatialAudioEngine* audio,
+    double indoor_reverb_factor,
+    const std::vector<fs::audio::AcousticDoorObstacle>* door_obstacles) {
   (void)listener_fwd;
   const bool audio_ready = (audio != nullptr && audio->initialized());
-  const double indoor_factor =
-      computeIndoorReverbFactor(bvh, listener_pos);
+  double indoor_factor = std::clamp(indoor_reverb_factor, 0.0, 1.0);
+  if (indoor_factor <= 0.0) {
+    // No live acoustic-zone profile was supplied: fall back to the BVH overhead and
+    // corridor probe so legacy call sites keep their concrete-garage reverb send.
+    indoor_factor = computeIndoorReverbFactor(bvh, listener_pos);
+  }
+
+  // Closed doors between a source and the listener muffle the dry signal on top of
+  // the BVH wall occlusion, so a shot fired behind a shut door reads as occluded.
+  auto doorOcclusionFor = [&](const Vec3& source_pos) -> double {
+    if (door_obstacles == nullptr || door_obstacles->empty()) {
+      return 0.0;
+    }
+    const fs::Vector3 src{source_pos.x, source_pos.y, source_pos.z};
+    const fs::Vector3 listener{listener_pos.x, listener_pos.y, listener_pos.z};
+    return fs::audio::evaluateDoorAcousticOcclusion(src, listener, *door_obstacles);
+  };
 
   // 1) Muzzle flashes, sparks, ejected brass casings, and gunshot / shell audio.
   for (const auto& shot : shots) {
     vfx.spawnMuzzleFlash(shot.muzzle_pos, shot.dir);
     if (audio_ready) {
-      const double occ = computeWallOcclusion(bvh, listener_pos, shot.muzzle_pos);
+      const double wall_occ = computeWallOcclusion(bvh, listener_pos, shot.muzzle_pos);
+      const double occ = std::clamp(wall_occ + doorOcclusionFor(shot.muzzle_pos), 0.0, 0.96);
       const double dist = distance(listener_pos, shot.muzzle_pos);
       fs::audio::SpatialSourceParams gun{};
       gun.position = fs::Vector3(shot.muzzle_pos.x, shot.muzzle_pos.y, shot.muzzle_pos.z);
@@ -2452,7 +3119,7 @@ void ShooterPeScene::processCombatEvents(
       shell.gain = 0.55;
       shell.refDistance = 1.5;
       shell.maxDistance = 40.0;
-      shell.occlusion = 0.0;
+      shell.occlusion = occ;
       shell.indoorFactor = indoor_factor;
       shell.enableDoppler = false;
       audio->playClip3D("shell_casing", shell);
@@ -2495,13 +3162,14 @@ void ShooterPeScene::processCombatEvents(
       vfx.spawnRicochet(imp.point, imp.normal, imp.material);
     }
     if (audio_ready) {
-      const double occ = computeWallOcclusion(bvh, listener_pos, imp.point);
+      const double wall_occ = computeWallOcclusion(bvh, listener_pos, imp.point);
       fs::audio::SpatialSourceParams hit{};
       hit.position = fs::Vector3(imp.point.x, imp.point.y, imp.point.z);
       hit.gain = 0.9;
       hit.refDistance = 2.5;
       hit.maxDistance = 120.0;
-      hit.occlusion = occ;
+      hit.occlusion =
+          std::clamp(wall_occ + doorOcclusionFor(imp.point), 0.0, 0.96);
       hit.indoorFactor = indoor_factor;
       audio->playClip3D(impactClipForMaterial(imp.material), hit);
     }
@@ -2511,13 +3179,14 @@ void ShooterPeScene::processCombatEvents(
   for (const auto& det : detonations) {
     vfx.spawnExplosion(det.position, det.blast_radius_m);
     if (audio_ready) {
-      const double occ = computeWallOcclusion(bvh, listener_pos, det.position);
+      const double wall_occ = computeWallOcclusion(bvh, listener_pos, det.position);
       fs::audio::SpatialSourceParams exp{};
       exp.position = fs::Vector3(det.position.x, det.position.y, det.position.z);
       exp.gain = 1.45;
       exp.refDistance = 5.0;
       exp.maxDistance = 220.0;
-      exp.occlusion = occ;
+      exp.occlusion =
+          std::clamp(wall_occ + doorOcclusionFor(det.position), 0.0, 0.96);
       exp.indoorFactor = std::max(indoor_factor, 0.65);
       exp.enableSpeedOfSoundDelay = true;
       audio->playClip3D("explosion", exp);
@@ -2535,7 +3204,9 @@ void ShooterPeScene::processCombatEvents(
     const spatial::Bvh3D& bvh,
     const Vec3& listener_pos,
     const Vec3& listener_fwd,
-    fs::audio::SpatialAudioEngine* audio) {
+    fs::audio::SpatialAudioEngine* audio,
+    double indoor_reverb_factor,
+    const std::vector<fs::audio::AcousticDoorObstacle>* door_obstacles) {
   std::vector<net::ShotFiredNetEvent> converted;
   converted.reserve(shots.size());
   for (const auto& s : shots) {
@@ -2546,8 +3217,16 @@ void ShooterPeScene::processCombatEvents(
         .dir = s.dir,
     });
   }
-  processCombatEvents(
-      converted, tracers, impacts, detonations, bvh, listener_pos, listener_fwd, audio);
+  processCombatEvents(converted,
+                      tracers,
+                      impacts,
+                      detonations,
+                      bvh,
+                      listener_pos,
+                      listener_fwd,
+                      audio,
+                      indoor_reverb_factor,
+                      door_obstacles);
 }
 
 void ShooterPeScene::syncFromRemoteEntities(const net::PredictedClient& client,

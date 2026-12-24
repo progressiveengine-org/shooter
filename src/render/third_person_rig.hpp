@@ -29,6 +29,9 @@ struct ThirdPersonPoseInput {
   bool grounded = true;
   bool aiming_ads = false;
   bool visible = false;
+  double lean_amount = 0.0;      // [-1 left .. +1 right] lateral torso/head lean
+  bool sliding = false;
+  bool weapon_mounted = false;
   gameplay::CharacterActionAnimState action_anim{};
   std::vector<gameplay::CarriedWeaponEntry> carried_weapons;
 };

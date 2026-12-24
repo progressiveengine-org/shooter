@@ -6,6 +6,15 @@
 #include <vector>
 
 #include "core/shooter_types.hpp"
+#include "gameplay/dev_sandbox_and_anim.hpp"
+
+#ifndef SH_HAS_BODY_SIMULATOR
+#define SH_HAS_BODY_SIMULATOR 0
+#endif
+
+#ifndef SH_HAS_MATERIAL_SIMULATOR
+#define SH_HAS_MATERIAL_SIMULATOR 0
+#endif
 
 #if SH_HAS_PROGRESSIVE_ENGINE
 #include "engine/skinning.h"
@@ -67,6 +76,15 @@ class BodySimRigAdapter final : public ICharacterProxy {
   [[nodiscard]] std::array<Vec3, ArticulatedPose20::kJointCount> computeJointPositions(
       const CharacterProxyState& state) const noexcept;
 
+  /**
+   * Computes world-space anchor position for a `WeaponMountSlot` (ActiveHands,
+   * BackLeft, BackRight, BackpackSide, ChestRig) directly from the 20-joint skeleton
+   * so `body-simulator` rigs and `shooter` holsters share one exact contract.
+   */
+  [[nodiscard]] Vec3 computeWeaponMountWorldPos(
+      const CharacterProxyState& state,
+      gameplay::WeaponMountSlot slot) const noexcept;
+
   void buildHitboxes(const CharacterProxyState& state,
                      std::vector<HitboxCapsule>& out_capsules) const override;
   [[nodiscard]] Vec3 eyePosition(const CharacterProxyState& state) const noexcept override;
@@ -82,5 +100,16 @@ class BodySimRigAdapter final : public ICharacterProxy {
  private:
   ArticulatedPose20 pose_{};
 };
+
+struct EcosystemLinkStatus {
+  bool has_progressive_engine = false;
+  bool has_body_simulator = false;
+  bool has_material_simulator = false;
+  const char* body_bridge_mode = "CLEAN_ROOM_PROXY_20";
+  const char* material_bridge_mode = "CALIBRATED_SI_ADAPTER";
+};
+
+/** Reports active compile-time sibling repository integration hooks (`SH_WITH_BODY_SIM` / `SH_WITH_MATERIAL_SIM`). */
+[[nodiscard]] EcosystemLinkStatus queryEcosystemLinkStatus() noexcept;
 
 }  // namespace shooter::adapters

@@ -22,6 +22,9 @@ constexpr double kMaxOrbitPitchRad = 1.05;
 constexpr double kGridSnapXZ = 0.25;
 constexpr double kGridSnapY = 0.05;
 
+// Total number of ScenarioPropKind values (ExplosiveBarrel .. AirdropPad).
+constexpr std::uint8_t kScenarioPropKindCount = 11u;
+
 [[nodiscard]] bool containsAttachment(const std::vector<AttachmentKind>& attachments,
                                       AttachmentKind kind) {
   return std::find(attachments.begin(), attachments.end(), kind) != attachments.end();
@@ -56,6 +59,12 @@ void addAttachmentUnique(std::vector<AttachmentKind>& attachments, AttachmentKin
       return "safe_zone_anchor";
     case ScenarioPropKind::InteractiveDoor:
       return "interactive_door";
+    case ScenarioPropKind::SecurityCamera:
+      return "security_camera";
+    case ScenarioPropKind::AutoTurret:
+      return "auto_turret";
+    case ScenarioPropKind::AirdropPad:
+      return "airdrop_pad";
   }
   return "explosive_barrel";
 }
@@ -92,6 +101,18 @@ void addAttachmentUnique(std::vector<AttachmentKind>& attachments, AttachmentKin
   }
   if (text == "interactive_door") {
     out = ScenarioPropKind::InteractiveDoor;
+    return true;
+  }
+  if (text == "security_camera") {
+    out = ScenarioPropKind::SecurityCamera;
+    return true;
+  }
+  if (text == "auto_turret") {
+    out = ScenarioPropKind::AutoTurret;
+    return true;
+  }
+  if (text == "airdrop_pad") {
+    out = ScenarioPropKind::AirdropPad;
     return true;
   }
   return false;
@@ -194,6 +215,12 @@ class JsonParser {
   explicit JsonParser(const std::string& src) : src_(src) {}
 
   [[nodiscard]] bool parse(JsonValue& out, std::string& err) {
+    // Tolerate a UTF-8 byte-order mark emitted by clipboard / localStorage tools.
+    if (src_.size() >= 3u && static_cast<unsigned char>(src_[0]) == 0xEFu &&
+        static_cast<unsigned char>(src_[1]) == 0xBBu &&
+        static_cast<unsigned char>(src_[2]) == 0xBFu) {
+      pos_ = 3u;
+    }
     skipWs();
     if (!parseValue(out, 0)) {
       err = err_.empty() ? "invalid JSON" : err_;
@@ -556,6 +583,40 @@ class JsonParser {
   return nullptr;
 }
 
+/**
+ * Reads a scenario prop kind: either a symbolic key (for example `auto_turret`) or
+ * an integer enum value in the closed range `0..10` (Step-12 brush payloads).
+ */
+[[nodiscard]] bool readScenarioPropKindField(const JsonValue& obj,
+                                             ScenarioPropKind& out,
+                                             const std::string& ctx,
+                                             std::string& why) {
+  const JsonValue* v = findField(obj, "kind");
+  if (v == nullptr) {
+    why = ctx + ": missing required field 'kind'";
+    return false;
+  }
+  if (v->type == JsonValue::Type::String) {
+    if (parseScenarioPropKind(v->str_val, out)) {
+      return true;
+    }
+    why = ctx + ": unknown scenario prop kind '" + v->str_val + "'";
+    return false;
+  }
+  if (v->type == JsonValue::Type::Number && std::isfinite(v->num_val)) {
+    const double d = v->num_val;
+    if (std::floor(d) == d && d >= 0.0 &&
+        d <= static_cast<double>(kScenarioPropKindCount - 1u)) {
+      out = static_cast<ScenarioPropKind>(static_cast<std::uint8_t>(d));
+      return true;
+    }
+    why = ctx + ": numeric field 'kind' is out of range [0, 10]";
+    return false;
+  }
+  why = ctx + ": field 'kind' must be a prop name string or an integer in [0, 10]";
+  return false;
+}
+
 [[nodiscard]] bool readStringField(const JsonValue& obj,
                                    const char* key,
                                    std::string& out,
@@ -780,6 +841,12 @@ const char* scenarioPropKindName(ScenarioPropKind kind) noexcept {
       return "SAFE ZONE";
     case ScenarioPropKind::InteractiveDoor:
       return "SECURITY DOOR";
+    case ScenarioPropKind::SecurityCamera:
+      return "SECURITY CAMERA";
+    case ScenarioPropKind::AutoTurret:
+      return "AUTO TURRET";
+    case ScenarioPropKind::AirdropPad:
+      return "AIRDROP PAD";
   }
   return "UNKNOWN PROP";
 }
@@ -790,8 +857,8 @@ void ScenarioMapEditor::clear() {
 }
 
 void ScenarioMapEditor::cycleBrush() noexcept {
-  const std::uint8_t next =
-      static_cast<std::uint8_t>((static_cast<std::uint8_t>(active_brush_) + 1u) % 8u);
+  const std::uint8_t next = static_cast<std::uint8_t>(
+      (static_cast<std::uint8_t>(active_brush_) + 1u) % kScenarioPropKindCount);
   active_brush_ = static_cast<ScenarioPropKind>(next);
 }
 
@@ -863,6 +930,54 @@ std::string ScenarioMapEditor::toJson(const std::string& map_name) const {
   return os.str();
 }
 
+std::string ScenarioMapEditor::exportCompactJson(const std::string& map_name) const {
+  // Single-line deterministic payload: no embedded newlines, so it survives
+  // clipboard copies, `localStorage.setItem`, URL hash sharing and chat embeds.
+  std::ostringstream os;
+  os << "{\"version\":1";
+  os << ",\"map_name\":" << escapeJsonString(map_name);
+  os << ",\"objects\":[";
+  for (std::size_t i = 0; i < objects_.size(); ++i) {
+    const PlacedScenarioObject& obj = objects_[i];
+    if (i != 0u) {
+      os << ",";
+    }
+    os << "{\"id\":" << obj.object_id;
+    os << ",\"kind\":" << escapeJsonString(scenarioPropKindKey(obj.kind));
+    os << ",\"x\":" << formatDouble(obj.position.x);
+    os << ",\"y\":" << formatDouble(obj.position.y);
+    os << ",\"z\":" << formatDouble(obj.position.z);
+    os << ",\"yaw\":" << formatDouble(obj.yaw_rad);
+    os << ",\"subtype\":" << obj.subtype;
+    os << ",\"label\":" << escapeJsonString(obj.label);
+    os << "}";
+  }
+  os << "]}";
+  return os.str();
+}
+
+bool ScenarioMapEditor::importScenarioJson(const std::string& json_text,
+                                          std::size_t* out_loaded_count,
+                                          std::string* why) {
+  if (out_loaded_count != nullptr) {
+    *out_loaded_count = 0u;
+  }
+  std::string local_why;
+  if (!fromJson(json_text, &local_why)) {
+    if (why != nullptr) {
+      *why = local_why.empty() ? std::string("invalid scenario JSON") : local_why;
+    }
+    return false;
+  }
+  if (out_loaded_count != nullptr) {
+    *out_loaded_count = objects_.size();
+  }
+  if (why != nullptr) {
+    why->clear();
+  }
+  return true;
+}
+
 bool ScenarioMapEditor::fromJson(const std::string& json_text, std::string* why) {
   std::string local_why;
   JsonValue root{};
@@ -931,7 +1046,6 @@ bool ScenarioMapEditor::fromJson(const std::string& json_text, std::string* why)
     }
 
     long long id_val = 0;
-    std::string kind_text;
     double x_val = 0.0;
     double y_val = 0.0;
     double z_val = 0.0;
@@ -941,7 +1055,6 @@ bool ScenarioMapEditor::fromJson(const std::string& json_text, std::string* why)
 
     if (!readIntField(item, "id", 1, static_cast<long long>(std::numeric_limits<std::uint32_t>::max()),
                       id_val, true, ctx, local_why) ||
-        !readStringField(item, "kind", kind_text, true, ctx, local_why) ||
         !readDoubleField(item, "x", x_val, true, ctx, local_why) ||
         !readDoubleField(item, "y", y_val, true, ctx, local_why) ||
         !readDoubleField(item, "z", z_val, true, ctx, local_why) ||
@@ -956,9 +1069,9 @@ bool ScenarioMapEditor::fromJson(const std::string& json_text, std::string* why)
     }
 
     ScenarioPropKind kind = ScenarioPropKind::ExplosiveBarrel;
-    if (!parseScenarioPropKind(kind_text, kind)) {
+    if (!readScenarioPropKindField(item, kind, ctx, local_why)) {
       if (why != nullptr) {
-        *why = ctx + ": unknown scenario prop kind '" + kind_text + "'";
+        *why = local_why;
       }
       return false;
     }

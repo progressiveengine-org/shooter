@@ -275,6 +275,108 @@
       color: var(--muted);
     }
 
+    /* Step 12: compact pill grid inside the collapsible menu panel */
+    #step12-pills {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 5px;
+      margin-top: 8px;
+    }
+
+    #step12-pills .pill {
+      background: var(--button);
+      border: 1px solid var(--panel-border);
+      border-radius: 4px;
+      color: var(--text);
+      cursor: pointer;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      padding: 5px 6px;
+      text-align: center;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+    }
+
+    #step12-pills .pill:hover {
+      background: rgba(116, 134, 102, 0.40);
+      border-color: var(--accent);
+      color: #fff3d2;
+    }
+
+    #step12-pills .pill.wide {
+      grid-column: 1 / -1;
+    }
+
+    #step12-pills .pill.active {
+      background: rgba(216, 169, 72, 0.28);
+      border-color: rgba(216, 169, 72, 0.85);
+      color: #f7e6bb;
+    }
+
+    #step12-hint {
+      margin-top: 7px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 9px;
+      line-height: 1.45;
+      color: var(--muted);
+      letter-spacing: 0.01em;
+    }
+
+    #glb-file-input {
+      display: none;
+    }
+
+    /* Step 12: full-window translucent dashed drop target for .glb buildings */
+    #drop-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 30;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 28px;
+      background: rgba(9, 13, 11, 0.42);
+      backdrop-filter: blur(2px);
+      -webkit-backdrop-filter: blur(2px);
+      pointer-events: none;
+    }
+
+    #drop-overlay.visible {
+      display: flex;
+    }
+
+    #drop-frame {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      width: 100%;
+      height: 100%;
+      border: 2px dashed rgba(216, 169, 72, 0.88);
+      border-radius: 10px;
+      background: rgba(15, 20, 18, 0.55);
+      color: #f6e3b4;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      text-align: center;
+    }
+
+    #drop-title {
+      font-size: 15px;
+      font-weight: 700;
+      letter-spacing: 0.12em;
+    }
+
+    #drop-subtitle {
+      font-size: 10.5px;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+    }
+
     /* Non-wrapping top-left utility strip below top-left squad frame */
     #hud-dev-bar {
       position: fixed;
@@ -506,6 +608,14 @@
       <span><strong>F3</strong> Scenario Map Editor (Place / Undo / JSON)</span>
       <span><strong>F6</strong> Dynamic Weather &amp; Storm</span>
       <span><strong>F7</strong> Wearable Gas Mask</span>
+      <span><strong>F4</strong> Post-FX: CLASSIC / GI+BLOOM / ULTRA+FXAA</span>
+      <span><strong>F8</strong> Raid Event: Airdrop / Boss Squad</span>
+      <span><strong>Q / E (hold)</strong> Lean Left / Lean Right</span>
+      <span><strong>. or Ctrl x2</strong> Prone Toggle</span>
+      <span><strong>Shift+Ctrl</strong> Sprint Slide</span>
+      <span><strong>Alt / ;</strong> Mount / Bipod (-65% Recoil)</span>
+      <span><strong>,</strong> Tactile Mag Check</span>
+      <span><strong>Drop .glb</strong> Load Custom Building Arena</span>
       <span><strong>F5</strong> 1st / 3rd Person Camera</span>
       <span><strong>F</strong> Floor Weapon Pickup</span>
       <span><strong>Space</strong> Vault Fence / Jump</span>
@@ -565,8 +675,24 @@
         <button id="stage-apply" class="btn btn-accent" type="button">Apply Stage</button>
       </div>
       <div id="conn-meta">Mode: Local Loopback</div>
+
+      <div id="step12-pills" aria-label="Step 12 quick controls">
+        <button id="postfx-btn" class="pill wide" type="button" aria-label="Cycle post-processing preset">Post-FX [F4]: CLASSIC</button>
+        <button id="raid-event-btn" class="pill" type="button" aria-label="Trigger dynamic raid event">Raid Event [F8]</button>
+        <button id="load-glb-btn" class="pill" type="button" aria-label="Load a .glb building">Load .GLB</button>
+        <button id="import-json-btn" class="pill" type="button" aria-label="Import saved scenario JSON">Import JSON</button>
+        <input id="glb-file-input" type="file" accept=".glb" aria-label="Pick a .glb building file">
+      </div>
+      <div id="step12-hint">Q/E Lean | . Prone | Shift+Ctrl Slide | Alt Mount | , Mag Check | F4 PostFX | F8 Airdrop</div>
     </div>
   </aside>
+
+  <div id="drop-overlay" aria-hidden="true">
+    <div id="drop-frame">
+      <div id="drop-title">DROP .GLB BUILDING TO LAUNCH RAID</div>
+      <div id="drop-subtitle">RELEASE TO REBUILD THE ARENA &amp; RESPAWN OPERATOR</div>
+    </div>
+  </div>
 
   <script>
     (function () {
@@ -660,6 +786,231 @@
         toggleBtn.textContent = hidden ? 'Hide' : 'Show';
         toggleBtn.setAttribute('aria-expanded', hidden ? 'true' : 'false');
       });
+    })();
+
+    /* Step 12: .glb drag & drop raid launcher plus Scenario Editor 2.0 JSON bridges.
+       Every action funnels through the exported C functions:
+         sh_load_custom_glb(const uint8_t* data, int size, const char* filename)
+         sh_import_scenario_json(const char* json_str)
+         sh_cycle_postfx() / sh_trigger_raid_event() / sh_export_scenario_json() */
+    (function step12Bridge() {
+      const dropOverlay = document.getElementById('drop-overlay');
+      const fileInput = document.getElementById('glb-file-input');
+      const loadGlbBtn = document.getElementById('load-glb-btn');
+      const importJsonBtn = document.getElementById('import-json-btn');
+      const postfxBtn = document.getElementById('postfx-btn');
+      const raidBtn = document.getElementById('raid-event-btn');
+      const scenarioKey = 'shooter_scenario_json';
+      const presetNames = ['CLASSIC', 'GI+BLOOM', 'ULTRA+FXAA'];
+      let dragDepth = 0;
+
+      function runtimeReady() {
+        return (typeof Module !== 'undefined') && Module && (typeof Module._malloc === 'function');
+      }
+
+      /**
+       * Resolves an exported C symbol through every table Emscripten may use, so the
+       * bridge keeps working whether the symbol sits on `Module`, on `Module.asm`, or
+       * in `Module.wasmExports`.
+       */
+      function resolveExport(name) {
+        if (typeof Module === 'undefined' || !Module) return null;
+        const candidates = [name, '_' + name];
+        for (let i = 0; i < candidates.length; i += 1) {
+          const key = candidates[i];
+          if (typeof Module[key] === 'function') return Module[key];
+          if (Module.asm && typeof Module.asm[key] === 'function') return Module.asm[key];
+          if (Module.wasmExports && typeof Module.wasmExports[key] === 'function') {
+            return Module.wasmExports[key];
+          }
+          if (Module.wasmExports && typeof Module.wasmExports[key.replace(/^_/, '')] === 'function') {
+            return Module.wasmExports[key.replace(/^_/, '')];
+          }
+        }
+        return null;
+      }
+
+      function callExport(name) {
+        if (!runtimeReady()) {
+          return null;
+        }
+        const fn = resolveExport(name);
+        if (!fn) {
+          console.warn('[shooter_web] export not available: ' + name);
+          return null;
+        }
+        try {
+          const rest = Array.prototype.slice.call(arguments, 1);
+          return fn.apply(null, rest);
+        } catch (err) {
+          console.warn('[shooter_web] ' + name + ' failed:', err);
+          return null;
+        }
+      }
+
+      /** Reads a dropped or picked `.glb` file and hands its bytes to the WASM world builder. */
+      function loadGlbFile(file) {
+        if (!file) return;
+        if (!/\.glb$/i.test(file.name || '')) {
+          console.warn('[shooter_web] ignoring non-.glb file:', file.name);
+          return;
+        }
+        const reader = new FileReader();
+        reader.onload = function () {
+          if (!runtimeReady() || !resolveExport('sh_load_custom_glb')) {
+            console.warn('[shooter_web] WASM runtime not ready for .glb drop');
+            return;
+          }
+          const bytes = new Uint8Array(reader.result);
+          const name = file.name || 'custom_building.glb';
+          const dataPtr = Module._malloc(bytes.length);
+          const namePtr = Module._malloc(name.length + 1);
+          if (!dataPtr || !namePtr) {
+            if (dataPtr) Module._free(dataPtr);
+            if (namePtr) Module._free(namePtr);
+            return;
+          }
+          Module.HEAPU8.set(bytes, dataPtr);
+          Module.HEAPU8.set(new TextEncoder().encode(name), namePtr);
+          Module.HEAPU8[namePtr + name.length] = 0;
+          try {
+            const loadGlb = resolveExport('sh_load_custom_glb');
+            if (loadGlb) {
+              loadGlb(dataPtr, bytes.length, namePtr);
+            }
+          } finally {
+            Module._free(dataPtr);
+            Module._free(namePtr);
+          }
+        };
+        reader.readAsArrayBuffer(file);
+      }
+
+      /** Restores the auto-saved Scenario Editor 2.0 JSON in one click. */
+      function importScenarioJson() {
+        let json = '';
+        try {
+          json = window.localStorage.getItem(scenarioKey) || '';
+        } catch (err) {
+          json = '';
+        }
+        if (!json) {
+          json = window.prompt('Paste scenario JSON (exported with EXPORT JSON):', '') || '';
+        }
+        if (!json) return;
+        if (!runtimeReady() || !resolveExport('sh_import_scenario_json')) {
+          console.warn('[shooter_web] WASM runtime not ready for scenario import');
+          return;
+        }
+        const bytes = new TextEncoder().encode(json);
+        const ptr = Module._malloc(bytes.length + 1);
+        if (!ptr) return;
+        Module.HEAPU8.set(bytes, ptr);
+        Module.HEAPU8[ptr + bytes.length] = 0;
+        try {
+          const importJson = resolveExport('sh_import_scenario_json');
+          if (importJson) {
+            importJson(ptr);
+          }
+        } finally {
+          Module._free(ptr);
+        }
+      }
+
+      /** Keeps scenario JSON in localStorage so a refresh can one-click restore it. */
+      window.shExportScenarioJson = function (jsonText) {
+        try {
+          window.localStorage.setItem(scenarioKey, String(jsonText || ''));
+          return true;
+        } catch (err) {
+          console.warn('[shooter_web] scenario auto-save failed:', err);
+          return false;
+        }
+      };
+
+      window.shPromptImportScenarioJson = function () {
+        importScenarioJson();
+      };
+
+      window.shOnGlbDrop = function (file) {
+        loadGlbFile(file);
+      };
+
+      function hasFiles(ev) {
+        const dt = ev.dataTransfer;
+        if (!dt) return false;
+        if (dt.types && typeof dt.types.indexOf === 'function') {
+          return dt.types.indexOf('Files') >= 0;
+        }
+        return true;
+      }
+
+      window.addEventListener('dragenter', function (ev) {
+        if (!hasFiles(ev)) return;
+        dragDepth += 1;
+        if (dropOverlay) dropOverlay.classList.add('visible');
+        ev.preventDefault();
+      });
+
+      window.addEventListener('dragover', function (ev) {
+        if (!hasFiles(ev)) return;
+        try {
+          ev.dataTransfer.dropEffect = 'copy';
+        } catch (err) {}
+        if (dropOverlay) dropOverlay.classList.add('visible');
+        ev.preventDefault();
+      });
+
+      window.addEventListener('dragleave', function (ev) {
+        dragDepth = Math.max(0, dragDepth - 1);
+        if (dragDepth === 0 && dropOverlay) {
+          dropOverlay.classList.remove('visible');
+        }
+        ev.preventDefault();
+      });
+
+      window.addEventListener('drop', function (ev) {
+        // Always swallow the browser's default (opening the file) while a drop runs.
+        ev.preventDefault();
+        dragDepth = 0;
+        if (dropOverlay) dropOverlay.classList.remove('visible');
+        const dt = ev.dataTransfer;
+        if (!dt || !dt.files || dt.files.length === 0) return;
+        for (let i = 0; i < dt.files.length; i += 1) {
+          loadGlbFile(dt.files[i]);
+        }
+      });
+
+      if (loadGlbBtn && fileInput) {
+        loadGlbBtn.addEventListener('click', function () { fileInput.click(); });
+        fileInput.addEventListener('change', function () {
+          if (fileInput.files && fileInput.files.length > 0) {
+            loadGlbFile(fileInput.files[0]);
+          }
+          fileInput.value = '';
+        });
+      }
+
+      if (importJsonBtn) {
+        importJsonBtn.addEventListener('click', importScenarioJson);
+      }
+
+      if (postfxBtn) {
+        postfxBtn.addEventListener('click', function () {
+          const preset = callExport('_sh_cycle_postfx');
+          if (typeof preset === 'number' && preset >= 0 && preset < presetNames.length) {
+            postfxBtn.textContent = 'Post-FX [F4]: ' + presetNames[preset];
+            postfxBtn.classList.toggle('active', preset !== 0);
+          }
+        });
+      }
+
+      if (raidBtn) {
+        raidBtn.addEventListener('click', function () {
+          callExport('_sh_trigger_raid_event');
+          raidBtn.classList.add('active');
+        });
+      }
     })();
 
     (function bootRuntime() {

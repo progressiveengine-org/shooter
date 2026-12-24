@@ -13,6 +13,10 @@
 #include "engine/skinning.h"
 #endif
 
+#ifndef SH_HAS_PROGRESSIVE_ENGINE
+#define SH_HAS_PROGRESSIVE_ENGINE 0
+#endif
+
 namespace shooter::adapters {
 
 namespace {
@@ -228,6 +232,12 @@ constexpr std::size_t kLowerLegR = 17;
 constexpr std::size_t kFootL = 18;
 constexpr std::size_t kFootR = 19;
 
+// Right-hand grip joint (index 9) that anchors `gameplay::WeaponMountSlot::ActiveHands`.
+// The 4-bone simplified rig maps its `RightArm` bone to this same joint, so the
+// server-side holster contract and the rendered skeleton agree exactly.
+constexpr std::size_t kRightHandJoint = 9u;
+static_assert(kRightHandJoint == kUpperArmR, "right-hand joint must stay at index 9");
+
 }  // namespace
 
 std::array<Vec3, ArticulatedPose20::kJointCount>
@@ -255,36 +265,38 @@ BodySimRigAdapter::computeJointPositions(
   std::array<Vec3, ArticulatedPose20::kJointCount> j{};
 
   if (state.stance == Stance::Prone) {
-    // Prone: body lies horizontally along the forward (+fz) axis near ground.
+    // Prone: body lies horizontally along the forward (+fz) axis near ground, with the
+    // chest and head propped up just enough to keep a low, stable ~0.48 m sight line
+    // (`kCranium` 0.45 m + the 0.03 m eye offset below). Prone ignores locomotion bob.
     const double prone_arm_pitch = std::clamp(pose_.aim_elevation_rad, -0.4, 0.4);
     const double prone_elbow_fz = 0.28 + std::cos(prone_arm_pitch) * 0.10;
     const double prone_hand_fz =
         prone_elbow_fz + 0.14 + std::sin(prone_arm_pitch) * 0.12;
 
-    j[kPelvisRoot] = toWorld(0.0, 0.20, 0.0);
-    j[kLumbar] = toWorld(0.0, 0.21, 0.15);
-    j[kThorax] = toWorld(0.0, 0.22, 0.42);
-    j[kCervical] = toWorld(0.0, 0.23, 0.57);
-    j[kCranium] = toWorld(0.0, 0.26, 0.71);
-    j[kMandible] = toWorld(0.0, 0.22, 0.78);
+    j[kPelvisRoot] = toWorld(0.0, 0.18, 0.0);
+    j[kLumbar] = toWorld(0.0, 0.20, 0.15);
+    j[kThorax] = toWorld(0.0, 0.26, 0.42);
+    j[kCervical] = toWorld(0.0, 0.34, 0.57);
+    j[kCranium] = toWorld(0.0, 0.45, 0.71);
+    j[kMandible] = toWorld(0.0, 0.40, 0.78);
 
-    j[kShoulderL] = toWorld(0.18, 0.23, 0.43);
-    j[kShoulderR] = toWorld(-0.18, 0.23, 0.43);
-    j[kUpperArmL] = toWorld(0.24, 0.21, 0.37);
-    j[kUpperArmR] = toWorld(-0.24, 0.21, 0.37);
-    j[kForearmL] = toWorld(0.25, 0.16, prone_elbow_fz);
-    j[kForearmR] = toWorld(-0.25, 0.16, prone_elbow_fz);
-    j[kHandL] = toWorld(0.24, 0.14, prone_hand_fz);
-    j[kHandR] = toWorld(-0.24, 0.14, prone_hand_fz);
+    j[kShoulderL] = toWorld(0.18, 0.27, 0.43);
+    j[kShoulderR] = toWorld(-0.18, 0.27, 0.43);
+    j[kUpperArmL] = toWorld(0.24, 0.24, 0.37);
+    j[kUpperArmR] = toWorld(-0.24, 0.24, 0.37);
+    j[kForearmL] = toWorld(0.25, 0.19, prone_elbow_fz);
+    j[kForearmR] = toWorld(-0.25, 0.19, prone_elbow_fz);
+    j[kHandL] = toWorld(0.24, 0.16, prone_hand_fz);
+    j[kHandR] = toWorld(-0.24, 0.16, prone_hand_fz);
 
     const double leg_lift_l = std::max(0.0, std::sin(walk_phase)) * 0.04 * walk_speed;
     const double leg_lift_r = std::max(0.0, -std::sin(walk_phase)) * 0.04 * walk_speed;
-    j[kThighL] = toWorld(0.11, 0.17, -0.10);
-    j[kThighR] = toWorld(-0.11, 0.17, -0.10);
-    j[kLowerLegL] = toWorld(0.11, 0.14 + leg_lift_l, -0.47);
-    j[kLowerLegR] = toWorld(-0.11, 0.14 + leg_lift_r, -0.47);
-    j[kFootL] = toWorld(0.11, 0.12 + leg_lift_l * 0.5, -0.86);
-    j[kFootR] = toWorld(-0.11, 0.12 + leg_lift_r * 0.5, -0.86);
+    j[kThighL] = toWorld(0.11, 0.16, -0.10);
+    j[kThighR] = toWorld(-0.11, 0.16, -0.10);
+    j[kLowerLegL] = toWorld(0.11, 0.13 + leg_lift_l, -0.47);
+    j[kLowerLegR] = toWorld(-0.11, 0.13 + leg_lift_r, -0.47);
+    j[kFootL] = toWorld(0.11, 0.11 + leg_lift_l * 0.5, -0.86);
+    j[kFootR] = toWorld(-0.11, 0.11 + leg_lift_r * 0.5, -0.86);
     return j;
   }
 
@@ -459,6 +471,49 @@ Vec3 BodySimRigAdapter::eyePosition(
   const double yaw = static_cast<double>(state.yaw_rad) + pose_.yaw_rad;
   const Vec3 forward{-std::sin(yaw), 0.0, -std::cos(yaw)};
   return j[kCranium] + forward * 0.09 + Vec3{0.0, 0.03, 0.0};
+}
+
+Vec3 BodySimRigAdapter::computeWeaponMountWorldPos(
+    const CharacterProxyState& state,
+    gameplay::WeaponMountSlot slot) const noexcept {
+  const std::array<Vec3, ArticulatedPose20::kJointCount> joints =
+      computeJointPositions(state);
+
+  // Holster sockets ride the thorax (joint 2); the live grip rides the right-hand
+  // joint 9, so the skeleton and the holster contract stay identical.
+  const bool live_grip = (slot == gameplay::WeaponMountSlot::ActiveHands);
+  const Vec3& anchor = live_grip ? joints[kRightHandJoint] : joints[kThorax];
+
+  const gameplay::WeaponMountTransform mount = gameplay::defaultMountTransform(slot);
+  if (mount.local_offset.x == 0.0 && mount.local_offset.y == 0.0 &&
+      mount.local_offset.z == 0.0) {
+    return anchor;
+  }
+
+  // Character yaw rotation around +Y maps local (+X right, +Y up, +Z backward)
+  // onto world axes, matching the joint transform used by the rig above.
+  const double yaw = static_cast<double>(state.yaw_rad) + pose_.yaw_rad;
+  const double c = std::cos(yaw);
+  const double s = std::sin(yaw);
+  const Vec3& local = mount.local_offset;
+  const Vec3 rotated{
+      local.x * c + local.z * s,
+      local.y,
+      -local.x * s + local.z * c,
+  };
+  return anchor + rotated;
+}
+
+EcosystemLinkStatus queryEcosystemLinkStatus() noexcept {
+  EcosystemLinkStatus status{};
+  status.has_progressive_engine = (SH_HAS_PROGRESSIVE_ENGINE != 0);
+  status.has_body_simulator = (SH_HAS_BODY_SIMULATOR != 0);
+  status.has_material_simulator = (SH_HAS_MATERIAL_SIMULATOR != 0);
+  status.body_bridge_mode =
+      status.has_body_simulator ? "LINKED_BODY_SIMULATOR" : "CLEAN_ROOM_PROXY_20";
+  status.material_bridge_mode =
+      status.has_material_simulator ? "LINKED_MATERIAL_SIMULATOR" : "CALIBRATED_SI_ADAPTER";
+  return status;
 }
 
 #if SH_HAS_PROGRESSIVE_ENGINE

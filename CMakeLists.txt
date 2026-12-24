@@ -19,6 +19,10 @@ option(SH_WASM "Build WebAssembly browser client (Emscripten)" ${EMSCRIPTEN})
 option(SH_TESTS "Build Shooter unit tests" ON)
 option(SH_WITH_ENGINE "Link Progressive Engine submodule when initialized" ON)
 option(SH_SANDBOX "Build interactive SDL3 + GLES3 3D sandbox when SDL3 is available" ON)
+option(SH_WITH_BODY_SIM "Discover and attach sibling body-simulator headers when available" OFF)
+option(SH_WITH_MATERIAL_SIM "Discover and attach sibling material-simulator headers when available" OFF)
+set(SH_BODY_SIM_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../body-simulator" CACHE PATH "Optional path to sibling body-simulator repository")
+set(SH_MATERIAL_SIM_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../material-simulator" CACHE PATH "Optional path to sibling material-simulator repository")
 
 set(SH_WARN -Wall -Wextra -Wpedantic -Wno-unused-parameter)
 
@@ -60,6 +64,8 @@ if(SH_WASM)
     src/gameplay/dev_sandbox_and_anim.cpp
     src/gameplay/interactive_world.cpp
     src/gameplay/map_editor_and_gunsmith.cpp
+    src/gameplay/tactical_movement.cpp
+    src/gameplay/security_and_events.cpp
     src/adapters/ecosystem_bridges.cpp
     src/render/combat_vfx.cpp
     src/render/combat_hud.cpp
@@ -175,6 +181,8 @@ add_library(shooter_core STATIC
   src/gameplay/dev_sandbox_and_anim.cpp
   src/gameplay/interactive_world.cpp
   src/gameplay/map_editor_and_gunsmith.cpp
+  src/gameplay/tactical_movement.cpp
+  src/gameplay/security_and_events.cpp
   src/adapters/ecosystem_bridges.cpp
   src/render/combat_vfx.cpp
   src/render/combat_hud.cpp
@@ -185,6 +193,22 @@ add_library(shooter_core STATIC
 target_include_directories(shooter_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_definitions(shooter_core PUBLIC SH_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_options(shooter_core PRIVATE ${SH_WARN})
+
+if(SH_WITH_BODY_SIM AND EXISTS "${SH_BODY_SIM_DIR}/src")
+  target_include_directories(shooter_core SYSTEM PUBLIC "${SH_BODY_SIM_DIR}/src")
+  target_compile_definitions(shooter_core PUBLIC SH_HAS_BODY_SIMULATOR=1)
+  message(STATUS "Shooter: sibling body-simulator headers attached from ${SH_BODY_SIM_DIR}")
+else()
+  target_compile_definitions(shooter_core PUBLIC SH_HAS_BODY_SIMULATOR=0)
+endif()
+
+if(SH_WITH_MATERIAL_SIM AND EXISTS "${SH_MATERIAL_SIM_DIR}/src")
+  target_include_directories(shooter_core SYSTEM PUBLIC "${SH_MATERIAL_SIM_DIR}/src")
+  target_compile_definitions(shooter_core PUBLIC SH_HAS_MATERIAL_SIMULATOR=1)
+  message(STATUS "Shooter: sibling material-simulator headers attached from ${SH_MATERIAL_SIM_DIR}")
+else()
+  target_compile_definitions(shooter_core PUBLIC SH_HAS_MATERIAL_SIMULATOR=0)
+endif()
 
 find_package(Threads REQUIRED)
 target_link_libraries(shooter_core PUBLIC Threads::Threads)
@@ -257,6 +281,10 @@ if(SH_TESTS)
       interactive_world_test
       map_editor_gunsmith_test
       step11_tactile_vfx_mp3p_test
+      tactical_movement_test
+      security_and_events_test
+      step12_scene_wetness_test
+      ecosystem_and_editor_io_test
       respawn_navmesh_stealth_test
       cluster_dashboard_test
       mod_pack_test
