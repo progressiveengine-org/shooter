@@ -327,6 +327,12 @@
       color: var(--text);
     }
 
+    @media (max-width: 920px) {
+      #controls-panel {
+        top: 194px;
+      }
+    }
+
     @media (max-width: 780px) {
       #controls-grid {
         grid-template-columns: 1fr;
@@ -487,12 +493,52 @@
       });
     })();
 
-    if ('serviceWorker' in navigator && window.isSecureContext) {
-      navigator.serviceWorker.register('./sw.js').catch(function (err) {
-        console.warn('[shooter_web] Service Worker registration failed:', err);
-      });
-    }
+    (function bootRuntime() {
+      const statusEl = document.getElementById('boot-status');
+      function loadWasm() {
+        const s = document.createElement('script');
+        s.src = 'shooter_web.js';
+        document.body.appendChild(s);
+      }
+      if (window.crossOriginIsolated) {
+        try {
+          sessionStorage.removeItem('sh_coi_reloaded');
+        } catch (e) {}
+        loadWasm();
+        return;
+      }
+      if ('serviceWorker' in navigator && window.isSecureContext) {
+        if (statusEl) {
+          statusEl.textContent = 'Activating cross-origin isolation service worker...';
+        }
+        let reloaded = false;
+        function triggerReloadOnce() {
+          if (reloaded) return;
+          try {
+            if (sessionStorage.getItem('sh_coi_reloaded') === '1') {
+              loadWasm();
+              return;
+            }
+            sessionStorage.setItem('sh_coi_reloaded', '1');
+          } catch (e) {}
+          reloaded = true;
+          window.location.reload();
+        }
+        navigator.serviceWorker.addEventListener('controllerchange', triggerReloadOnce);
+        navigator.serviceWorker.register('./sw.js').then(function (reg) {
+          if (reg.active && !navigator.serviceWorker.controller) {
+            triggerReloadOnce();
+          } else {
+            return navigator.serviceWorker.ready.then(triggerReloadOnce);
+          }
+        }).catch(function (err) {
+          console.warn('[shooter_web] Service Worker registration failed:', err);
+          loadWasm();
+        });
+      } else {
+        loadWasm();
+      }
+    })();
   </script>
-  <script src="shooter_web.js"></script>
 </body>
 </html>

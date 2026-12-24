@@ -1689,11 +1689,11 @@ struct WebShooterApp {
   }
 
   void drawSquadFrame(fs::Ctx2D& g, int w, int h) {
-    (void)w;
     (void)h;
+    const bool narrow = (w < 920);
     const double px = 12.0;
-    const double py = 10.0;
-    const double pw = 204.0;
+    const double py = narrow ? 94.0 : 10.0;
+    const double pw = narrow ? 186.0 : 204.0;
     const std::size_t member_count =
         std::min<std::size_t>(hud_state.squad_members.size(), 3u);
     const double row_h = 28.0;
@@ -1786,10 +1786,11 @@ struct WebShooterApp {
   }
 
   void drawTacticalRadar(fs::Ctx2D& g, int w, int h) {
-    const bool compact = (w < 920 || h < 520);
-    const double rw = compact ? 142.0 : 164.0;
+    const bool narrow = (w < 920);
+    const bool compact = (narrow || h < 520);
+    const double rw = compact ? 132.0 : 164.0;
     const double rx = std::max(8.0, static_cast<double>(w) - rw - 14.0);
-    const double ry = 54.0;  // Positioned cleanly below slim collapsed Menu / Server pill.
+    const double ry = narrow ? 94.0 : 58.0;  // Cleanly below Menu/Server pill (and objective bar on narrow viewports).
     const double map_size = rw - 16.0;
     const double mx = rx + 8.0;
     const double my = ry + 22.0;
@@ -1957,11 +1958,15 @@ struct WebShooterApp {
 
   void drawChatLogBox(fs::Ctx2D& g, int w, int h) {
     const bool compact = (w < 1020 || h < 560);
+    const bool stacked_bottom = (w < 980);
     const double cw = compact ? 214.0 : 286.0;
-    const double ch = compact ? 78.0 : 92.0;
+    const double ch = compact ? 74.0 : 92.0;
     const double vitals_ph = compact ? 68.0 : 74.0;
+    const double quickbar_clearance = stacked_bottom ? 78.0 : 0.0;
     const double cx = 14.0;
-    const double cy = std::max(44.0, static_cast<double>(h) - vitals_ph - 12.0 - ch - 6.0);
+    const double cy = std::max(
+        44.0,
+        static_cast<double>(h) - vitals_ph - 12.0 - quickbar_clearance - ch - 6.0);
 
     g.fillStyle("rgba(15, 20, 18, 0.76)");
     g.beginPath();
@@ -2412,17 +2417,24 @@ struct WebShooterApp {
 
   void drawQuickBar(fs::Ctx2D& g, int w, int h) {
     const bool compact = (w < 1020 || h < 560);
+    const bool stacked_bottom = (w < 980);
     const int num_slots = std::min<int>(6, static_cast<int>(hud_state.quick_slots.size()));
     if (num_slots <= 0) {
       return;
     }
     const double gap = 6.0;
-    const double slot_w = compact ? 68.0 : 84.0;
-    const double slot_h = compact ? 46.0 : 52.0;
+    const double base_slot_w = compact ? 68.0 : 84.0;
+    const double max_slot_w =
+        (std::max(280.0, static_cast<double>(w) - 24.0) -
+         static_cast<double>(num_slots - 1) * gap) /
+        static_cast<double>(num_slots);
+    const double slot_w = std::max(46.0, std::min(base_slot_w, max_slot_w));
+    const double slot_h = compact ? 44.0 : 52.0;
     const double total_w = static_cast<double>(num_slots) * slot_w +
                            static_cast<double>(num_slots - 1) * gap;
     const double start_x = std::max(8.0, (static_cast<double>(w) - total_w) * 0.5);
-    const double y = std::max(12.0, static_cast<double>(h) - slot_h - 14.0);
+    const double bottom_offset = stacked_bottom ? 102.0 : 14.0;
+    const double y = std::max(12.0, static_cast<double>(h) - slot_h - bottom_offset);
 
     for (int i = 0; i < num_slots; ++i) {
       const auto& slot = hud_state.quick_slots[static_cast<std::size_t>(i)];
@@ -2708,19 +2720,23 @@ struct WebShooterApp {
         g.roundRect(cx, cy, cell_w, cell_h, 4.0);
         g.stroke();
 
-        g.font("700 9px ui-monospace, monospace");
+        const std::size_t max_lbl =
+            std::max<std::size_t>(5u, static_cast<std::size_t>((cell_w - 8.0) / 5.6));
+        const std::size_t max_sub =
+            std::max<std::size_t>(6u, static_cast<std::size_t>((cell_w - 8.0) / 5.2));
+        g.font("700 8.5px ui-monospace, monospace");
         g.textAlign("left");
         g.textBaseline("middle");
         g.fillStyle(rgbaCss(cr, cg, cb, 0.98));
-        g.fillText(fitTextLabel(cell.label, 10u), cx + 5.0, cy + cell_h * 0.36);
+        g.fillText(fitTextLabel(cell.label, max_lbl), cx + 4.0, cy + cell_h * 0.36);
 
-        g.font("600 8.5px ui-monospace, monospace");
+        g.font("600 8px ui-monospace, monospace");
         g.fillStyle("rgba(226, 232, 216, 0.90)");
         std::string sub = "x" + std::to_string(cell.quantity);
         if (cell.value_credits > 0) {
           sub += " " + std::to_string(cell.value_credits) + "cr";
         }
-        g.fillText(fitTextLabel(sub, 13u), cx + 5.0, cy + cell_h * 0.72);
+        g.fillText(fitTextLabel(sub, max_sub), cx + 4.0, cy + cell_h * 0.72);
       }
     }
     g.textAlign("left");
