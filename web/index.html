@@ -87,13 +87,13 @@
       max-width: 520px;
     }
 
-    /* Collapsible top-right connection panel */
+    /* Collapsible top-right connection and stage panel */
     #conn-panel {
       position: fixed;
       top: 12px;
       right: 12px;
       z-index: 10;
-      width: min(300px, calc(100vw - 24px));
+      width: min(316px, calc(100vw - 24px));
       background: var(--panel);
       border: 1px solid var(--panel-border);
       border-radius: 8px;
@@ -154,6 +154,40 @@
       display: none;
     }
 
+    .stage-row {
+      display: grid;
+      grid-template-columns: 42px 1fr;
+      align-items: center;
+      gap: 6px;
+      margin-top: 8px;
+    }
+
+    .stage-label {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 10px;
+      font-weight: 700;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+
+    .stage-select {
+      width: 100%;
+      min-width: 0;
+      background: rgba(6, 10, 15, 0.85);
+      border: 1px solid rgba(130, 185, 220, 0.32);
+      border-radius: 5px;
+      color: var(--text);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px;
+      padding: 4px 7px;
+      outline: none;
+    }
+
+    .stage-select:focus {
+      border-color: var(--button-border);
+    }
+
     #conn-row {
       display: flex;
       gap: 6px;
@@ -203,10 +237,20 @@
       background: rgba(255, 255, 255, 0.13);
     }
 
+    .btn-accent {
+      background: rgba(72, 214, 162, 0.22);
+      border-color: rgba(72, 214, 162, 0.65);
+    }
+
+    .btn-accent:hover {
+      background: rgba(72, 214, 162, 0.34);
+    }
+
     #conn-actions {
       display: flex;
       gap: 6px;
       margin-top: 6px;
+      flex-wrap: wrap;
     }
 
     #conn-meta {
@@ -229,7 +273,7 @@
       -webkit-backdrop-filter: blur(8px);
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
       font-size: 11px;
-      max-width: min(360px, calc(100vw - 24px));
+      max-width: min(390px, calc(100vw - 24px));
     }
 
     #controls-panel summary {
@@ -288,24 +332,44 @@
       <span><strong>Space / Shift / Ctrl</strong> Jump / Sprint / Crouch</span>
       <span><strong>R / G / B</strong> Reload / Grenade / Fire Mode</span>
       <span><strong>1 / 2</strong> Primary / Secondary</span>
+      <span><strong>E</strong> Pickup Loot</span>
+      <span><strong>F</strong> Cycle Attachments</span>
+      <span><strong>4</strong> Armor Plate</span>
+      <span><strong>5</strong> Medkit</span>
+      <span><strong>M</strong> Switch Mode</span>
       <span><strong>T / L</strong> A-Life Squad / Toggle Pause</span>
       <span><strong>P</strong> Cycle Loopback RTT (0 / 50 / 150 ms)</span>
       <span><strong>H / Esc</strong> Hitbox Wireframes / Release Lock</span>
     </div>
   </details>
 
-  <aside id="conn-panel" aria-label="WebSocket connection">
+  <aside id="conn-panel" aria-label="Stage and WebSocket connection">
     <div id="conn-header">
-      <span><span id="conn-dot"></span>WS Connection</span>
+      <span><span id="conn-dot"></span>Stage &amp; Connection</span>
       <button id="conn-toggle" type="button" aria-expanded="true">Hide</button>
     </div>
     <div id="conn-body">
+      <div class="stage-row">
+        <label class="stage-label" for="map-select">Map</label>
+        <select id="map-select" class="stage-select" aria-label="Map selector">
+          <option value="range">Range (Multi-Story)</option>
+          <option value="parkhaus">Parkhaus 4-Floor GLB</option>
+        </select>
+      </div>
+      <div class="stage-row">
+        <label class="stage-label" for="mode-select">Mode</label>
+        <select id="mode-select" class="stage-select" aria-label="Game mode selector">
+          <option value="domination">Domination</option>
+          <option value="extraction">Extraction Raid</option>
+        </select>
+      </div>
       <div id="conn-row">
         <input id="ws-url" type="text" value="ws://127.0.0.1:27016" spellcheck="false" autocomplete="off" aria-label="WebSocket server URL">
         <button id="ws-connect" class="btn" type="button">Connect</button>
       </div>
       <div id="conn-actions">
         <button id="ws-local" class="btn btn-secondary" type="button">Local Loopback</button>
+        <button id="stage-apply" class="btn btn-accent" type="button">Apply Stage</button>
       </div>
       <div id="conn-meta">Mode: Local Loopback</div>
     </div>
@@ -314,30 +378,57 @@
   <script>
     (function () {
       const urlInput = document.getElementById('ws-url');
+      const mapSelect = document.getElementById('map-select');
+      const modeSelect = document.getElementById('mode-select');
       const connectBtn = document.getElementById('ws-connect');
       const localBtn = document.getElementById('ws-local');
+      const applyBtn = document.getElementById('stage-apply');
       const toggleBtn = document.getElementById('conn-toggle');
       const body = document.getElementById('conn-body');
       const dot = document.getElementById('conn-dot');
       const meta = document.getElementById('conn-meta');
 
       const params = new URLSearchParams(window.location.search);
-      const existingConnect = params.get('connect');
+      const existingConnect = params.get('connect') || '';
+      const initialMap = (params.get('map') || 'range').toLowerCase();
+      const initialMode = (params.get('mode') || 'domination').toLowerCase();
       const defaultUrl = 'ws://127.0.0.1:27016';
+
+      mapSelect.value = (initialMap === 'parkhaus') ? 'parkhaus' : 'range';
+      modeSelect.value = (initialMode === 'extraction') ? 'extraction' : 'domination';
+
+      function buildUrl(connectTarget) {
+        const nextParams = new URLSearchParams();
+        nextParams.set('map', mapSelect.value);
+        nextParams.set('mode', modeSelect.value);
+        if (connectTarget) {
+          nextParams.set('connect', connectTarget);
+        }
+        return window.location.pathname + '?' + nextParams.toString();
+      }
+
+      function updateMeta() {
+        const mapLabel = (mapSelect.value === 'parkhaus') ? 'Parkhaus 4F' : 'Range';
+        const modeLabel = (modeSelect.value === 'extraction') ? 'Extraction' : 'Domination';
+        if (existingConnect) {
+          meta.textContent = 'Live: ' + existingConnect + ' | ' + mapLabel + ' / ' + modeLabel;
+        } else {
+          meta.textContent = 'Local: ' + mapLabel + ' / ' + modeLabel;
+        }
+      }
+
       if (existingConnect) {
         urlInput.value = existingConnect;
         dot.classList.add('live');
-        meta.textContent = 'Mode: WS Live (' + existingConnect + ')';
       } else {
         urlInput.value = defaultUrl;
-        meta.textContent = 'Mode: Local Loopback';
       }
+      updateMeta();
 
       connectBtn.addEventListener('click', function () {
         const target = urlInput.value.trim();
         if (!target) return;
-        const nextUrl = window.location.pathname + '?connect=' + encodeURIComponent(target);
-        window.location.href = nextUrl;
+        window.location.href = buildUrl(target);
       });
 
       urlInput.addEventListener('keydown', function (ev) {
@@ -348,8 +439,16 @@
       });
 
       localBtn.addEventListener('click', function () {
-        window.location.href = window.location.pathname;
+        window.location.href = buildUrl(null);
       });
+
+      applyBtn.addEventListener('click', function () {
+        const target = existingConnect || null;
+        window.location.href = buildUrl(target);
+      });
+
+      mapSelect.addEventListener('change', updateMeta);
+      modeSelect.addEventListener('change', updateMeta);
 
       toggleBtn.addEventListener('click', function () {
         const hidden = body.hidden;

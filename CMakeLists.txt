@@ -39,6 +39,7 @@ if(SH_WASM)
     src/app/shooter_web_main.cpp
     src/core/shooter_core.cpp
     src/spatial/bvh3d.cpp
+    src/spatial/parkhaus_glb.cpp
     src/weapons/weapon_core.cpp
     src/combat/ballistics_and_grenades.cpp
     src/net/bitstream.cpp
@@ -135,6 +136,7 @@ endif()
 add_library(shooter_core STATIC
   src/core/shooter_core.cpp
   src/spatial/bvh3d.cpp
+  src/spatial/parkhaus_glb.cpp
   src/weapons/weapon_core.cpp
   src/combat/ballistics_and_grenades.cpp
   src/net/bitstream.cpp
@@ -145,6 +147,7 @@ add_library(shooter_core STATIC
   src/net/dedicated_server.cpp
   src/net/ws_bridge.cpp
   src/net/cell_cluster.cpp
+  src/net/mmo_cluster_net.cpp
   src/ai/tactical_ai_alife.cpp
   src/gameplay/inventory_and_modes.cpp
   src/adapters/ecosystem_bridges.cpp
@@ -180,6 +183,15 @@ add_executable(sh_server src/app/shooter_server_main.cpp)
 target_link_libraries(sh_server PRIVATE shooter_core)
 target_compile_options(sh_server PRIVATE ${SH_WARN})
 
+# Standalone multi-process MMO cluster executables (BaseApp router + CellApp shard node).
+add_executable(sh_router src/app/shooter_base_router_main.cpp)
+target_link_libraries(sh_router PRIVATE shooter_core)
+target_compile_options(sh_router PRIVATE ${SH_WARN})
+
+add_executable(sh_cell_node src/app/shooter_cell_node_main.cpp)
+target_link_libraries(sh_cell_node PRIVATE shooter_core)
+target_compile_options(sh_cell_node PRIVATE ${SH_WARN})
+
 # Interactive SDL3 + GLES3 3D sandbox using Progressive Engine's native `pe_sdl`.
 if(SH_SANDBOX AND SH_ENGINE_AVAILABLE AND TARGET pe_sdl)
   add_executable(sh_sandbox src/app/shooter_sandbox_main.cpp)
@@ -195,16 +207,19 @@ if(SH_TESTS)
   foreach(t
       bootstrap_smoke_test
       bvh3d_test
+      multistory_parkhaus_test
       weapon_combat_test
       net_lagcomp_test
       net_udp_server_test
       ws_bridge_crossplay_test
       mmo_cell_cluster_test
+      mmo_multiprocess_cluster_test
       tactical_ai_alife_test
       inventory_modes_test
       ecosystem_bridges_test
       combat_hud_test
-      pe_sandbox_render_test)
+      pe_sandbox_render_test
+      sandbox_gameplay_integration_test)
     add_executable(sh_${t} tests/${t}.cpp)
     target_link_libraries(sh_${t} PRIVATE shooter_core)
     target_compile_options(sh_${t} PRIVATE ${SH_WARN})

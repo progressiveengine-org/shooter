@@ -9,7 +9,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
-#include <unordered_set>
+#include <utility>
 #include <vector>
 
 #ifdef __EMSCRIPTEN__
@@ -17,10 +17,13 @@
 #endif
 
 #if SH_HAS_PROGRESSIVE_ENGINE
+#include "adapters/ecosystem_bridges.hpp"
 #include "ai/tactical_ai_alife.hpp"
 #include "audio/spatial3d.h"
 #include "engine/engine.h"
 #include "engine/renderer.h"
+#include "gameplay/inventory_and_modes.hpp"
+#include "input/actionmap.h"
 #include "net/bitstream.hpp"
 #include "net/sim_loopback.hpp"
 #include "net/ws_bridge.hpp"
@@ -30,10 +33,13 @@
 #include "platform/glhost.h"
 #include "platform/plat.h"
 #include "render/combat_hud.hpp"
+#include "spatial/parkhaus_glb.hpp"
 
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
+constexpr double kPlateActionDurationS = 1.8;
+constexpr double kMedkitActionDurationS = 2.5;
 
 struct EntityHealthSnapshot {
   float health = 100.0f;
@@ -70,6 +76,18 @@ const char* fireModeLabel(shooter::weapons::FireMode mode) noexcept {
   return "AUTO";
 }
 
+const char* gunshotClipForWeapon(std::uint16_t weapon_id) noexcept {
+  switch (weapon_id) {
+    case 2:
+      return "gunshot_pistol9mm";
+    case 3:
+      return "gunshot_dmr762";
+    case 1:
+    default:
+      return "gunshot_carbine556";
+  }
+}
+
 bool isReloadingPhase(shooter::weapons::WeaponPhase phase,
                       double reload_progress) noexcept {
   return phase == shooter::weapons::WeaponPhase::ReloadingTactical ||
@@ -77,7 +95,35 @@ bool isReloadingPhase(shooter::weapons::WeaponPhase phase,
          reload_progress > 0.0;
 }
 
-std::string extractConnectUrl(const std::string& search) {
+int hexDigitValue(char c) noexcept {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+  if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+  return -1;
+}
+
+std::string urlDecode(const std::string& val) {
+  std::string decoded;
+  decoded.reserve(val.size());
+  for (std::size_t i = 0; i < val.size(); ++i) {
+    if (val[i] == '%' && i + 2 < val.size()) {
+      const int hi = hexDigitValue(val[i + 1]);
+      const int lo = hexDigitValue(val[i + 2]);
+      if (hi >= 0 && lo >= 0) {
+        decoded.push_back(static_cast<char>((hi << 4) | lo));
+        i += 2;
+        continue;
+      }
+    } else if (val[i] == '+') {
+      decoded.push_back(' ');
+      continue;
+    }
+    decoded.push_back(val[i]);
+  }
+  return decoded;
+}
+
+std::string extractQueryParam(const std::string& search, const std::string& key) {
   std::string q = search;
   if (!q.empty() && q[0] == '?') {
     q.erase(0, 1);
@@ -90,29 +136,8 @@ std::string extractConnectUrl(const std::string& search) {
     }
     const std::string part = q.substr(pos, amp - pos);
     const std::size_t eq = part.find('=');
-    if (eq != std::string::npos && part.substr(0, eq) == "connect") {
-      const std::string val = part.substr(eq + 1);
-      std::string decoded;
-      decoded.reserve(val.size());
-      for (std::size_t i = 0; i < val.size(); ++i) {
-        if (val[i] == '%' && i + 2 < val.size()) {
-          auto hexVal = [](char c) -> int {
-            if (c >= '0' && c <= '9') return c - '0';
-            if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
-            if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
-            return -1;
-          };
-          const int hi = hexVal(val[i + 1]);
-          const int lo = hexVal(val[i + 2]);
-          if (hi >= 0 && lo >= 0) {
-            decoded.push_back(static_cast<char>((hi << 4) | lo));
-            i += 2;
-            continue;
-          }
-        }
-        decoded.push_back(val[i]);
-      }
-      return decoded;
+    if (eq != std::string::npos && part.substr(0, eq) == key) {
+      return urlDecode(part.substr(eq + 1));
     }
     if (amp >= q.size()) {
       break;
@@ -120,6 +145,47 @@ std::string extractConnectUrl(const std::string& search) {
     pos = amp + 1;
   }
   return {};
+}
+
+std::string toLowerAscii(std::string s) {
+  for (char& c : s) {
+    if (c >= 'A' && c <= 'Z') {
+      c = static_cast<char>(c - 'A' + 'a');
+    }
+  }
+  return s;
+}
+
+const char* attachmentLoadoutLabel(int idx) noexcept {
+  switch (((idx % 4) + 4) % 4) {
+    case 1:
+      return "SUPP";
+    case 2:
+      return "SUPP + REDDOT + GRIP";
+    case 3:
+      return "SCOPE4X + EXTMAG + SUPP";
+    case 0:
+    default:
+      return "STOCK";
+  }
+}
+
+std::vector<shooter::gameplay::AttachmentKind> attachmentLoadoutList(int idx) {
+  switch (((idx % 4) + 4) % 4) {
+    case 1:
+      return {shooter::gameplay::AttachmentKind::Suppressor};
+    case 2:
+      return {shooter::gameplay::AttachmentKind::Suppressor,
+              shooter::gameplay::AttachmentKind::RedDotOptic,
+              shooter::gameplay::AttachmentKind::VerticalGrip};
+    case 3:
+      return {shooter::gameplay::AttachmentKind::Scope4x,
+              shooter::gameplay::AttachmentKind::ExtendedMag,
+              shooter::gameplay::AttachmentKind::Suppressor};
+    case 0:
+    default:
+      return {};
+  }
 }
 
 struct WebShooterApp {
@@ -134,6 +200,27 @@ struct WebShooterApp {
   bool ws_was_live = false;
   double ws_ping_timer_s = 0.0;
   std::vector<shooter::net::ServerCombatEventsPacket> pending_combat_events;
+
+  // Step 4 / Step 5 bridges wired into the local authoritative cell world.
+  shooter::adapters::CalibratedBallisticsAdapter ballistics_adapter;
+  shooter::adapters::BodySimRigAdapter body_rig_adapter;
+
+  // Step 5 gameplay state: input map, inventory, loot, modes, attachments.
+  fs::input::ActionMap action_map;
+  shooter::gameplay::PlayerInventory player_inventory;
+  shooter::gameplay::WorldLootRegistry loot_registry;
+  shooter::gameplay::GameModeController game_modes;
+  shooter::gameplay::WeaponLoadoutModifiers attachment_mods{};
+  shooter::weapons::WeaponSpec active_carbine_spec;
+  int attachment_loadout_index = 0;
+
+  std::vector<shooter::Vec3> capture_zone_positions;
+  shooter::Vec3 extraction_zone_pos{};
+  bool is_parkhaus_map = false;
+  std::string map_label = "RANGE";
+  std::uint16_t pickup_ammo_bonus = 0;
+  shooter::CharacterProxyState ws_consumable_state{};
+  bool ws_consumable_initialized = false;
 
   std::unique_ptr<fs::audio::SpatialAudioEngine> audio;
   fs::Renderer renderer;
@@ -164,13 +251,10 @@ struct WebShooterApp {
 
   std::uint16_t emulated_rtt_ms = 0;
   bool show_hitboxes = false;
-  bool mouse_fire = false;
-  bool mouse_ads = false;
+  std::uint16_t pending_tap_buttons = shooter::InputButton::kNone;
 
   float yaw_rad = 0.0f;
   float pitch_rad = 0.0f;
-  std::uint16_t one_shot_buttons = shooter::InputButton::kNone;
-  std::unordered_set<std::string> held_keys;
 
   std::size_t total_impacts = 0;
   std::size_t total_character_hits = 0;
@@ -203,12 +287,85 @@ struct WebShooterApp {
     s2c_channel.configure(cfg);
   }
 
-  bool isKeyHeld(const char* code) const {
-    return held_keys.find(code) != held_keys.end();
+  void configureActionMap() {
+    action_map.loadDefaultShooterProfile();
+    action_map.clearActionBindings("on_foot", "plate");
+    action_map.clearActionBindings("on_foot", "medkit");
+    action_map.bindKey("on_foot", "interact", "KeyE");
+    action_map.bindKey("on_foot", "cycle_attachment", "KeyF");
+    action_map.bindKey("on_foot", "use_plate", "Digit4");
+    action_map.bindKey("on_foot", "use_medkit", "Digit5");
+    action_map.bindKey("on_foot", "toggle_mode", "KeyM");
+    action_map.defineAxis("move_forward", "move_forward", "move_back");
+    action_map.defineAxis("move_right", "move_right", "move_left");
+  }
+
+  void applyCurrentAttachmentLoadout() {
+    attachment_loadout_index = ((attachment_loadout_index % 4) + 4) % 4;
+    const std::vector<shooter::gameplay::AttachmentKind> atts =
+        attachmentLoadoutList(attachment_loadout_index);
+    player_inventory.primary_attachments = atts;
+    active_carbine_spec = shooter::gameplay::applyAttachments(
+        shooter::weapons::presetCarbine556(), atts, &attachment_mods);
+    hud_state.attachment_summary = attachmentLoadoutLabel(attachment_loadout_index);
+  }
+
+  void cycleAttachmentLoadout() {
+    attachment_loadout_index = (attachment_loadout_index + 1) % 4;
+    applyCurrentAttachmentLoadout();
+    hud_state.pushKillFeed(std::string("ATTACHMENTS: ") + hud_state.attachment_summary);
+  }
+
+  void setupSuppressedAudioClip() {
+    if (!audio || !audio->initialized()) {
+      return;
+    }
+    const fs::AudioBuffer base_clip = audio->getClip("gunshot_carbine556");
+    if (!base_clip) {
+      return;
+    }
+    const int channels = std::max(1, base_clip.numberOfChannels());
+    const int length = base_clip.length();
+    if (length <= 0 || base_clip.sampleRate() <= 0.0) {
+      return;
+    }
+    fs::AudioBuffer sup_clip =
+        audio->context().createBuffer(channels, length, base_clip.sampleRate());
+    if (!sup_clip) {
+      return;
+    }
+    for (int c = 0; c < channels; ++c) {
+      std::vector<float> samples = base_clip.getChannelData(c);
+      float lp = 0.0f;
+      for (float& s : samples) {
+        lp = lp * 0.78f + s * 0.22f;
+        s = lp * 0.42f;
+      }
+      sup_clip.copyToChannel(samples, c, 0);
+    }
+    audio->registerClip("gunshot_carbine556_suppressed", sup_clip);
   }
 
   bool isWsLive() const noexcept {
     return (ws_client != nullptr && ws_client->isConnected());
+  }
+
+  bool isTextInputFocused() const {
+    const fs::dom::El active = fs::dom::activeElement();
+    if (!active) {
+      return false;
+    }
+    const std::string tag = active.get("tagName");
+    return tag == "INPUT" || tag == "SELECT" || tag == "TEXTAREA";
+  }
+
+  shooter::net::AuthoritativeCellWorld::PlayerSlot* findLocalServerSlotMut() {
+    for (auto& slot : server.playersMut()) {
+      if (slot.character.entity_id == local_player_id) {
+        return &slot;
+      }
+    }
+    return nullptr;
   }
 
   void unlockAudio() {
@@ -251,19 +408,22 @@ struct WebShooterApp {
 
   void attachInputHandlers() {
     auto on_keydown = [this](fs::dom::Event& ev) {
+      if (isTextInputFocused()) {
+        return;
+      }
       unlockAudio();
-      held_keys.insert(ev.code);
+      action_map.feedKey(ev.code, true);
       if (!ev.repeat) {
         if (ev.code == "KeyR") {
-          one_shot_buttons |= shooter::InputButton::kReload;
+          pending_tap_buttons |= shooter::InputButton::kReload;
         } else if (ev.code == "KeyG") {
-          one_shot_buttons |= shooter::InputButton::kThrowGrenade;
+          pending_tap_buttons |= shooter::InputButton::kThrowGrenade;
         } else if (ev.code == "KeyB") {
-          one_shot_buttons |= shooter::InputButton::kToggleFireMode;
+          pending_tap_buttons |= shooter::InputButton::kToggleFireMode;
         } else if (ev.code == "Digit1") {
-          one_shot_buttons |= shooter::InputButton::kSwitchPrimary;
+          pending_tap_buttons |= shooter::InputButton::kSwitchPrimary;
         } else if (ev.code == "Digit2") {
-          one_shot_buttons |= shooter::InputButton::kSwitchSecondary;
+          pending_tap_buttons |= shooter::InputButton::kSwitchSecondary;
         } else if (ev.code == "KeyP") {
           const std::uint16_t next_rtt =
               (emulated_rtt_ms == 0) ? 50 : (emulated_rtt_ms == 50 ? 150 : 0);
@@ -301,7 +461,7 @@ struct WebShooterApp {
     };
 
     auto on_keyup = [this](fs::dom::Event& ev) {
-      held_keys.erase(ev.code);
+      action_map.feedKey(ev.code, false);
     };
 
     auto on_pointer_down = [this](fs::dom::Event& ev) {
@@ -309,20 +469,12 @@ struct WebShooterApp {
       if (fs::dom::pointerLockElement() != canvas) {
         canvas.requestPointerLock();
       }
-      if (ev.button == 0) {
-        mouse_fire = true;
-      } else if (ev.button == 2) {
-        mouse_ads = true;
-      }
+      action_map.feedMouseButton(ev.button, true);
       ev.preventDefault();
     };
 
     auto on_pointer_up = [this](fs::dom::Event& ev) {
-      if (ev.button == 0) {
-        mouse_fire = false;
-      } else if (ev.button == 2) {
-        mouse_ads = false;
-      }
+      action_map.feedMouseButton(ev.button, false);
     };
 
     auto on_pointer_move = [this](fs::dom::Event& ev) {
@@ -332,15 +484,7 @@ struct WebShooterApp {
       if (ev.movementX == 0.0 && ev.movementY == 0.0) {
         return;
       }
-      constexpr double kMouseSensitivity = 0.0022;
-      yaw_rad = static_cast<float>(
-          std::remainder(
-              static_cast<double>(yaw_rad) - ev.movementX * kMouseSensitivity,
-              2.0 * kPi));
-      pitch_rad = static_cast<float>(std::clamp(
-          static_cast<double>(pitch_rad) - ev.movementY * kMouseSensitivity,
-          -1.45,
-          1.45));
+      action_map.feedMouseDelta(ev.movementX, ev.movementY);
       ev.preventDefault();
     };
 
@@ -351,9 +495,12 @@ struct WebShooterApp {
     fs::dom::window().on("pointerup", on_pointer_up);
     fs::dom::window().on("pointermove", on_pointer_move);
     fs::dom::window().on("blur", [this](fs::dom::Event&) {
-      held_keys.clear();
-      mouse_fire = false;
-      mouse_ads = false;
+      action_map.clearHeldState();
+    });
+    fs::dom::document().on("pointerlockchange", [this](fs::dom::Event&) {
+      if (fs::dom::pointerLockElement() != canvas) {
+        action_map.clearHeldState();
+      }
     });
     canvas.on("pointerdown", on_pointer_down);
     canvas.on("contextmenu", on_context_menu);
@@ -363,36 +510,45 @@ struct WebShooterApp {
   shooter::InputCmd buildInputCommand() {
     shooter::InputCmd cmd{};
     cmd.tick = sim_tick;
-    float forward = 0.0f;
-    float right = 0.0f;
-    if (isKeyHeld("KeyW")) forward += 1.0f;
-    if (isKeyHeld("KeyS")) forward -= 1.0f;
-    if (isKeyHeld("KeyD")) right += 1.0f;
-    if (isKeyHeld("KeyA")) right -= 1.0f;
-    cmd.move_forward = forward;
-    cmd.move_right = right;
+    cmd.move_forward = static_cast<float>(action_map.axis("move_forward"));
+    cmd.move_right = static_cast<float>(action_map.axis("move_right"));
     cmd.yaw_rad = yaw_rad;
     cmd.pitch_rad = pitch_rad;
     cmd.client_rtt_ms = emulated_rtt_ms;
 
-    std::uint16_t buttons = one_shot_buttons;
-    if (mouse_fire) {
+    std::uint16_t buttons = pending_tap_buttons;
+    pending_tap_buttons = shooter::InputButton::kNone;
+    if (action_map.wasPressed("reload")) {
+      buttons |= shooter::InputButton::kReload;
+    }
+    if (action_map.wasPressed("grenade")) {
+      buttons |= shooter::InputButton::kThrowGrenade;
+    }
+    if (action_map.wasPressed("fire_mode")) {
+      buttons |= shooter::InputButton::kToggleFireMode;
+    }
+    if (action_map.wasPressed("slot_1")) {
+      buttons |= shooter::InputButton::kSwitchPrimary;
+    }
+    if (action_map.wasPressed("slot_2")) {
+      buttons |= shooter::InputButton::kSwitchSecondary;
+    }
+    if (action_map.isDown("fire")) {
       buttons |= shooter::InputButton::kFire;
     }
-    if (mouse_ads) {
+    if (action_map.isDown("ads")) {
       buttons |= shooter::InputButton::kAds;
     }
-    if (isKeyHeld("Space")) {
+    if (action_map.isDown("jump")) {
       buttons |= shooter::InputButton::kJump;
     }
-    if (isKeyHeld("ShiftLeft")) {
+    if (action_map.isDown("sprint")) {
       buttons |= shooter::InputButton::kSprint;
     }
-    if (isKeyHeld("ControlLeft")) {
+    if (action_map.isDown("crouch")) {
       buttons |= shooter::InputButton::kCrouch;
     }
     cmd.buttons = buttons;
-    one_shot_buttons = shooter::InputButton::kNone;
     return cmd;
   }
 
@@ -442,6 +598,122 @@ struct WebShooterApp {
     alife_enabled = true;
     last_alife_event_count = 0;
     hud_state.pushKillFeed("A-LIFE: 2 online / 2 offline squads initialized");
+  }
+
+  void spawnLootDrops(const std::vector<shooter::Vec3>& preferred_positions,
+                      const shooter::Vec3& spawn_pos) {
+    const shooter::Vec3 fallback_offsets[6] = {
+        {1.8, 0.0, -2.0},
+        {-4.5, 0.0, -4.0},
+        {4.5, 0.0, -4.0},
+        {-8.0, 0.0, -1.0},
+        {8.0, 0.0, -1.0},
+        {0.0, 0.0, 4.0},
+    };
+    for (int i = 0; i < 6; ++i) {
+      shooter::Vec3 pos = spawn_pos + fallback_offsets[i];
+      if (static_cast<std::size_t>(i) < preferred_positions.size()) {
+        pos = preferred_positions[static_cast<std::size_t>(i)];
+      }
+      shooter::gameplay::LootItem item{};
+      item.item_id = static_cast<std::uint32_t>(i + 1);
+      switch (i) {
+        case 0:
+          item.kind = shooter::gameplay::LootItemKind::AmmoBox;
+          item.subtype = 1;
+          item.quantity = 60;
+          item.value_credits = 50;
+          item.label = "5.56 AMMO BOX";
+          break;
+        case 1:
+          item.kind = shooter::gameplay::LootItemKind::ArmorPlate;
+          item.quantity = 1;
+          item.value_credits = 150;
+          item.label = "ARMOR PLATE";
+          break;
+        case 2:
+          item.kind = shooter::gameplay::LootItemKind::Medkit;
+          item.quantity = 1;
+          item.value_credits = 200;
+          item.label = "FIELD MEDKIT";
+          break;
+        case 3:
+          item.kind = shooter::gameplay::LootItemKind::ValuableIntel;
+          item.quantity = 1;
+          item.value_credits = 900;
+          item.label = "INTEL CACHE A";
+          break;
+        case 4:
+          item.kind = shooter::gameplay::LootItemKind::ValuableIntel;
+          item.quantity = 1;
+          item.value_credits = 1200;
+          item.label = "INTEL CACHE B";
+          break;
+        case 5:
+        default:
+          item.kind = shooter::gameplay::LootItemKind::ValuableIntel;
+          item.quantity = 1;
+          item.value_credits = 1500;
+          item.label = "ENCRYPTED DRIVE";
+          break;
+      }
+      loot_registry.spawnDrop(pos, std::move(item));
+    }
+  }
+
+  void populateGameplayForRange() {
+    capture_zone_positions = {
+        {-14.0, 0.0, -6.0},
+        {0.0, 0.0, -20.0},
+        {14.0, 0.0, -6.0},
+    };
+    extraction_zone_pos = {0.0, 0.0, -22.0};
+    const std::vector<shooter::Vec3> range_loot = {
+        {1.5, 0.0, 15.5},
+        {-6.0, 0.0, 8.0},
+        {6.0, 0.0, 8.0},
+        {-4.0, 0.0, -9.5},
+        {4.0, 0.0, -18.0},
+        {0.0, 4.0, -23.5},
+    };
+    spawnLootDrops(range_loot, {0.0, 0.0, 18.0});
+  }
+
+  void populateGameplayForParkhaus(const shooter::spatial::ParkhausArenaInfo& info) {
+    capture_zone_positions.clear();
+    for (std::size_t i = 0; i < info.domination_zones.size() && i < 3; ++i) {
+      capture_zone_positions.push_back(info.domination_zones[i]);
+    }
+    while (capture_zone_positions.size() < 3) {
+      const double y = (capture_zone_positions.size() == 1 && !info.floor_y_m.empty())
+                           ? info.floor_y_m.front()
+                           : 0.0;
+      capture_zone_positions.push_back(shooter::Vec3{0.0, y, -4.0});
+    }
+    extraction_zone_pos = info.extraction_zone;
+    spawnLootDrops(info.loot_spawns, info.player_spawn);
+  }
+
+  void configureGameMode(bool extraction) {
+    if (extraction) {
+      game_modes.initExtraction();
+      game_modes.addExtractionZone("LZ", extraction_zone_pos, 5.0, 5.0);
+    } else {
+      game_modes.initDomination(100.0);
+      if (capture_zone_positions.size() >= 3) {
+        game_modes.addCaptureZone("A", capture_zone_positions[0], 5.5);
+        game_modes.addCaptureZone("B", capture_zone_positions[1], 5.5);
+        game_modes.addCaptureZone("C", capture_zone_positions[2], 5.5);
+      }
+    }
+  }
+
+  void switchGameMode() {
+    const bool next_extraction =
+        (game_modes.mode() != shooter::gameplay::GameModeKind::Extraction);
+    configureGameMode(next_extraction);
+    hud_state.pushKillFeed(next_extraction ? "MODE: EXTRACTION RAID"
+                                           : "MODE: DOMINATION");
   }
 
   void recordHitFeedback(const shooter::CharacterProxyState& local_state,
@@ -523,7 +795,221 @@ struct WebShooterApp {
     }
   }
 
+  void dispatchCombatEvents(
+      const std::vector<shooter::net::ShotFiredNetEvent>& shots,
+      const std::vector<shooter::combat::TracerSegment>& tracers,
+      const std::vector<shooter::combat::ProjectileImpactEvent>& impacts,
+      const std::vector<shooter::combat::GrenadeDetonationEvent>& detonations,
+      const shooter::Vec3& eye_pos,
+      const shooter::Vec3& fwd) {
+    static const std::vector<shooter::net::ShotFiredNetEvent> kNoShots;
+    pe_scene.processCombatEvents(
+        kNoShots, tracers, impacts, detonations, bvh, eye_pos, fwd, audio.get());
+
+    const bool audio_ready = (audio && audio->initialized());
+    for (const auto& shot : shots) {
+      pe_scene.vfx.spawnMuzzleFlash(shot.muzzle_pos, shot.dir);
+      if (!audio_ready) {
+        continue;
+      }
+      const bool is_local_shot =
+          ws_client ? (shot.shooter_id == ws_client->localEntityId()) : true;
+      const double sound_scale =
+          is_local_shot ? std::clamp(attachment_mods.sound_range_scale, 0.15, 1.0) : 1.0;
+      const bool suppressed = is_local_shot && attachment_mods.suppressed;
+
+      fs::audio::SpatialSourceParams gun{};
+      gun.position = fs::Vector3(shot.muzzle_pos.x, shot.muzzle_pos.y, shot.muzzle_pos.z);
+      gun.gain = sound_scale;
+      gun.refDistance = 3.0 * std::max(0.35, sound_scale);
+      gun.maxDistance = 180.0 * sound_scale;
+      gun.occlusion = 0.0;
+      gun.indoorFactor = 0.45;
+      const double dist = shooter::distance(eye_pos, shot.muzzle_pos);
+      gun.enableSpeedOfSoundDelay = (dist > 12.0);
+      const std::string clip =
+          (suppressed && audio->hasClip("gunshot_carbine556_suppressed"))
+              ? std::string("gunshot_carbine556_suppressed")
+              : std::string(gunshotClipForWeapon(shot.weapon_id));
+      audio->playClip3D(clip, gun);
+
+      fs::audio::SpatialSourceParams shell{};
+      shell.position = fs::Vector3(shot.muzzle_pos.x + 0.16,
+                                   std::max(0.04, shot.muzzle_pos.y - 0.45),
+                                   shot.muzzle_pos.z);
+      shell.gain = 0.55 * sound_scale;
+      shell.refDistance = 1.5;
+      shell.maxDistance = 40.0 * sound_scale;
+      shell.occlusion = 0.0;
+      shell.indoorFactor = 0.45;
+      shell.enableDoppler = false;
+      audio->playClip3D("shell_casing", shell);
+    }
+  }
+
+  void tickGameplaySystems(const shooter::Vec3& player_pos, bool ws_live) {
+    // KeyE: pickup nearest loot drop within 3.0 m.
+    if (action_map.wasPressed("interact")) {
+      shooter::gameplay::LootItem picked{};
+      if (loot_registry.tryPickupNearest(player_pos, 3.0, player_inventory, &picked)) {
+        hud_state.pushKillFeed("LOOT: " + picked.label);
+        if (picked.kind == shooter::gameplay::LootItemKind::AmmoBox) {
+          pickup_ammo_bonus = static_cast<std::uint16_t>(std::min<int>(
+              9999,
+              static_cast<int>(pickup_ammo_bonus) + static_cast<int>(picked.quantity)));
+          if (!ws_live) {
+            if (auto* slot = findLocalServerSlotMut()) {
+              if (slot->active_slot == 0) {
+                slot->primary_weapon.reserve_ammo = static_cast<std::uint16_t>(
+                    std::min<int>(9999,
+                                  static_cast<int>(slot->primary_weapon.reserve_ammo) +
+                                      static_cast<int>(picked.quantity)));
+              }
+            }
+          }
+        } else if (picked.kind == shooter::gameplay::LootItemKind::ArmorPlate) {
+          hud_state.pushKillFeed("+ARMOR PLATE (" +
+                                 std::to_string(player_inventory.armor_plates) + ")");
+        } else if (picked.kind == shooter::gameplay::LootItemKind::Medkit) {
+          hud_state.pushKillFeed("+MEDKIT (" +
+                                 std::to_string(player_inventory.medkits) + ")");
+        } else if (picked.kind == shooter::gameplay::LootItemKind::ValuableIntel) {
+          hud_state.pushKillFeed("+INTEL " + std::to_string(picked.value_credits) +
+                                 " CR");
+        }
+      }
+    }
+
+    // KeyF: cycle attachment loadouts.
+    if (action_map.wasPressed("cycle_attachment")) {
+      cycleAttachmentLoadout();
+    }
+
+    // KeyM: live toggle between Domination and Extraction modes.
+    if (action_map.wasPressed("toggle_mode")) {
+      switchGameMode();
+    }
+
+    // Character state for timed consumables (plate / medkit).
+    shooter::CharacterProxyState consumable_ch{};
+    if (ws_live) {
+      const auto& pred_ch = ws_client->predicted().localPredictedState();
+      if (!ws_consumable_initialized || !pred_ch.alive ||
+          pred_ch.health < ws_consumable_state.health) {
+        ws_consumable_state = pred_ch;
+        ws_consumable_initialized = true;
+      } else {
+        ws_consumable_state.entity_id = pred_ch.entity_id;
+        ws_consumable_state.position = pred_ch.position;
+        ws_consumable_state.alive = pred_ch.alive;
+        ws_consumable_state.health = std::max(ws_consumable_state.health, pred_ch.health);
+        ws_consumable_state.armor = std::max(ws_consumable_state.armor, pred_ch.armor);
+      }
+      consumable_ch = ws_consumable_state;
+    } else {
+      if (auto* slot = findLocalServerSlotMut()) {
+        consumable_ch = slot->character;
+      } else {
+        consumable_ch = client.localPredictedState();
+      }
+    }
+
+    // Digit4: start inserting armor plate.
+    if (action_map.wasPressed("use_plate")) {
+      if (player_inventory.startInsertArmorPlate(consumable_ch)) {
+        hud_state.pushKillFeed("APPLYING ARMOR PLATE...");
+      } else if (player_inventory.using_plate) {
+        hud_state.pushKillFeed("ALREADY APPLYING PLATE");
+      } else if (player_inventory.armor_plates == 0) {
+        hud_state.pushKillFeed("NO ARMOR PLATES");
+      } else if (consumable_ch.armor >= 99.5f) {
+        hud_state.pushKillFeed("ARMOR ALREADY FULL");
+      } else if (player_inventory.using_medkit) {
+        hud_state.pushKillFeed("BUSY USING MEDKIT");
+      }
+    }
+
+    // Digit5: start using medkit.
+    if (action_map.wasPressed("use_medkit")) {
+      if (player_inventory.startUseMedkit(consumable_ch)) {
+        hud_state.pushKillFeed("USING MEDKIT...");
+      } else if (player_inventory.using_medkit) {
+        hud_state.pushKillFeed("ALREADY USING MEDKIT");
+      } else if (player_inventory.medkits == 0) {
+        hud_state.pushKillFeed("NO MEDKITS");
+      } else if (consumable_ch.health >= 99.5f) {
+        hud_state.pushKillFeed("HEALTH ALREADY FULL");
+      } else if (player_inventory.using_plate) {
+        hud_state.pushKillFeed("BUSY INSERTING PLATE");
+      }
+    }
+
+    player_inventory.stepConsumables(consumable_ch, shooter::kFixedDt);
+    if (ws_live) {
+      ws_consumable_state = consumable_ch;
+    } else if (auto* slot = findLocalServerSlotMut()) {
+      slot->character.health = consumable_ch.health;
+      slot->character.armor = consumable_ch.armor;
+    }
+
+    // Build character snapshot list and step active game mode.
+    std::vector<shooter::CharacterProxyState> chars;
+    if (ws_live) {
+      const auto& pred = ws_client->predicted();
+      if (pred.localPredictedState().entity_id != shooter::kInvalidEntityId) {
+        chars.push_back(pred.localPredictedState());
+      }
+      for (const auto& re : pred.remoteEntities()) {
+        shooter::CharacterProxyState cs{};
+        cs.entity_id = re.entity_id;
+        cs.position = re.position;
+        cs.velocity = re.velocity;
+        cs.yaw_rad = re.yaw_rad;
+        cs.pitch_rad = re.pitch_rad;
+        cs.stance = re.stance;
+        cs.health = re.health;
+        cs.armor = re.armor;
+        cs.alive = re.alive;
+        cs.team_id = re.team_id;
+        chars.push_back(cs);
+      }
+    } else {
+      chars.reserve(server.players().size());
+      for (const auto& slot : server.players()) {
+        chars.push_back(slot.character);
+      }
+    }
+
+    if (game_modes.mode() == shooter::gameplay::GameModeKind::Domination) {
+      game_modes.stepDomination(chars, shooter::kFixedDt);
+    } else {
+      std::unordered_map<shooter::EntityId, shooter::gameplay::PlayerInventory> inv_map;
+      inv_map[local_player_id] = player_inventory;
+      std::vector<shooter::gameplay::ExtractionReceipt> receipts;
+      game_modes.stepExtraction(chars, inv_map, shooter::kFixedDt, receipts);
+      auto it = inv_map.find(local_player_id);
+      if (it != inv_map.end()) {
+        player_inventory = it->second;
+      }
+      for (const auto& receipt : receipts) {
+        if (receipt.player_id == local_player_id) {
+          hud_state.pushKillFeed(
+              "EXTRACTED: " + std::to_string(receipt.credits_extracted) + " CR (" +
+              std::to_string(receipt.items_extracted) + " ITEMS)");
+        }
+      }
+    }
+  }
+
   void stepFixedTick() {
+    action_map.beginTick();
+    const bool ads_active = action_map.isDown("ads");
+    const std::pair<double, double> look_delta = action_map.consumeLookDelta(ads_active);
+    yaw_rad = static_cast<float>(
+        std::remainder(static_cast<double>(yaw_rad) + look_delta.first, 2.0 * kPi));
+    pitch_rad = static_cast<float>(std::clamp(
+        static_cast<double>(pitch_rad) + look_delta.second, -1.45, 1.45));
+
     const shooter::InputCmd raw_cmd = buildInputCommand();
     if (isWsLive()) {
       (void)ws_client->sendInputTick(raw_cmd, bvh, shooter::kFixedDt, sim_time_s);
@@ -550,6 +1036,7 @@ struct WebShooterApp {
           recordHitFeedback(local_state, local_id, imp, false, headshot);
         }
       }
+      tickGameplaySystems(local_state.position, true);
       updatePrevHealthMaps();
       ++sim_tick;
       sim_time_s += shooter::kFixedDt;
@@ -618,22 +1105,36 @@ struct WebShooterApp {
     }
     total_detonations += server.lastTickDetonations().size();
 
+    // Step gameplay systems (loot, attachments, consumables, modes) before snapshot.
+    const auto* local_slot = server.findPlayer(local_player_id);
+    const shooter::Vec3 local_pos =
+        (local_slot != nullptr) ? local_slot->character.position : local_state.position;
+    tickGameplaySystems(local_pos, false);
+
     // Feed local authoritative combat events into 3D VFX and spatial audio.
     {
       const shooter::Vec3 eye_pos{
-          local_state.position.x,
-          local_state.position.y + 1.62,
-          local_state.position.z};
+          local_pos.x,
+          local_pos.y + 1.62,
+          local_pos.z};
       const shooter::Vec3 fwd = shooter::lookDirection(
           static_cast<double>(yaw_rad), static_cast<double>(pitch_rad));
-      pe_scene.processCombatEvents(server.lastTickShots(),
-                                   server.lastTickTracers(),
-                                   server.lastTickImpacts(),
-                                   server.lastTickDetonations(),
-                                   bvh,
-                                   eye_pos,
-                                   fwd,
-                                   audio.get());
+      std::vector<shooter::net::ShotFiredNetEvent> local_shots;
+      local_shots.reserve(server.lastTickShots().size());
+      for (const auto& s : server.lastTickShots()) {
+        local_shots.push_back(shooter::net::ShotFiredNetEvent{
+            .shooter_id = s.shooter_id,
+            .weapon_id = s.weapon_id,
+            .muzzle_pos = s.muzzle_pos,
+            .dir = s.dir,
+        });
+      }
+      dispatchCombatEvents(local_shots,
+                           server.lastTickTracers(),
+                           server.lastTickImpacts(),
+                           server.lastTickDetonations(),
+                           eye_pos,
+                           fwd);
     }
 
     // Server -> Client snapshot serialization and loopback delivery.
@@ -809,9 +1310,10 @@ struct WebShooterApp {
   }
 
   void drawVitalsPanel(fs::Ctx2D& g, int w, int h) {
+    (void)w;
     const double px = 16.0;
-    const double pw = 228.0;
-    const double ph = 70.0;
+    const double pw = 252.0;
+    const double ph = 98.0;
     const double py = std::max(16.0, static_cast<double>(h) - ph - 16.0);
 
     g.fillStyle("rgba(10, 16, 24, 0.68)");
@@ -888,12 +1390,53 @@ struct WebShooterApp {
     g.textAlign("right");
     g.fillStyle("rgba(104, 224, 255, 0.98)");
     g.fillText(std::to_string(static_cast<int>(std::lround(ar))), px + pw - 12.0, ar_row_y);
+
+    // Consumable counters: [4] PLATES and [5] MEDKIT.
+    const double pill_y = py + 66.0;
+    const double pill_h = 22.0;
+    const double pill_gap = 8.0;
+    const double pill_w = (pw - 24.0 - pill_gap) * 0.5;
+    const double left_x = px + 12.0;
+    const double right_x = left_x + pill_w + pill_gap;
+
+    const bool plate_active = (hud_state.armor_plates > 0);
+    g.fillStyle(plate_active ? "rgba(64, 160, 255, 0.22)" : "rgba(255, 255, 255, 0.06)");
+    g.beginPath();
+    g.roundRect(left_x, pill_y, pill_w, pill_h, 4.0);
+    g.fill();
+    g.strokeStyle(plate_active ? "rgba(96, 196, 255, 0.72)" : "rgba(130, 185, 220, 0.24)");
+    g.lineWidth(1.0);
+    g.beginPath();
+    g.roundRect(left_x, pill_y, pill_w, pill_h, 4.0);
+    g.stroke();
+    g.font("700 10px ui-monospace, monospace");
+    g.textAlign("center");
+    g.fillStyle(plate_active ? "rgba(190, 232, 255, 0.98)" : "rgba(154, 180, 203, 0.62)");
+    g.fillText("[4] PLATES: " + std::to_string(hud_state.armor_plates),
+               left_x + pill_w * 0.5,
+               pill_y + pill_h * 0.5 + 0.5);
+
+    const bool med_active = (hud_state.medkits > 0);
+    g.fillStyle(med_active ? "rgba(72, 214, 162, 0.20)" : "rgba(255, 255, 255, 0.06)");
+    g.beginPath();
+    g.roundRect(right_x, pill_y, pill_w, pill_h, 4.0);
+    g.fill();
+    g.strokeStyle(med_active ? "rgba(72, 214, 162, 0.72)" : "rgba(130, 185, 220, 0.24)");
+    g.lineWidth(1.0);
+    g.beginPath();
+    g.roundRect(right_x, pill_y, pill_w, pill_h, 4.0);
+    g.stroke();
+    g.textAlign("center");
+    g.fillStyle(med_active ? "rgba(164, 246, 214, 0.98)" : "rgba(154, 180, 203, 0.62)");
+    g.fillText("[5] MEDKIT: " + std::to_string(hud_state.medkits),
+               right_x + pill_w * 0.5,
+               pill_y + pill_h * 0.5 + 0.5);
     g.textAlign("left");
   }
 
   void drawWeaponPanel(fs::Ctx2D& g, int w, int h) {
     const double pw = 244.0;
-    const double ph = 70.0;
+    const double ph = 98.0;
     const double px = std::max(8.0, static_cast<double>(w) - pw - 16.0);
     const double py = std::max(16.0, static_cast<double>(h) - ph - 16.0);
 
@@ -933,6 +1476,27 @@ struct WebShooterApp {
     g.fillStyle("rgba(176, 228, 255, 0.98)");
     g.fillText(mode_text, badge_x + badge_w * 0.5, badge_y + badge_h * 0.5 + 0.5);
 
+    // Equipped attachment loadout badge.
+    const double att_w = pw - 24.0;
+    const double att_h = 18.0;
+    const double att_x = px + 12.0;
+    const double att_y = py + 29.0;
+    g.fillStyle("rgba(72, 214, 162, 0.16)");
+    g.beginPath();
+    g.roundRect(att_x, att_y, att_w, att_h, 4.0);
+    g.fill();
+    g.strokeStyle("rgba(72, 214, 162, 0.55)");
+    g.lineWidth(1.0);
+    g.beginPath();
+    g.roundRect(att_x, att_y, att_w, att_h, 4.0);
+    g.stroke();
+    g.font("700 10px ui-monospace, monospace");
+    g.textAlign("center");
+    g.fillStyle("rgba(176, 244, 222, 0.98)");
+    g.fillText("ATTACH: " + hud_state.attachment_summary,
+               att_x + att_w * 0.5,
+               att_y + att_h * 0.5 + 0.5);
+
     const bool low_ammo = (hud_state.ammo_in_mag <= 5);
     const bool empty_ammo = (hud_state.ammo_in_mag == 0 && !hud_state.round_in_chamber);
     const int ammo_r = empty_ammo ? 245 : (low_ammo ? 255 : 250);
@@ -947,19 +1511,19 @@ struct WebShooterApp {
     g.font("700 24px ui-monospace, monospace");
     g.textAlign("left");
     g.fillStyle(rgbaCss(ammo_r, ammo_g, ammo_b, 0.98));
-    g.fillText(mag_text, px + 12.0, py + 38.0);
+    g.fillText(mag_text, px + 12.0, py + 62.0);
 
     const double mag_w = g.measureText(mag_text).width;
     const std::string reserve_text = "/ " + std::to_string(hud_state.reserve_ammo);
     g.font("600 14px ui-monospace, monospace");
     g.fillStyle("rgba(176, 200, 220, 0.90)");
-    g.fillText(reserve_text, px + 12.0 + mag_w + 10.0, py + 42.0);
+    g.fillText(reserve_text, px + 12.0 + mag_w + 10.0, py + 66.0);
 
     if (isReloadingPhase(hud_state.weapon_phase, hud_state.reload_progress)) {
       const double progress = std::clamp(hud_state.reload_progress, 0.0, 1.0);
       const double rx = px + 12.0;
       const double rw = pw - 24.0;
-      const double ry = py + ph - 12.0;
+      const double ry = py + ph - 11.0;
       g.fillStyle("rgba(255, 255, 255, 0.14)");
       g.beginPath();
       g.roundRect(rx, ry, rw, 5.0, 2.5);
@@ -974,23 +1538,234 @@ struct WebShooterApp {
     g.textAlign("left");
   }
 
+  void drawObjectiveBar(fs::Ctx2D& g, int w) {
+    const bool is_dom = (game_modes.mode() == shooter::gameplay::GameModeKind::Domination);
+    const double bw = 344.0;
+    const double bh = is_dom ? 58.0 : 54.0;
+    const double by = (w < 1280) ? 44.0 : 12.0;
+    const double bx = std::max(12.0, (static_cast<double>(w) - bw) * 0.5);
+
+    g.fillStyle("rgba(10, 16, 24, 0.74)");
+    g.beginPath();
+    g.roundRect(bx, by, bw, bh, 8.0);
+    g.fill();
+
+    g.strokeStyle(is_dom ? "rgba(96, 196, 255, 0.48)" : "rgba(72, 214, 162, 0.52)");
+    g.lineWidth(1.2);
+    g.beginPath();
+    g.roundRect(bx, by, bw, bh, 8.0);
+    g.stroke();
+
+    g.font("700 11px ui-monospace, monospace");
+    g.textBaseline("middle");
+    g.textAlign("left");
+    g.fillStyle("rgba(226, 240, 252, 0.95)");
+    const std::string header_left = hud_state.map_label + " | " + hud_state.mode_label;
+    g.fillText(header_left, bx + 10.0, by + 14.0);
+
+    g.textAlign("right");
+    if (is_dom) {
+      const std::string score_txt =
+          "BLU " + std::to_string(static_cast<int>(std::lround(hud_state.team0_score))) +
+          " : " + std::to_string(static_cast<int>(std::lround(hud_state.team1_score))) +
+          " RED";
+      g.fillStyle("rgba(168, 224, 255, 0.98)");
+      g.fillText(score_txt, bx + bw - 10.0, by + 14.0);
+    } else {
+      const std::string cred_txt =
+          "BAG " + std::to_string(hud_state.backpack_credits) +
+          " CR | BANK " + std::to_string(hud_state.extracted_credits) + " CR";
+      g.fillStyle("rgba(144, 236, 196, 0.98)");
+      g.fillText(cred_txt, bx + bw - 10.0, by + 14.0);
+    }
+
+    if (is_dom) {
+      const double pad = 8.0;
+      const double gap = 6.0;
+      const std::size_t count = std::min<std::size_t>(hud_state.zones.size(), 3u);
+      const double slot_w = (bw - 2.0 * pad - gap * 2.0) / 3.0;
+      const double badge_y = by + 26.0;
+      const double badge_h = 25.0;
+      for (std::size_t i = 0; i < 3; ++i) {
+        const double zx = bx + pad + static_cast<double>(i) * (slot_w + gap);
+        int fill_r = 28;
+        int fill_g = 38;
+        int fill_b = 52;
+        int stroke_r = 120;
+        int stroke_g = 146;
+        int stroke_b = 176;
+        std::string label(1, "ABC"[i]);
+        double progress = 0.0;
+        bool contested = false;
+        const bool has_zone = (i < count);
+        if (has_zone) {
+          const auto& z = hud_state.zones[i];
+          if (!z.label.empty()) {
+            label = z.label;
+          }
+          progress = std::clamp(z.progress, -1.0, 1.0);
+          contested = z.contested;
+          if (z.owner_team == 0) {
+            fill_r = 26;
+            fill_g = 96;
+            fill_b = 178;
+            stroke_r = 84;
+            stroke_g = 190;
+            stroke_b = 255;
+          } else if (z.owner_team == 1) {
+            fill_r = 168;
+            fill_g = 38;
+            fill_b = 44;
+            stroke_r = 255;
+            stroke_g = 104;
+            stroke_b = 108;
+          }
+          if (contested) {
+            stroke_r = 255;
+            stroke_g = 196;
+            stroke_b = 64;
+          }
+        }
+
+        g.fillStyle(rgbaCss(fill_r, fill_g, fill_b, has_zone ? 0.72 : 0.35));
+        g.beginPath();
+        g.roundRect(zx, badge_y, slot_w, badge_h, 5.0);
+        g.fill();
+        g.strokeStyle(rgbaCss(stroke_r, stroke_g, stroke_b, has_zone ? 0.95 : 0.45));
+        g.lineWidth(contested ? 1.6 : 1.1);
+        g.beginPath();
+        g.roundRect(zx, badge_y, slot_w, badge_h, 5.0);
+        g.stroke();
+
+        g.font("700 11px ui-monospace, monospace");
+        g.textAlign("left");
+        g.fillStyle("rgba(240, 248, 255, 0.96)");
+        g.fillText(label, zx + 7.0, badge_y + 10.0);
+
+        if (contested) {
+          g.font("700 9px ui-monospace, monospace");
+          g.textAlign("right");
+          g.fillStyle("rgba(255, 210, 88, 0.98)");
+          g.fillText("CONTESTED", zx + slot_w - 5.0, badge_y + 10.0);
+        } else if (has_zone) {
+          const int pct = static_cast<int>(std::lround(std::abs(progress) * 100.0));
+          g.font("600 9px ui-monospace, monospace");
+          g.textAlign("right");
+          g.fillStyle("rgba(216, 236, 252, 0.88)");
+          g.fillText(std::to_string(pct) + "%", zx + slot_w - 5.0, badge_y + 10.0);
+        }
+
+        const double bar_x = zx + 7.0;
+        const double bar_y = badge_y + 18.0;
+        const double bar_w = slot_w - 14.0;
+        const double bar_h = 4.0;
+        g.fillStyle("rgba(255, 255, 255, 0.16)");
+        g.beginPath();
+        g.roundRect(bar_x, bar_y, bar_w, bar_h, 2.0);
+        g.fill();
+        if (has_zone && std::abs(progress) > 0.01) {
+          const double frac = std::clamp(std::abs(progress), 0.0, 1.0);
+          const double fill_w = std::max(2.0, bar_w * frac);
+          const double fx = (progress >= 0.0) ? bar_x : (bar_x + bar_w - fill_w);
+          g.fillStyle(progress >= 0.0 ? rgbaCss(84, 196, 255, 0.96)
+                                      : rgbaCss(255, 92, 96, 0.96));
+          g.beginPath();
+          g.roundRect(fx, bar_y, fill_w, bar_h, 2.0);
+          g.fill();
+        }
+      }
+    } else {
+      const double rx = bx + 10.0;
+      const double rw = bw - 20.0;
+      const double ry = by + 32.0;
+      const double rh = 8.0;
+      g.fillStyle("rgba(255, 255, 255, 0.14)");
+      g.beginPath();
+      g.roundRect(rx, ry, rw, rh, 4.0);
+      g.fill();
+      const double prog = std::clamp(hud_state.extraction_progress, 0.0, 1.0);
+      if (prog > 0.0) {
+        g.fillStyle("rgba(72, 214, 162, 0.96)");
+        g.beginPath();
+        g.roundRect(rx, ry, std::max(2.0, rw * prog), rh, 4.0);
+        g.fill();
+      }
+      g.font("600 10px ui-monospace, monospace");
+      g.textAlign("left");
+      g.fillStyle(prog > 0.0 ? "rgba(144, 244, 200, 0.96)"
+                             : "rgba(176, 200, 220, 0.85)");
+      const std::string ex_txt =
+          (prog > 0.0)
+              ? ("EXTRACTING: " +
+                 std::to_string(static_cast<int>(std::lround(prog * 100.0))) + "%")
+              : "ENTER EXTRACTION ZONE TO BANK LOOT";
+      g.fillText(ex_txt, rx, by + 48.0);
+    }
+    g.textAlign("left");
+  }
+
+  void drawConsumableProgress(fs::Ctx2D& g, int w, int h) {
+    if (hud_state.consumable_progress <= 0.0 || hud_state.consumable_label.empty()) {
+      return;
+    }
+    const double bw = 260.0;
+    const double bh = 40.0;
+    const double bx = (static_cast<double>(w) - bw) * 0.5;
+    const double by = static_cast<double>(h) * 0.5 + 64.0;
+
+    g.fillStyle("rgba(10, 16, 24, 0.78)");
+    g.beginPath();
+    g.roundRect(bx, by, bw, bh, 7.0);
+    g.fill();
+
+    g.strokeStyle("rgba(72, 214, 162, 0.65)");
+    g.lineWidth(1.2);
+    g.beginPath();
+    g.roundRect(bx, by, bw, bh, 7.0);
+    g.stroke();
+
+    g.font("700 11px ui-monospace, monospace");
+    g.textAlign("center");
+    g.textBaseline("middle");
+    g.fillStyle("rgba(232, 246, 255, 0.96)");
+    g.fillText(hud_state.consumable_label, bx + bw * 0.5, by + 13.0);
+
+    const double bar_x = bx + 14.0;
+    const double bar_y = by + 25.0;
+    const double bar_w = bw - 28.0;
+    const double bar_h = 7.0;
+    g.fillStyle("rgba(255, 255, 255, 0.16)");
+    g.beginPath();
+    g.roundRect(bar_x, bar_y, bar_w, bar_h, 3.5);
+    g.fill();
+    const double prog = std::clamp(hud_state.consumable_progress, 0.0, 1.0);
+    if (prog > 0.0) {
+      g.fillStyle("rgba(72, 214, 162, 0.96)");
+      g.beginPath();
+      g.roundRect(bar_x, bar_y, std::max(2.0, bar_w * prog), bar_h, 3.5);
+      g.fill();
+    }
+    g.textAlign("left");
+  }
+
   void drawTelemetryBar(fs::Ctx2D& g, int w) {
     (void)w;
     const bool ws_live = isWsLive();
-    const std::string mode_text = ws_live ? "MODE: WS LIVE" : "MODE: LOOPBACK";
+    const std::string mode_text = ws_live ? "WS LIVE" : "LOOPBACK";
     const std::string rtt_text =
-        "RTT: " + std::to_string(static_cast<long long>(std::lround(hud_state.rtt_ms))) + " ms";
-    const std::string aoi_text = "AOI: " + std::to_string(hud_state.aoi_entity_count);
-    const std::string alife_text = "A-LIFE: " + std::to_string(hud_state.alife_online_squads) +
-                                   " on / " + std::to_string(hud_state.alife_offline_squads) + " off";
+        "RTT " + std::to_string(static_cast<long long>(std::lround(hud_state.rtt_ms))) + "ms";
+    const std::string aoi_text = "AOI " + std::to_string(hud_state.aoi_entity_count);
+    const std::string alife_text = "A-LIFE " +
+                                   std::to_string(hud_state.alife_online_squads) + "/" +
+                                   std::to_string(hud_state.alife_offline_squads);
     const std::string fps_text =
-        "FPS: " + std::to_string(static_cast<int>(std::lround(fps_ema)));
-    const std::string hitbox_text = show_hitboxes ? "HITBOX: ON" : "HITBOX: OFF";
-    const std::string full_text = mode_text + "  |  " + rtt_text + "  |  " + aoi_text +
-                                  "  |  " + alife_text + "  |  " + fps_text +
-                                  "  |  " + hitbox_text;
+        "FPS " + std::to_string(static_cast<int>(std::lround(fps_ema)));
+    const std::string hitbox_text = show_hitboxes ? "HB ON" : "HB OFF";
+    const std::string full_text = mode_text + " | " + rtt_text + " | " + aoi_text +
+                                  " | " + alife_text + " | " + fps_text +
+                                  " | " + hitbox_text;
 
-    g.font("600 12px ui-monospace, monospace");
+    g.font("600 11px ui-monospace, monospace");
     g.textAlign("left");
     g.textBaseline("middle");
     const double tw = g.measureText(full_text).width;
@@ -1022,7 +1797,7 @@ struct WebShooterApp {
     const double row_h = 24.0;
     const double row_gap = 5.0;
     const double right_margin = 14.0;
-    double y = 104.0;  // Keep clear of the top-right HTML connection bar.
+    double y = 108.0;  // Keep clear of top-right connection panel and objective bar.
 
     g.font("700 12px ui-monospace, monospace");
     g.textAlign("left");
@@ -1118,6 +1893,8 @@ struct WebShooterApp {
     drawDamageIndicators(hud_ctx, w, h);
     drawVitalsPanel(hud_ctx, w, h);
     drawWeaponPanel(hud_ctx, w, h);
+    drawObjectiveBar(hud_ctx, w);
+    drawConsumableProgress(hud_ctx, w, h);
     drawTelemetryBar(hud_ctx, w);
     drawKillFeed(hud_ctx, w);
     drawPointerLockHint(hud_ctx, w, h);
@@ -1127,9 +1904,14 @@ struct WebShooterApp {
     const bool ws_live = isWsLive();
     const shooter::net::PredictedClient& pred =
         ws_live ? ws_client->predicted() : client;
-    const auto& ch = pred.localPredictedState();
+    const shooter::CharacterProxyState& predicted_ch = pred.localPredictedState();
+    const shooter::CharacterProxyState& ch =
+        (ws_live && ws_consumable_initialized) ? ws_consumable_state : predicted_ch;
     const auto& ws = pred.localWeaponState();
-    const auto& spec = shooter::weapons::findWeaponPreset(ws.weapon_id);
+    const shooter::weapons::WeaponSpec& base_spec =
+        shooter::weapons::findWeaponPreset(ws.weapon_id);
+    const shooter::weapons::WeaponSpec spec =
+        (ws.weapon_id == 1) ? active_carbine_spec : base_spec;
     const double phase_dur =
         (ws.phase == shooter::weapons::WeaponPhase::ReloadingEmpty)
             ? spec.reload_empty_s
@@ -1155,7 +1937,10 @@ struct WebShooterApp {
     hud_state.weapon_phase = ws.phase;
     hud_state.ammo_in_mag = ws.ammo_in_mag;
     hud_state.round_in_chamber = ws.round_in_chamber;
-    hud_state.reserve_ammo = ws.reserve_ammo;
+    hud_state.reserve_ammo = static_cast<std::uint16_t>(
+        std::min<int>(9999,
+                      static_cast<int>(ws.reserve_ammo) +
+                          static_cast<int>(pickup_ammo_bonus)));
     if (ws.phase == shooter::weapons::WeaponPhase::ReloadingTactical ||
         ws.phase == shooter::weapons::WeaponPhase::ReloadingEmpty) {
       hud_state.reload_progress =
@@ -1180,6 +1965,48 @@ struct WebShooterApp {
     } else {
       hud_state.alife_online_squads = 0;
       hud_state.alife_offline_squads = 0;
+    }
+
+    // Step 5 objective, attachment, and inventory HUD telemetry.
+    hud_state.map_label = map_label;
+    hud_state.mode_label =
+        (game_modes.mode() == shooter::gameplay::GameModeKind::Domination)
+            ? "DOMINATION"
+            : "EXTRACTION";
+    hud_state.team0_score = game_modes.teamScore(0);
+    hud_state.team1_score = game_modes.teamScore(1);
+    hud_state.winner_team = game_modes.winnerTeam();
+    hud_state.zones.clear();
+    for (const auto& zone : game_modes.captureZones()) {
+      hud_state.zones.push_back(shooter::render::HudZoneBadge{
+          zone.label, zone.owner_team, zone.progress, zone.contested});
+    }
+    hud_state.attachment_summary = attachmentLoadoutLabel(attachment_loadout_index);
+    hud_state.armor_plates = player_inventory.armor_plates;
+    hud_state.medkits = player_inventory.medkits;
+    hud_state.backpack_credits = player_inventory.backpackValue();
+    hud_state.extracted_credits = player_inventory.extracted_credits;
+    if (player_inventory.using_plate) {
+      hud_state.consumable_progress = std::clamp(
+          1.0 - player_inventory.plate_timer_s / kPlateActionDurationS, 0.0, 1.0);
+      hud_state.consumable_label = "INSERTING ARMOR PLATE";
+    } else if (player_inventory.using_medkit) {
+      hud_state.consumable_progress = std::clamp(
+          1.0 - player_inventory.medkit_timer_s / kMedkitActionDurationS, 0.0, 1.0);
+      hud_state.consumable_label = "USING MEDKIT";
+    } else {
+      hud_state.consumable_progress = 0.0;
+      hud_state.consumable_label.clear();
+    }
+    hud_state.extraction_progress = 0.0;
+    if (game_modes.mode() == shooter::gameplay::GameModeKind::Extraction &&
+        !game_modes.extractionZones().empty()) {
+      const auto& ez = game_modes.extractionZones().front();
+      const auto it = ez.player_progress_s.find(local_player_id);
+      if (it != ez.player_progress_s.end() && ez.hold_required_s > 1e-4) {
+        hud_state.extraction_progress =
+            std::clamp(it->second / ez.hold_required_s, 0.0, 1.0);
+      }
     }
 
     hud_state.step(dt_s);
@@ -1246,14 +2073,12 @@ struct WebShooterApp {
       const shooter::Vec3 fwd = shooter::lookDirection(
           static_cast<double>(yaw_rad), static_cast<double>(pitch_rad));
       for (const auto& ev : pending_combat_events) {
-        pe_scene.processCombatEvents(ev.shots,
-                                     ev.tracers,
-                                     ev.impacts,
-                                     ev.detonations,
-                                     bvh,
-                                     eye_pos,
-                                     fwd,
-                                     audio.get());
+        dispatchCombatEvents(ev.shots,
+                             ev.tracers,
+                             ev.impacts,
+                             ev.detonations,
+                             eye_pos,
+                             fwd);
       }
       pending_combat_events.clear();
       pe_scene.syncFromRemoteEntities(pred, &bvh, show_hitboxes, 0.0, dt_s);
@@ -1263,6 +2088,23 @@ struct WebShooterApp {
       pe_scene.syncFromWorld(server, client, show_hitboxes, rewind_preview_s, dt_s);
     }
 
+    // Apply attachment-driven ADS FOV scale onto the active camera.
+    if (pe_scene.camera) {
+      const shooter::net::PredictedClient& active_pred =
+          isWsLive() ? ws_client->predicted() : client;
+      const double ads_alpha =
+          std::clamp(active_pred.localWeaponState().ads_alpha, 0.0, 1.0);
+      constexpr double kBaseFovDeg = 75.0;
+      const double fov_scale = std::clamp(attachment_mods.ads_fov_scale, 0.20, 1.0);
+      const double fov_deg =
+          kBaseFovDeg * (1.0 - ads_alpha + fov_scale * ads_alpha);
+      if (std::abs(pe_scene.camera->fov - fov_deg) > 1e-4) {
+        pe_scene.camera->fov = fov_deg;
+        pe_scene.camera->updateProjectionMatrix();
+      }
+    }
+
+    pe_scene.syncObjectivesAndLoot(game_modes, loot_registry, sim_time_s);
     pe_scene.vfx.step(dt_s);
     pe_scene.vfx.syncToScene();
 
@@ -1322,28 +2164,77 @@ struct WebShooterApp {
     if (audio_engine->init()) {
       audio_engine->registerDefaultCombatClips();
       audio = std::move(audio_engine);
+      setupSuppressedAudioClip();
     } else {
       fs::plat::warn("[shooter_web] SpatialAudioEngine unavailable; running silent");
     }
 
-    const shooter::ArenaGeometrySpec spec =
-        shooter::buildMultiStoryRangeArena(bvh, &pe_scene, "");
-    fs::plat::log("[shooter_web] arena ready: bvh_tris=" +
-                  std::to_string(spec.bvh_triangle_count) +
-                  " static_meshes=" +
-                  std::to_string(spec.pe_static_mesh_count));
+    // Parse query string: ?connect=ws://...&map=parkhaus|range&mode=domination|extraction
+    const std::string search = fs::plat::locationSearch();
+    const std::string map_param = toLowerAscii(extractQueryParam(search, "map"));
+    const std::string mode_param = toLowerAscii(extractQueryParam(search, "mode"));
+    ws_url = extractQueryParam(search, "connect");
+    is_parkhaus_map = (map_param == "parkhaus");
+    map_label = is_parkhaus_map ? "PARKHAUS 4F" : "RANGE";
+    const bool start_extraction = (mode_param == "extraction");
+
+    shooter::ArenaGeometrySpec range_spec{};
+    shooter::Vec3 spawn_pos{0.0, 0.0, 18.0};
+    shooter::spatial::ParkhausArenaInfo* parkhaus_info_ptr = nullptr;
+    shooter::spatial::ParkhausArenaInfo parkhaus_info{};
+
+    if (is_parkhaus_map) {
+      parkhaus_info = shooter::spatial::buildParkhausArena(bvh, &pe_scene);
+      parkhaus_info_ptr = &parkhaus_info;
+      spawn_pos = parkhaus_info.player_spawn;
+      fs::plat::log("[shooter_web] parkhaus arena ready: glb_bytes=" +
+                    std::to_string(parkhaus_info.glb_byte_size) +
+                    " bvh_tris=" + std::to_string(parkhaus_info.bvh_triangle_count) +
+                    " static_meshes=" + std::to_string(parkhaus_info.static_mesh_count));
+      populateGameplayForParkhaus(parkhaus_info);
+      range_spec.player_spawn_pos = spawn_pos;
+    } else {
+      range_spec = shooter::buildMultiStoryRangeArena(bvh, &pe_scene, "");
+      spawn_pos = range_spec.player_spawn_pos;
+      fs::plat::log("[shooter_web] range arena ready: bvh_tris=" +
+                    std::to_string(range_spec.bvh_triangle_count) +
+                    " static_meshes=" +
+                    std::to_string(range_spec.pe_static_mesh_count));
+      populateGameplayForRange();
+    }
 
     server.setWorldBvh(&bvh);
+    server.setImpactBallistics(&ballistics_adapter);
+    server.setCharacterProxy(&body_rig_adapter);
     server.setLagCompensationEnabled(true);
-    local_player_id = server.spawnPlayer(spec.player_spawn_pos, 0);
-    server.spawnPatrolBot(spec.bot_patrol_20m_a, spec.bot_patrol_20m_b, 3.2, 1);
-    server.spawnPatrolBot(spec.bot_patrol_40m_a, spec.bot_patrol_40m_b, 4.0, 1);
-    server.spawnPatrolBot(spec.bot_patrol_65m_a, spec.bot_patrol_65m_b, 4.8, 1);
-    client.init(local_player_id, spec.player_spawn_pos);
-    configureNetworkLatency(0);
-    initALife(spec);
 
-    ws_url = extractConnectUrl(fs::plat::locationSearch());
+    local_player_id = server.spawnPlayer(spawn_pos, 0);
+    if (parkhaus_info_ptr != nullptr && !parkhaus_info_ptr->bot_spawns.empty()) {
+      const auto& spawns = parkhaus_info_ptr->bot_spawns;
+      for (std::size_t i = 0; i < spawns.size() && i < 6; ++i) {
+        const shooter::Vec3& p = spawns[i];
+        const double dir_x = (i % 2 == 0) ? 1.0 : -1.0;
+        const shooter::Vec3 a{p.x - 4.0 * dir_x, p.y, p.z};
+        const shooter::Vec3 b{p.x + 4.0 * dir_x, p.y, p.z};
+        server.spawnPatrolBot(a, b, 3.2 + 0.4 * static_cast<double>(i % 3), 1);
+      }
+    } else {
+      server.spawnPatrolBot(range_spec.bot_patrol_20m_a, range_spec.bot_patrol_20m_b, 3.2, 1);
+      server.spawnPatrolBot(range_spec.bot_patrol_40m_a, range_spec.bot_patrol_40m_b, 4.0, 1);
+      server.spawnPatrolBot(range_spec.bot_patrol_65m_a, range_spec.bot_patrol_65m_b, 4.8, 1);
+    }
+
+    client.init(local_player_id, spawn_pos);
+    configureNetworkLatency(0);
+    initALife(range_spec);
+
+    // Initialize Step 4 / Step 5 gameplay state.
+    player_inventory.grantDefaultKit();
+    configureGameMode(start_extraction);
+    configureActionMap();
+    attachment_loadout_index = 0;
+    applyCurrentAttachmentLoadout();
+
     if (!ws_url.empty()) {
       ws_client = std::make_unique<shooter::net::WsShooterClient>();
       if (ws_client->connect(ws_url, 0)) {
@@ -1352,10 +2243,11 @@ struct WebShooterApp {
         hud_state.pushKillFeed("WS: connect failed " + ws_url);
       }
     } else {
-      hud_state.pushKillFeed("LOOPBACK: local arena ready");
+      hud_state.pushKillFeed(std::string("LOOPBACK: ") + map_label + " READY");
     }
 
     attachInputHandlers();
+    pe_scene.syncObjectivesAndLoot(game_modes, loot_registry, sim_time_s);
     pe_scene.syncFromWorld(server, client, show_hitboxes, 0.0, 0.0);
     updateHudState(0.0);
 

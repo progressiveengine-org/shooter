@@ -38,6 +38,13 @@ struct DamageIndicator {
   double lifetime_s = 1.1;
 };
 
+struct HudZoneBadge {
+  std::string label;
+  std::int8_t owner_team = -1;  // -1 neutral, 0 blue/friendly, 1 red/hostile
+  double progress = 0.0;        // [-1, +1]
+  bool contested = false;
+};
+
 struct CombatHudState {
   float health = 100.0f;
   float max_health = 100.0f;
@@ -57,6 +64,22 @@ struct CombatHudState {
   std::size_t aoi_entity_count = 0;
   std::size_t alife_online_squads = 0;
   std::size_t alife_offline_squads = 0;
+
+  // Step 5: live mode, loadout, attachments, and inventory telemetry.
+  std::string map_label = "RANGE";
+  std::string mode_label = "DOMINATION";
+  double team0_score = 0.0;
+  double team1_score = 0.0;
+  std::int8_t winner_team = -1;
+  std::vector<HudZoneBadge> zones;
+  std::string attachment_summary = "STOCK";
+  std::uint8_t armor_plates = 2;
+  std::uint8_t medkits = 1;
+  double consumable_progress = 0.0;  // [0, 1] when applying plate/medkit
+  std::string consumable_label;
+  std::uint32_t backpack_credits = 0;
+  std::uint32_t extracted_credits = 0;
+  double extraction_progress = 0.0;  // [0, 1] when inside extraction zone
 
   HitMarkerKind hit_marker = HitMarkerKind::None;
   double hit_marker_timer_s = 0.0;

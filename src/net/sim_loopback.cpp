@@ -244,10 +244,16 @@ void stepCharacterKinematics(CharacterProxyState& state,
     return;
   }
 
-  // Horizontal movement with wall sliding using foot and chest sphere probes.
+  // Horizontal movement with wall sliding and walkable slope/step-up handling.
+  constexpr double kMaxStepHeightM = 0.42;
+  constexpr double kMinWalkableNormalY = 0.65;
+  constexpr double kGroundSnapDownM = 0.35;
+
   Vec3 remaining_h{state.velocity.x * dt_s, 0.0, state.velocity.z * dt_s};
   Vec3 horiz_vel{state.velocity.x, 0.0, state.velocity.z};
-  const double probe_y[2] = {kBodyRadiusM, kChestOffsetYM};
+  const double foot_sweep_y =
+      state.grounded ? (kBodyRadiusM + kMaxStepHeightM) : kBodyRadiusM;
+  const double probe_y[2] = {foot_sweep_y, kChestOffsetYM};
 
   for (int iter = 0; iter < 2; ++iter) {
     if (lengthSq(remaining_h) <= 1e-18) {
@@ -262,8 +268,8 @@ void stepCharacterKinematics(CharacterProxyState& state,
         continue;
       }
       const double into_wall = dot(remaining_h, hit.normal);
-      // Ignore tangential contact with floor or ramps during horizontal sweep.
-      if (into_wall >= -1e-9) {
+      // Ignore tangential contact with floor or walkable ramps during horizontal sweep.
+      if (into_wall >= -1e-9 || (state.grounded && hit.normal.y >= kMinWalkableNormalY)) {
         continue;
       }
       any_hit = true;
@@ -280,6 +286,8 @@ void stepCharacterKinematics(CharacterProxyState& state,
       if (rem_into < 0.0) {
         remaining_h -= hit.normal * rem_into;
       }
+      remaining_h.y = 0.0;
+      horiz_vel.y = 0.0;
       break;
     }
     if (!any_hit) {
@@ -293,38 +301,65 @@ void stepCharacterKinematics(CharacterProxyState& state,
   state.velocity.x = horiz_vel.x;
   state.velocity.z = horiz_vel.z;
 
-  // Vertical movement with ground snapping while grounded.
+  // Vertical movement with walkable ramp/step-up snapping while grounded.
   const double dy = state.velocity.y * dt_s;
-  const double probe_dy =
-      (state.grounded && dy <= 0.0) ? -std::max(0.04, -dy) : dy;
-  const Vec3 foot_probe_origin{state.position.x, state.position.y + kBodyRadiusM, state.position.z};
-  const spatial::SphereSweepHit v_hit =
-      world.sweepSphere(foot_probe_origin, {0.0, probe_dy, 0.0}, kBodyRadiusM, kWalkableLayerMask);
-  if (v_hit.hit) {
-    const double safe_t = std::clamp(v_hit.t, 0.0, 1.0);
-    state.position.y += probe_dy * safe_t;
-    if (v_hit.normal.y >= 0.55 && probe_dy <= 0.0) {
-      state.grounded = true;
-      state.velocity.y = 0.0;
-    } else {
-      // Hit ceiling or steep wall during vertical motion.
-      if (probe_dy > 0.0 || v_hit.normal.y < -0.55) {
-        state.velocity.y = 0.0;
-      }
-      state.grounded = false;
+  if (state.grounded && dy <= 0.0) {
+    // Clamp step-up lift by available ceiling clearance above chest sphere.
+    double allowed_lift = kMaxStepHeightM;
+    const Vec3 headroom_origin{state.position.x, state.position.y + kChestOffsetYM, state.position.z};
+    const spatial::SphereSweepHit head_hit =
+        world.sweepSphere(headroom_origin, {0.0, kMaxStepHeightM, 0.0}, kBodyRadiusM, kWalkableLayerMask);
+    if (head_hit.hit) {
+      allowed_lift = std::clamp(kMaxStepHeightM * head_hit.t - 0.01, 0.0, kMaxStepHeightM);
     }
-  } else {
-    if (!state.grounded) {
-      state.position.y += dy;
-      if (state.position.y < 0.0 && world.empty()) {
-        state.position.y = 0.0;
-        state.velocity.y = 0.0;
+
+    const double down_dist = allowed_lift + std::max(kGroundSnapDownM, -dy);
+    const Vec3 lifted_origin{
+        state.position.x, state.position.y + kBodyRadiusM + allowed_lift, state.position.z};
+    spatial::SphereSweepHit v_hit =
+        world.sweepSphere(lifted_origin, {0.0, -down_dist, 0.0}, kBodyRadiusM, kWalkableLayerMask);
+
+    // If the lifted origin started embedded in overhead geometry, fall back to unlifted probe.
+    if (v_hit.hit && v_hit.t <= 1e-6 && allowed_lift > 0.0) {
+      allowed_lift = 0.0;
+      const double fallback_down = std::max(kGroundSnapDownM, -dy);
+      const Vec3 foot_origin{state.position.x, state.position.y + kBodyRadiusM, state.position.z};
+      v_hit = world.sweepSphere(foot_origin, {0.0, -fallback_down, 0.0}, kBodyRadiusM, kWalkableLayerMask);
+      if (v_hit.hit && v_hit.normal.y >= kMinWalkableNormalY) {
+        state.position.y -= fallback_down * std::clamp(v_hit.t, 0.0, 1.0);
         state.grounded = true;
+        state.velocity.y = 0.0;
       } else {
         state.grounded = false;
       }
+    } else if (v_hit.hit && v_hit.normal.y >= kMinWalkableNormalY) {
+      const double safe_t = std::clamp(v_hit.t, 0.0, 1.0);
+      state.position.y += allowed_lift - down_dist * safe_t;
+      state.grounded = true;
+      state.velocity.y = 0.0;
     } else {
-      // Grounded but stepped off an edge without downward velocity.
+      // Grounded but stepped off a ledge or onto an unwalkable steep drop.
+      state.grounded = false;
+    }
+  } else {
+    const double probe_offset_y = (dy > 0.0) ? kChestOffsetYM : kBodyRadiusM;
+    const Vec3 v_origin{state.position.x, state.position.y + probe_offset_y, state.position.z};
+    const spatial::SphereSweepHit v_hit =
+        world.sweepSphere(v_origin, {0.0, dy, 0.0}, kBodyRadiusM, kWalkableLayerMask);
+    if (v_hit.hit) {
+      const double safe_t = std::clamp(v_hit.t, 0.0, 1.0);
+      state.position.y += dy * safe_t;
+      if (v_hit.normal.y >= kMinWalkableNormalY && dy <= 0.0) {
+        state.grounded = true;
+        state.velocity.y = 0.0;
+      } else {
+        if (dy > 0.0 || v_hit.normal.y < -0.55) {
+          state.velocity.y = 0.0;
+        }
+        state.grounded = false;
+      }
+    } else {
+      state.position.y += dy;
       state.grounded = false;
     }
   }

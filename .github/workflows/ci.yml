@@ -59,3 +59,24 @@ jobs:
           test -s build-web/site/shooter_web.wasm
           test -s build-web/site/index.html
           test -s build-web/site/sw.js
+
+      - name: Upload GitHub Pages artifact
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: build-web/site
+
+  deploy-pages:
+    name: Deploy WebAssembly client to GitHub Pages
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    needs: [wasm]
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

@@ -58,10 +58,14 @@ struct ArenaBuilder {
       pe_scene->target_meshes.clear();
       pe_scene->skinned_targets.clear();
       pe_scene->grenade_meshes.clear();
+      pe_scene->zone_meshes.clear();
+      pe_scene->loot_meshes.clear();
       pe_scene->recent_tracers_.clear();
       pe_scene->last_synced_tick_ = 0xFFFFFFFFu;
       pe_scene->target_geometry = nullptr;
       pe_scene->grenade_geometry = nullptr;
+      pe_scene->zone_ring_geometry = nullptr;
+      pe_scene->loot_crate_geometry = nullptr;
 
       // Ballistic tracer wireframe segments
       auto tracer_geo = fs::make<fs::BufferGeometry>();
@@ -686,6 +690,24 @@ void ShooterPeScene::syncFromWorld(const net::AuthoritativeCellWorld& world,
     rig.last_health = static_cast<double>(ch.health);
     rig.advance(dt_s, ch.health, alive, ch.position, ch.yaw_rad);
 
+    if (alive && rig.skeleton != nullptr) {
+      adapters::ArticulatedPose20 pose{};
+      const double speed_norm =
+          std::clamp(std::hypot(ch.velocity.x, ch.velocity.z) / 5.0, 0.0, 1.0);
+      pose.root_position = {0.0, 0.0, 0.0};
+      pose.yaw_rad = 0.0;
+      pose.walk_phase_rad = rig.anim_time_s * 6.0;
+      pose.walk_speed_norm = speed_norm;
+      pose.aim_elevation_rad = static_cast<double>(ch.pitch_rad);
+      pose.recoil_kick_rad = rig.flinch_strength * 0.35;
+      pose.stance = ch.stance;
+      rig_adapter.setArticulatedPose(pose);
+      CharacterProxyState proxy_state = ch;
+      proxy_state.yaw_rad = 0.0f;
+      proxy_state.position = {0.0, 0.0, 0.0};
+      rig_adapter.applyToPeSkeleton(proxy_state, *rig.skeleton);
+    }
+
     mesh->userData["entity_id"] = static_cast<double>(ch.entity_id);
     mesh->userData["health"] = static_cast<double>(ch.health);
     mesh->userData["armor"] = static_cast<double>(ch.armor);
@@ -824,6 +846,164 @@ void ShooterPeScene::syncFromWorld(const net::AuthoritativeCellWorld& world,
   // 6) Sync combat VFX instances, tracers, and dynamic flash light.
   vfx.syncToScene();
   scene->updateMatrixWorld(true);
+}
+
+void ShooterPeScene::syncObjectivesAndLoot(
+    const gameplay::GameModeController& modes,
+    const gameplay::WorldLootRegistry& loot,
+    double elapsed_s) {
+  if (!scene || !dynamic_group) {
+    return;
+  }
+
+  if (!zone_ring_geometry) {
+    zone_ring_geometry = fs::cylinderGeometry(1.0, 1.0, 0.04, 24, 1, false);
+  }
+  if (!loot_crate_geometry) {
+    loot_crate_geometry = fs::boxGeometry(0.45, 0.45, 0.45);
+  }
+
+  std::size_t zone_idx = 0;
+  const auto& capture_zones = modes.captureZones();
+  for (const gameplay::CaptureZone& z : capture_zones) {
+    while (zone_meshes.size() <= zone_idx) {
+      auto mat = fs::lambert({
+          .color = fs::Color(0x94a3b8),
+          .transparent = true,
+          .opacity = 0.72,
+          .name = "objective_zone_marker",
+      });
+      auto mesh = fs::make<fs::Mesh>(zone_ring_geometry, mat);
+      mesh->name = "capture_zone_" + std::to_string(zone_idx);
+      mesh->castShadow = false;
+      mesh->receiveShadow = false;
+      dynamic_group->add(mesh);
+      zone_meshes.push_back(std::move(mesh));
+    }
+
+    auto& mesh = zone_meshes[zone_idx];
+    mesh->visible = true;
+    const double pulse_y =
+        0.05 + 0.04 * std::sin(elapsed_s * 2.8 + static_cast<double>(z.id) * 1.1);
+    mesh->position.set(z.position.x, z.position.y + pulse_y, z.position.z);
+    mesh->scale.set(std::max(0.5, z.radius_m), 1.0, std::max(0.5, z.radius_m));
+
+    std::uint32_t hex = 0x94a3b8u;
+    if (z.contested) {
+      hex = 0xf59e0bu;
+    } else if (z.owner_team == 0) {
+      hex = 0x3b82f6u;
+    } else if (z.owner_team == 1) {
+      hex = 0xef4444u;
+    }
+    if (mesh->material) {
+      mesh->material->color.setHex(hex);
+      mesh->material->opacity = z.contested ? (0.65 + 0.25 * std::sin(elapsed_s * 6.0)) : 0.78;
+    }
+    mesh->userData["zone_id"] = static_cast<double>(z.id);
+    mesh->userData["owner_team"] = static_cast<double>(z.owner_team);
+    mesh->userData["progress"] = z.progress;
+    mesh->userData["contested"] = z.contested ? 1.0 : 0.0;
+    ++zone_idx;
+  }
+
+  const auto& extraction_zones = modes.extractionZones();
+  for (const gameplay::ExtractionZone& ez : extraction_zones) {
+    while (zone_meshes.size() <= zone_idx) {
+      auto mat = fs::lambert({
+          .color = fs::Color(0x10b981),
+          .transparent = true,
+          .opacity = 0.65,
+          .name = "extraction_beacon_pillar",
+      });
+      auto mesh = fs::make<fs::Mesh>(zone_ring_geometry, mat);
+      mesh->name = "extraction_zone_" + std::to_string(zone_idx);
+      mesh->castShadow = false;
+      mesh->receiveShadow = false;
+      dynamic_group->add(mesh);
+      zone_meshes.push_back(std::move(mesh));
+    }
+
+    auto& mesh = zone_meshes[zone_idx];
+    mesh->visible = true;
+    constexpr double kPillarHeightM = 7.5;
+    constexpr double kPillarRadius = 0.65;
+    const double pulse_h =
+        kPillarHeightM * (1.0 + 0.05 * std::sin(elapsed_s * 3.2 + static_cast<double>(ez.id)));
+    const double y_scale = pulse_h / 0.04;
+    mesh->position.set(ez.position.x, ez.position.y + pulse_h * 0.5, ez.position.z);
+    mesh->scale.set(kPillarRadius, y_scale, kPillarRadius);
+    if (mesh->material) {
+      mesh->material->color.setHex(0x10b981u);
+      mesh->material->opacity = 0.62 + 0.18 * std::sin(elapsed_s * 4.0);
+    }
+    mesh->userData["extraction_zone_id"] = static_cast<double>(ez.id);
+    ++zone_idx;
+  }
+
+  for (std::size_t i = zone_idx; i < zone_meshes.size(); ++i) {
+    zone_meshes[i]->visible = false;
+  }
+
+  const auto& drops = loot.drops();
+  for (std::size_t i = 0; i < drops.size(); ++i) {
+    const gameplay::WorldLootDrop& drop = drops[i];
+    while (loot_meshes.size() <= i) {
+      auto mat = fs::basic({
+          .color = fs::Color(0xfde047),
+          .name = "loot_drop_crate",
+      });
+      auto mesh = fs::make<fs::Mesh>(loot_crate_geometry, mat);
+      mesh->name = "loot_crate_" + std::to_string(i);
+      mesh->castShadow = true;
+      mesh->receiveShadow = false;
+      dynamic_group->add(mesh);
+      loot_meshes.push_back(std::move(mesh));
+    }
+
+    auto& mesh = loot_meshes[i];
+    if (drop.picked_up) {
+      mesh->visible = false;
+      continue;
+    }
+
+    mesh->visible = true;
+    const double phase = elapsed_s * 2.6 + static_cast<double>(drop.drop_id) * 0.9;
+    const double bob_y = drop.position.y + 0.45 + 0.12 * std::sin(phase);
+    mesh->position.set(drop.position.x, bob_y, drop.position.z);
+    mesh->rotation.set(0.0, elapsed_s * 1.4 + static_cast<double>(drop.drop_id) * 0.7, 0.0);
+
+    std::uint32_t hex = 0xfde047u;  // AmmoBox: yellow
+    switch (drop.item.kind) {
+      case gameplay::LootItemKind::ValuableIntel:
+        hex = 0xffd700u;  // gold
+        break;
+      case gameplay::LootItemKind::Medkit:
+        hex = 0x22c55eu;  // green
+        break;
+      case gameplay::LootItemKind::ArmorPlate:
+        hex = 0x22d3eeu;  // cyan
+        break;
+      case gameplay::LootItemKind::Attachment:
+        hex = 0xf97316u;  // orange
+        break;
+      case gameplay::LootItemKind::AmmoBox:
+      default:
+        hex = 0xfde047u;  // yellow
+        break;
+    }
+    if (mesh->material) {
+      mesh->material->color.setHex(hex);
+    }
+    mesh->userData["drop_id"] = static_cast<double>(drop.drop_id);
+    mesh->userData["loot_kind"] = static_cast<double>(static_cast<std::uint8_t>(drop.item.kind));
+  }
+
+  for (std::size_t i = drops.size(); i < loot_meshes.size(); ++i) {
+    loot_meshes[i]->visible = false;
+  }
+
+  dynamic_group->updateMatrixWorld(true);
 }
 
 namespace {
@@ -1073,6 +1253,29 @@ void ShooterPeScene::syncFromRemoteEntities(const net::PredictedClient& client,
     }
     rig.last_health = static_cast<double>(ch.health);
     rig.advance(dt_s, ch.health, alive, ch.position, ch.yaw_rad);
+
+    if (alive && rig.skeleton != nullptr) {
+      adapters::ArticulatedPose20 pose{};
+      const double speed_norm =
+          std::clamp(std::hypot(ch.velocity.x, ch.velocity.z) / 5.0, 0.0, 1.0);
+      pose.root_position = {0.0, 0.0, 0.0};
+      pose.yaw_rad = 0.0;
+      pose.walk_phase_rad = rig.anim_time_s * 6.0;
+      pose.walk_speed_norm = speed_norm;
+      pose.aim_elevation_rad = static_cast<double>(ch.pitch_rad);
+      pose.recoil_kick_rad = rig.flinch_strength * 0.35;
+      pose.stance = ch.stance;
+      rig_adapter.setArticulatedPose(pose);
+      CharacterProxyState proxy_state{};
+      proxy_state.entity_id = ch.entity_id;
+      proxy_state.position = {};
+      proxy_state.velocity = ch.velocity;
+      proxy_state.yaw_rad = 0.0f;
+      proxy_state.pitch_rad = ch.pitch_rad;
+      proxy_state.stance = ch.stance;
+      proxy_state.alive = ch.alive;
+      rig_adapter.applyToPeSkeleton(proxy_state, *rig.skeleton);
+    }
 
     mesh->userData["entity_id"] = static_cast<double>(ch.entity_id);
     mesh->userData["health"] = static_cast<double>(ch.health);

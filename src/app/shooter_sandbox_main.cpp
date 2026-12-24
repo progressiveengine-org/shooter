@@ -2,19 +2,24 @@
 #include "render/pe_shooter_scene.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <memory>
 #include <string>
 #include <unordered_map>
-#include <unordered_set>
+#include <vector>
 
 #if SH_HAS_PROGRESSIVE_ENGINE
+#include "adapters/ecosystem_bridges.hpp"
 #include "ai/tactical_ai_alife.hpp"
 #include "audio/spatial3d.h"
 #include "engine/engine.h"
 #include "engine/renderer.h"
+#include "gameplay/inventory_and_modes.hpp"
+#include "input/actionmap.h"
 #include "net/bitstream.hpp"
 #include "net/dedicated_server.hpp"
 #include "net/sim_loopback.hpp"
@@ -23,13 +28,12 @@
 #include "platform/plat.h"
 #include "platform/sdl/sdl_host.h"
 #include "render/combat_hud.hpp"
-
-#include <memory>
-#include <vector>
+#include "spatial/parkhaus_glb.hpp"
 
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
+constexpr double kMouseSensitivity = 0.0022;
 
 struct EntityHealthSnapshot {
   float health = 100.0f;
@@ -37,9 +41,81 @@ struct EntityHealthSnapshot {
   bool alive = true;
 };
 
+struct AttachmentPresetDef {
+  const char* label;
+  const char* hud_summary;
+  std::vector<shooter::gameplay::AttachmentKind> attachments;
+};
+
+const std::array<AttachmentPresetDef, 4>& attachmentPresets() {
+  static const std::array<AttachmentPresetDef, 4> kPresets = {{
+      {"STOCK", "[STOCK]", {}},
+      {"SUPP", "[SUPP]", {shooter::gameplay::AttachmentKind::Suppressor}},
+      {"SUPP + REDDOT + GRIP",
+       "[SUPP + REDDOT + GRIP]",
+       {shooter::gameplay::AttachmentKind::Suppressor,
+        shooter::gameplay::AttachmentKind::RedDotOptic,
+        shooter::gameplay::AttachmentKind::VerticalGrip}},
+      {"SCOPE4X + EXTMAG + SUPP",
+       "[SCOPE4X + EXTMAG + SUPP]",
+       {shooter::gameplay::AttachmentKind::Scope4x,
+        shooter::gameplay::AttachmentKind::ExtendedMag,
+        shooter::gameplay::AttachmentKind::Suppressor}},
+  }};
+  return kPresets;
+}
+
+std::string toDomKeyCode(const std::string& raw_code, const std::string& raw_key) {
+  if (!raw_code.empty()) {
+    if (raw_code.rfind("Key", 0) == 0 || raw_code.rfind("Digit", 0) == 0 ||
+        raw_code == "Space" || raw_code == "ShiftLeft" || raw_code == "ControlLeft" ||
+        raw_code == "Escape" || raw_code == "Enter" || raw_code == "Tab" ||
+        raw_code.rfind("Arrow", 0) == 0) {
+      return raw_code;
+    }
+    if (raw_code.rfind("SDL_SCANCODE_", 0) == 0) {
+      const std::string suffix = raw_code.substr(13);
+      if (suffix.size() == 1 && suffix[0] >= 'A' && suffix[0] <= 'Z') {
+        return "Key" + suffix;
+      }
+      if (suffix.size() == 1 && suffix[0] >= '0' && suffix[0] <= '9') {
+        return "Digit" + suffix;
+      }
+      if (suffix == "ESCAPE") return "Escape";
+      if (suffix == "SPACE") return "Space";
+      if (suffix == "LSHIFT" || suffix == "SHIFT") return "ShiftLeft";
+      if (suffix == "LCTRL" || suffix == "CTRL") return "ControlLeft";
+      if (suffix == "RETURN") return "Enter";
+      if (suffix == "TAB") return "Tab";
+      if (suffix == "UP") return "ArrowUp";
+      if (suffix == "DOWN") return "ArrowDown";
+      if (suffix == "LEFT") return "ArrowLeft";
+      if (suffix == "RIGHT") return "ArrowRight";
+      return raw_code;
+    }
+    return raw_code;
+  }
+  if (raw_key.size() == 1) {
+    const char c = raw_key[0];
+    if (c >= 'a' && c <= 'z') {
+      return std::string("Key") + static_cast<char>(c - 'a' + 'A');
+    }
+    if (c >= 'A' && c <= 'Z') {
+      return std::string("Key") + c;
+    }
+    if (c >= '0' && c <= '9') {
+      return std::string("Digit") + c;
+    }
+    if (c == ' ') return "Space";
+  }
+  return raw_code;
+}
+
 struct SandboxApp {
   shooter::spatial::Bvh3D bvh;
   shooter::ShooterPeScene pe_scene;
+  shooter::adapters::CalibratedBallisticsAdapter ballistics_adapter;
+  shooter::adapters::BodySimRigAdapter rig_adapter;
   shooter::net::AuthoritativeCellWorld server;
   shooter::net::PredictedClient client;
   shooter::net::LoopbackNetChannel c2s_channel;
@@ -59,6 +135,23 @@ struct SandboxApp {
   bool alife_enabled = true;
   std::size_t last_alife_event_count = 0;
 
+  // Step-4/5 gameplay & ecosystem modules.
+  fs::input::ActionMap action_map;
+  shooter::gameplay::PlayerInventory inventory;
+  shooter::gameplay::WorldLootRegistry loot_registry;
+  shooter::gameplay::GameModeController game_modes;
+  shooter::gameplay::GameModeKind initial_mode = shooter::gameplay::GameModeKind::Domination;
+  bool use_parkhaus = false;
+  shooter::spatial::ParkhausArenaInfo parkhaus_info;
+  std::vector<shooter::Vec3> capture_zone_positions;
+  std::vector<shooter::Vec3> loot_drop_positions;
+  shooter::Vec3 extraction_zone_position{};
+
+  std::size_t attachment_preset_idx = 0;
+  shooter::weapons::WeaponSpec active_primary_spec =
+      shooter::weapons::presetCarbine556();
+  shooter::gameplay::WeaponLoadoutModifiers active_loadout_mods{};
+
   shooter::EntityId local_player_id = shooter::kInvalidEntityId;
   std::uint32_t sim_tick = 1;
   double sim_time_s = 0.0;
@@ -69,14 +162,10 @@ struct SandboxApp {
 
   std::uint16_t emulated_rtt_ms = 0;
   bool show_hitboxes = false;
-  bool mouse_fire = false;
-  bool mouse_ads = false;
   bool escape_requested = false;
 
   float yaw_rad = 0.0f;
   float pitch_rad = 0.0f;
-  std::uint16_t one_shot_buttons = shooter::InputButton::kNone;
-  std::unordered_set<std::string> held_keys;
 
   std::size_t total_impacts = 0;
   std::size_t total_character_hits = 0;
@@ -96,8 +185,170 @@ struct SandboxApp {
     s2c_channel.configure(cfg);
   }
 
-  bool isKeyHeld(const char* code) const {
-    return held_keys.find(code) != held_keys.end();
+  void setupInputActionMap() {
+    action_map.loadDefaultShooterProfile();
+    action_map.bindKey("on_foot", "interact", "KeyE");
+    action_map.bindKey("on_foot", "cycle_attachment", "KeyF");
+    action_map.bindKey("on_foot", "use_plate", "Digit4");
+    action_map.bindKey("on_foot", "use_medkit", "Digit5");
+    action_map.bindKey("on_foot", "toggle_mode", "KeyM");
+    fs::input::LookSettings look{};
+    look.sensitivity = kMouseSensitivity;
+    look.adsSensitivityScale = 0.55;
+    look.invertY = false;
+    action_map.setLookSettings(look);
+  }
+
+  void applyAttachmentPreset(std::size_t idx) {
+    const auto& presets = attachmentPresets();
+    attachment_preset_idx = idx % presets.size();
+    const auto& preset = presets[attachment_preset_idx];
+    active_primary_spec = shooter::gameplay::applyAttachments(
+        shooter::weapons::presetCarbine556(), preset.attachments, &active_loadout_mods);
+    hud_state.attachment_summary = preset.hud_summary;
+    if (audio && audio->initialized()) {
+      audio->setMasterGain(active_loadout_mods.suppressed
+                               ? std::max(0.25, active_loadout_mods.sound_range_scale)
+                               : 1.0);
+    }
+  }
+
+  void cycleAttachmentPreset() {
+    const auto& presets = attachmentPresets();
+    const std::size_t prev_mag = static_cast<std::size_t>(active_primary_spec.mag_capacity);
+    applyAttachmentPreset((attachment_preset_idx + 1u) % presets.size());
+    const std::size_t next_mag = static_cast<std::size_t>(active_primary_spec.mag_capacity);
+
+    // Reflect new magazine capacity on the local primary weapon when increased.
+    if (next_mag > prev_mag) {
+      for (auto& slot : server.playersMut()) {
+        if (slot.character.entity_id == local_player_id) {
+          if (slot.primary_weapon.ammo_in_mag == prev_mag) {
+            slot.primary_weapon.ammo_in_mag =
+                static_cast<std::uint16_t>(next_mag);
+          }
+          break;
+        }
+      }
+    }
+    hud_state.pushKillFeed(std::string("LOADOUT: ") +
+                           presets[attachment_preset_idx].label);
+  }
+
+  void setupGameMode(shooter::gameplay::GameModeKind kind) {
+    if (kind == shooter::gameplay::GameModeKind::Domination) {
+      game_modes.initDomination(100.0);
+      static const char* const kLabels[3] = {"A", "B", "C"};
+      for (std::size_t i = 0; i < capture_zone_positions.size() && i < 3u; ++i) {
+        game_modes.addCaptureZone(
+            kLabels[i], capture_zone_positions[i], 5.5);
+      }
+    } else {
+      game_modes.initExtraction();
+      game_modes.addExtractionZone(
+          use_parkhaus ? "ROOF_LZ" : "RANGE_LZ",
+          extraction_zone_position,
+          4.5,
+          5.0);
+    }
+  }
+
+  void populateArenaGameplayData() {
+    if (use_parkhaus) {
+      capture_zone_positions.clear();
+      for (const auto& p : parkhaus_info.domination_zones) {
+        capture_zone_positions.push_back(p);
+      }
+      while (capture_zone_positions.size() < 3u) {
+        const double y = static_cast<double>(capture_zone_positions.size()) * 3.2;
+        capture_zone_positions.push_back(parkhaus_info.player_spawn +
+                                         shooter::Vec3{0.0, y, -6.0});
+      }
+      extraction_zone_position = parkhaus_info.extraction_zone;
+
+      loot_drop_positions.clear();
+      for (const auto& p : parkhaus_info.loot_spawns) {
+        loot_drop_positions.push_back(p);
+      }
+      const shooter::Vec3 base = parkhaus_info.player_spawn;
+      static const shooter::Vec3 kFallbackOffsets[6] = {
+          {1.8, 0.0, -2.5},
+          {-2.2, 0.0, -3.5},
+          {3.0, 0.0, -6.0},
+          {-3.5, 0.0, -8.0},
+          {0.8, 3.2, -6.0},
+          {-1.5, 6.4, -6.0},
+      };
+      while (loot_drop_positions.size() < 6u) {
+        const std::size_t k = loot_drop_positions.size();
+        loot_drop_positions.push_back(base + kFallbackOffsets[k]);
+      }
+    } else {
+      capture_zone_positions = {
+          {-10.0, 0.0, 6.0},
+          {0.0, 0.0, -8.0},
+          {10.0, 0.0, -16.0},
+      };
+      extraction_zone_position = {0.0, 0.0, 16.0};
+      loot_drop_positions = {
+          {1.5, 0.0, 16.0},
+          {-2.0, 0.0, 13.0},
+          {3.0, 0.0, 8.0},
+          {-4.5, 0.0, 2.0},
+          {0.0, 0.0, -4.0},
+          {8.0, 0.0, -10.0},
+      };
+    }
+
+    loot_registry = shooter::gameplay::WorldLootRegistry{};
+    const std::array<shooter::gameplay::LootItem, 6> items = {{
+        {.item_id = 1,
+         .kind = shooter::gameplay::LootItemKind::ArmorPlate,
+         .subtype = 0,
+         .quantity = 1,
+         .value_credits = 150,
+         .label = "ArmorPlate"},
+        {.item_id = 2,
+         .kind = shooter::gameplay::LootItemKind::Medkit,
+         .subtype = 0,
+         .quantity = 1,
+         .value_credits = 200,
+         .label = "Medkit"},
+        {.item_id = 3,
+         .kind = shooter::gameplay::LootItemKind::Attachment,
+         .subtype = static_cast<std::uint16_t>(
+             shooter::gameplay::AttachmentKind::VerticalGrip),
+         .quantity = 1,
+         .value_credits = 300,
+         .label = "VerticalGrip"},
+        {.item_id = 4,
+         .kind = shooter::gameplay::LootItemKind::AmmoBox,
+         .subtype = 1,
+         .quantity = 60,
+         .value_credits = 100,
+         .label = "5.56 Ammo"},
+        {.item_id = 5,
+         .kind = shooter::gameplay::LootItemKind::ValuableIntel,
+         .subtype = 0,
+         .quantity = 1,
+         .value_credits = 750,
+         .label = "Intel Case A"},
+        {.item_id = 6,
+         .kind = shooter::gameplay::LootItemKind::ValuableIntel,
+         .subtype = 0,
+         .quantity = 1,
+         .value_credits = 500,
+         .label = "Intel Case B"},
+    }};
+    for (std::size_t i = 0;
+         i < loot_drop_positions.size() && i < items.size();
+         ++i) {
+      loot_registry.spawnDrop(loot_drop_positions[i], items[i]);
+    }
+
+    inventory = shooter::gameplay::PlayerInventory{};
+    inventory.grantDefaultKit();
+    setupGameMode(initial_mode);
   }
 
   void resizeRenderer() {
@@ -123,25 +374,16 @@ struct SandboxApp {
 
   void attachInputHandlers() {
     auto on_keydown = [this](fs::dom::Event& ev) {
-      held_keys.insert(ev.code);
+      const std::string code = toDomKeyCode(ev.code, ev.key);
+      action_map.feedKey(code, true);
       if (!ev.repeat) {
-        if (ev.code == "KeyR") {
-          one_shot_buttons |= shooter::InputButton::kReload;
-        } else if (ev.code == "KeyG") {
-          one_shot_buttons |= shooter::InputButton::kThrowGrenade;
-        } else if (ev.code == "KeyB") {
-          one_shot_buttons |= shooter::InputButton::kToggleFireMode;
-        } else if (ev.code == "Digit1") {
-          one_shot_buttons |= shooter::InputButton::kSwitchPrimary;
-        } else if (ev.code == "Digit2") {
-          one_shot_buttons |= shooter::InputButton::kSwitchSecondary;
-        } else if (ev.code == "KeyP") {
+        if (code == "KeyP") {
           const std::uint16_t next_rtt =
               (emulated_rtt_ms == 0) ? 50 : (emulated_rtt_ms == 50 ? 150 : 0);
           configureNetworkLatency(next_rtt);
-        } else if (ev.code == "KeyH") {
+        } else if (code == "KeyH") {
           show_hitboxes = !show_hitboxes;
-        } else if (ev.code == "KeyT") {
+        } else if (code == "KeyT") {
           if (alife_initialized) {
             alife_enabled = true;
             const std::uint32_t target_node =
@@ -152,13 +394,13 @@ struct SandboxApp {
                              shooter::ai::SquadGoal::AssaultNode);
             hud_state.pushKillFeed("A-LIFE: Raider assault squad triggered");
           }
-        } else if (ev.code == "KeyL") {
+        } else if (code == "KeyL") {
           if (alife_initialized) {
             alife_enabled = !alife_enabled;
             hud_state.pushKillFeed(alife_enabled ? "A-LIFE: SIMULATION ON"
                                                  : "A-LIFE: SIMULATION PAUSED");
           }
-        } else if (ev.code == "Escape") {
+        } else if (code == "Escape") {
           if (fs::dom::pointerLockElement() == canvas) {
             fs::dom::exitPointerLock();
           } else {
@@ -166,48 +408,33 @@ struct SandboxApp {
           }
         }
       }
-      if (ev.code == "Space") {
+      if (code == "Space") {
         ev.preventDefault();
       }
     };
 
     auto on_keyup = [this](fs::dom::Event& ev) {
-      held_keys.erase(ev.code);
+      const std::string code = toDomKeyCode(ev.code, ev.key);
+      action_map.feedKey(code, false);
     };
 
     auto on_pointer_down = [this](fs::dom::Event& ev) {
       if (fs::dom::pointerLockElement() != canvas) {
         canvas.requestPointerLock();
       }
-      if (ev.button == 0) {
-        mouse_fire = true;
-      } else if (ev.button == 2) {
-        mouse_ads = true;
-      }
+      action_map.feedMouseButton(ev.button, true);
       ev.preventDefault();
     };
 
     auto on_pointer_up = [this](fs::dom::Event& ev) {
-      if (ev.button == 0) {
-        mouse_fire = false;
-      } else if (ev.button == 2) {
-        mouse_ads = false;
-      }
+      action_map.feedMouseButton(ev.button, false);
     };
 
     auto on_pointer_move = [this](fs::dom::Event& ev) {
       if (ev.movementX == 0.0 && ev.movementY == 0.0) {
         return;
       }
-      constexpr double kMouseSensitivity = 0.0022;
-      yaw_rad = static_cast<float>(
-          std::remainder(
-              static_cast<double>(yaw_rad) - ev.movementX * kMouseSensitivity,
-              2.0 * kPi));
-      pitch_rad = static_cast<float>(std::clamp(
-          static_cast<double>(pitch_rad) - ev.movementY * kMouseSensitivity,
-          -1.45,
-          1.45));
+      action_map.feedMouseDelta(ev.movementX, ev.movementY);
       ev.preventDefault();
     };
 
@@ -218,9 +445,7 @@ struct SandboxApp {
     fs::dom::window().on("keyup", on_keyup);
     fs::dom::window().on("pointerup", on_pointer_up);
     fs::dom::window().on("blur", [this](fs::dom::Event&) {
-      held_keys.clear();
-      mouse_fire = false;
-      mouse_ads = false;
+      action_map.clearHeldState();
     });
     canvas.on("pointerdown", on_pointer_down);
     canvas.on("pointermove", on_pointer_move);
@@ -231,41 +456,50 @@ struct SandboxApp {
   shooter::InputCmd buildInputCommand() {
     shooter::InputCmd cmd{};
     cmd.tick = sim_tick;
-    float forward = 0.0f;
-    float right = 0.0f;
-    if (isKeyHeld("KeyW")) forward += 1.0f;
-    if (isKeyHeld("KeyS")) forward -= 1.0f;
-    if (isKeyHeld("KeyD")) right += 1.0f;
-    if (isKeyHeld("KeyA")) right -= 1.0f;
-    cmd.move_forward = forward;
-    cmd.move_right = right;
+    cmd.move_forward = static_cast<float>(action_map.axis("move_y"));
+    cmd.move_right = static_cast<float>(action_map.axis("move_x"));
     cmd.yaw_rad = yaw_rad;
     cmd.pitch_rad = pitch_rad;
     cmd.client_rtt_ms = emulated_rtt_ms;
 
-    std::uint16_t buttons = one_shot_buttons;
-    if (mouse_fire) {
+    std::uint16_t buttons = shooter::InputButton::kNone;
+    if (action_map.isDown("fire")) {
       buttons |= shooter::InputButton::kFire;
     }
-    if (mouse_ads) {
+    if (action_map.isDown("ads")) {
       buttons |= shooter::InputButton::kAds;
     }
-    if (isKeyHeld("Space")) {
+    if (action_map.isDown("jump")) {
       buttons |= shooter::InputButton::kJump;
     }
-    if (isKeyHeld("ShiftLeft")) {
+    if (action_map.isDown("sprint")) {
       buttons |= shooter::InputButton::kSprint;
     }
-    if (isKeyHeld("ControlLeft")) {
+    if (action_map.isDown("crouch")) {
       buttons |= shooter::InputButton::kCrouch;
     }
+    if (action_map.wasPressed("reload")) {
+      buttons |= shooter::InputButton::kReload;
+    }
+    if (action_map.wasPressed("grenade")) {
+      buttons |= shooter::InputButton::kThrowGrenade;
+    }
+    if (action_map.wasPressed("fire_mode")) {
+      buttons |= shooter::InputButton::kToggleFireMode;
+    }
+    if (action_map.wasPressed("slot_1")) {
+      buttons |= shooter::InputButton::kSwitchPrimary;
+    }
+    if (action_map.wasPressed("slot_2")) {
+      buttons |= shooter::InputButton::kSwitchSecondary;
+    }
     cmd.buttons = buttons;
-    one_shot_buttons = shooter::InputButton::kNone;
     return cmd;
   }
 
   void initALife(const shooter::ArenaGeometrySpec& spec) {
     alife.clear();
+    const shooter::Vec3 base = spec.player_spawn_pos;
     const std::uint32_t n_south = alife.addNode(
         "arena_south", {0.0, 0.0, 12.0}, 10.0, shooter::ai::FactionId::Neutral);
     const std::uint32_t n_west = alife.addNode(
@@ -273,7 +507,8 @@ struct SandboxApp {
     const std::uint32_t n_east = alife.addNode(
         "arena_east_cover", {10.0, 0.0, -6.0}, 10.0, shooter::ai::FactionId::Stalker);
     const std::uint32_t n_north = alife.addNode(
-        "arena_north_lane", {0.0, 0.0, -22.0}, 10.0, shooter::ai::FactionId::Neutral);
+        "arena_north_lane", {base.x, base.y, base.z - 18.0}, 10.0,
+        shooter::ai::FactionId::Neutral);
     const std::uint32_t n_outer_n = alife.addNode(
         "outer_north_ridge", {0.0, 0.0, -135.0}, 16.0, shooter::ai::FactionId::Raider);
     const std::uint32_t n_outer_e = alife.addNode(
@@ -385,7 +620,129 @@ struct SandboxApp {
     }
   }
 
+  shooter::CharacterProxyState* findLocalCharacterMut() {
+    for (auto& slot : server.playersMut()) {
+      if (slot.character.entity_id == local_player_id) {
+        return &slot.character;
+      }
+    }
+    return nullptr;
+  }
+
+  std::vector<shooter::CharacterProxyState> collectCharactersForModes() const {
+    std::vector<shooter::CharacterProxyState> chars;
+    if (udp_client && udp_client->isSocketOpen()) {
+      const auto& pred = udp_client->predicted();
+      chars.push_back(pred.localPredictedState());
+      for (const auto& remote : pred.remoteEntities()) {
+        shooter::CharacterProxyState st{};
+        st.entity_id = remote.entity_id;
+        st.position = remote.position;
+        st.velocity = remote.velocity;
+        st.yaw_rad = remote.yaw_rad;
+        st.pitch_rad = remote.pitch_rad;
+        st.stance = remote.stance;
+        st.health = remote.health;
+        st.armor = remote.armor;
+        st.alive = remote.alive;
+        st.team_id = remote.team_id;
+        chars.push_back(st);
+      }
+    } else {
+      chars.reserve(server.players().size());
+      for (const auto& slot : server.players()) {
+        chars.push_back(slot.character);
+      }
+    }
+    return chars;
+  }
+
+  void handleGameplayActions() {
+    if (action_map.wasPressed("interact")) {
+      const shooter::Vec3 player_pos =
+          (udp_client && udp_client->isSocketOpen())
+              ? udp_client->predicted().localPredictedState().position
+              : ((findLocalCharacterMut() != nullptr)
+                     ? findLocalCharacterMut()->position
+                     : shooter::Vec3{});
+      shooter::gameplay::LootItem picked{};
+      if (loot_registry.tryPickupNearest(player_pos, 3.0, inventory, &picked)) {
+        hud_state.pushKillFeed("LOOT: " + picked.label);
+      }
+    }
+
+    if (action_map.wasPressed("cycle_attachment")) {
+      cycleAttachmentPreset();
+    }
+
+    if (action_map.wasPressed("use_plate")) {
+      if (shooter::CharacterProxyState* ch = findLocalCharacterMut()) {
+        if (inventory.startInsertArmorPlate(*ch)) {
+          hud_state.pushKillFeed("PLATE: INSERTING");
+        }
+      }
+    }
+
+    if (action_map.wasPressed("use_medkit")) {
+      if (shooter::CharacterProxyState* ch = findLocalCharacterMut()) {
+        if (inventory.startUseMedkit(*ch)) {
+          hud_state.pushKillFeed("MEDKIT: APPLYING");
+        }
+      }
+    }
+
+    if (action_map.wasPressed("toggle_mode")) {
+      const shooter::gameplay::GameModeKind next =
+          (game_modes.mode() == shooter::gameplay::GameModeKind::Domination)
+              ? shooter::gameplay::GameModeKind::Extraction
+              : shooter::gameplay::GameModeKind::Domination;
+      setupGameMode(next);
+      hud_state.pushKillFeed(
+          next == shooter::gameplay::GameModeKind::Domination
+              ? "MODE: DOMINATION"
+              : "MODE: EXTRACTION");
+    }
+  }
+
+  void stepGameplayAndModes(double dt_s) {
+    if (shooter::CharacterProxyState* ch = findLocalCharacterMut()) {
+      inventory.stepConsumables(*ch, dt_s);
+    }
+
+    const std::vector<shooter::CharacterProxyState> chars = collectCharactersForModes();
+    if (game_modes.mode() == shooter::gameplay::GameModeKind::Domination) {
+      game_modes.stepDomination(chars, dt_s);
+    } else {
+      std::unordered_map<shooter::EntityId, shooter::gameplay::PlayerInventory> inv_map;
+      inv_map[local_player_id] = inventory;
+      std::vector<shooter::gameplay::ExtractionReceipt> receipts;
+      game_modes.stepExtraction(chars, inv_map, dt_s, receipts);
+
+      auto it = inv_map.find(local_player_id);
+      if (it != inv_map.end()) {
+        inventory = std::move(it->second);
+      }
+      for (const auto& r : receipts) {
+        if (r.player_id == local_player_id && r.credits_extracted > 0u) {
+          hud_state.pushKillFeed("EXTRACTED: " +
+                                 std::to_string(r.credits_extracted) + " CR");
+        }
+      }
+    }
+  }
+
   void stepFixedTick() {
+    action_map.beginTick();
+
+    const bool ads_held = action_map.isDown("ads");
+    const auto [d_yaw, d_pitch] = action_map.consumeLookDelta(ads_held);
+    yaw_rad = static_cast<float>(
+        std::remainder(static_cast<double>(yaw_rad) + d_yaw, 2.0 * kPi));
+    pitch_rad = static_cast<float>(std::clamp(
+        static_cast<double>(pitch_rad) + d_pitch, -1.45, 1.45));
+
+    handleGameplayActions();
+
     const shooter::InputCmd raw_cmd = buildInputCommand();
     if (udp_client && udp_client->isSocketOpen()) {
       (void)udp_client->sendInputTick(raw_cmd, bvh, shooter::kFixedDt, sim_time_s);
@@ -412,6 +769,7 @@ struct SandboxApp {
           recordHitFeedback(local_state, local_id, imp, false, headshot);
         }
       }
+      stepGameplayAndModes(shooter::kFixedDt);
       updatePrevHealthMaps();
       ++sim_tick;
       sim_time_s += shooter::kFixedDt;
@@ -455,6 +813,8 @@ struct SandboxApp {
         last_alife_event_count = events.size();
       }
     }
+
+    stepGameplayAndModes(shooter::kFixedDt);
 
     const auto& local_state = client.localPredictedState();
     server.stepTick();
@@ -529,7 +889,9 @@ struct SandboxApp {
         networked ? udp_client->predicted() : client;
     const auto& ch = pred.localPredictedState();
     const auto& ws = pred.localWeaponState();
-    const auto& spec = shooter::weapons::findWeaponPreset(ws.weapon_id);
+    const shooter::weapons::WeaponSpec& spec =
+        (ws.weapon_id == 1) ? active_primary_spec
+                            : shooter::weapons::findWeaponPreset(ws.weapon_id);
     const double phase_dur =
         (ws.phase == shooter::weapons::WeaponPhase::ReloadingEmpty)
             ? spec.reload_empty_s
@@ -583,6 +945,55 @@ struct SandboxApp {
       hud_state.alife_offline_squads = 0;
     }
 
+    // Step 5: mode, objective badges, inventory consumables, and extraction telemetry.
+    hud_state.map_label = use_parkhaus ? "PARKHAUS" : "RANGE";
+    const bool is_domination =
+        (game_modes.mode() == shooter::gameplay::GameModeKind::Domination);
+    hud_state.mode_label = is_domination ? "DOMINATION" : "EXTRACTION";
+    hud_state.team0_score = game_modes.teamScore(0);
+    hud_state.team1_score = game_modes.teamScore(1);
+    hud_state.winner_team = game_modes.winnerTeam();
+    hud_state.zones.clear();
+    if (is_domination) {
+      for (const auto& z : game_modes.captureZones()) {
+        shooter::render::HudZoneBadge badge{};
+        badge.label = z.label;
+        badge.owner_team = z.owner_team;
+        badge.progress = z.progress;
+        badge.contested = z.contested;
+        hud_state.zones.push_back(std::move(badge));
+      }
+    }
+
+    hud_state.attachment_summary =
+        attachmentPresets()[attachment_preset_idx].hud_summary;
+    hud_state.armor_plates = inventory.armor_plates;
+    hud_state.medkits = inventory.medkits;
+    if (inventory.using_plate) {
+      hud_state.consumable_progress =
+          std::clamp(1.0 - inventory.plate_timer_s / 1.8, 0.0, 1.0);
+      hud_state.consumable_label = "INSERTING ARMOR PLATE";
+    } else if (inventory.using_medkit) {
+      hud_state.consumable_progress =
+          std::clamp(1.0 - inventory.medkit_timer_s / 2.5, 0.0, 1.0);
+      hud_state.consumable_label = "APPLYING MEDKIT";
+    } else {
+      hud_state.consumable_progress = 0.0;
+      hud_state.consumable_label.clear();
+    }
+
+    hud_state.backpack_credits = inventory.backpackValue();
+    hud_state.extracted_credits = inventory.extracted_credits;
+    hud_state.extraction_progress = 0.0;
+    if (!is_domination && !game_modes.extractionZones().empty()) {
+      const auto& ez = game_modes.extractionZones().front();
+      auto it = ez.player_progress_s.find(local_player_id);
+      if (it != ez.player_progress_s.end() && ez.hold_required_s > 0.0) {
+        hud_state.extraction_progress =
+            std::clamp(it->second / ez.hold_required_s, 0.0, 1.0);
+      }
+    }
+
     hud_state.step(dt_s);
     if (hud_initialized) {
       hud.paint(hud_state);
@@ -599,11 +1010,13 @@ struct SandboxApp {
     const std::uint16_t rtt_ms =
         networked ? static_cast<std::uint16_t>(std::clamp(udp_client->measuredRttMs(), 0.0, 9999.0))
                   : emulated_rtt_ms;
-    char buf[320];
+    char buf[360];
     std::snprintf(
         buf,
         sizeof(buf),
-        "Progressive Engine Shooter Sandbox | FPS: %.0f | RTT: %u ms | Ammo: %u/%u | Hits: %zu | Recon: %.3f m | Hitbox: %s | ALife: %zu/%zu",
+        "Progressive Engine Shooter Sandbox [%s/%s] | FPS: %.0f | RTT: %u ms | Ammo: %u/%u | Hits: %zu | Recon: %.3f m | Hitbox: %s | ALife: %zu/%zu",
+        use_parkhaus ? "PARKHAUS" : "RANGE",
+        hud_state.mode_label.c_str(),
         fps_ema,
         static_cast<unsigned>(rtt_ms),
         static_cast<unsigned>(ws.ammo_in_mag),
@@ -672,6 +1085,20 @@ struct SandboxApp {
       pe_scene.syncFromWorld(server, client, show_hitboxes, rewind_preview_s, dt_s);
     }
 
+    // Apply attachment-tuned ADS FOV scale onto the camera.
+    if (pe_scene.camera) {
+      const double ads_alpha =
+          std::clamp(client.localWeaponState().ads_alpha, 0.0, 1.0);
+      const double ads_fov =
+          75.0 * std::clamp(active_primary_spec.ads_fov_scale, 0.15, 1.0);
+      const double fov_deg = 75.0 + (ads_fov - 75.0) * ads_alpha;
+      if (std::abs(pe_scene.camera->fov - fov_deg) > 1e-4) {
+        pe_scene.camera->fov = fov_deg;
+        pe_scene.camera->updateProjectionMatrix();
+      }
+    }
+
+    pe_scene.syncObjectivesAndLoot(game_modes, loot_registry, sim_time_s);
     pe_scene.vfx.step(dt_s);
     pe_scene.vfx.syncToScene();
 
@@ -709,6 +1136,8 @@ int main(int argc, char** argv) {
   std::string glb_path;
   std::string connect_addr;
   int headless_frames = 0;
+  bool use_parkhaus = false;
+  std::string mode_arg = "domination";
 
   for (int i = 1; i < argc; ++i) {
     const std::string arg = argv[i];
@@ -718,9 +1147,13 @@ int main(int argc, char** argv) {
       connect_addr = argv[++i];
     } else if (arg == "--headless-frames" && i + 1 < argc) {
       headless_frames = std::atoi(argv[++i]);
+    } else if (arg == "--parkhaus") {
+      use_parkhaus = true;
+    } else if (arg == "--mode" && i + 1 < argc) {
+      mode_arg = argv[++i];
     } else if (arg == "--help" || arg == "-h") {
       std::printf(
-          "Usage: sh_sandbox [--glb <path.glb>] [--connect <host:port>] [--headless-frames N]\n");
+          "Usage: sh_sandbox [--glb <path.glb>] [--parkhaus] [--mode domination|extraction] [--connect <host:port>] [--headless-frames N]\n");
       return 0;
     }
   }
@@ -728,10 +1161,48 @@ int main(int argc, char** argv) {
   const bool headless_mode = (headless_frames > 0);
 
   auto app = std::make_unique<SandboxApp>();
-  const shooter::ArenaGeometrySpec spec =
-      shooter::buildMultiStoryRangeArena(app->bvh, &app->pe_scene, glb_path);
+  app->use_parkhaus = use_parkhaus;
+  app->initial_mode = (mode_arg == "extraction")
+                          ? shooter::gameplay::GameModeKind::Extraction
+                          : shooter::gameplay::GameModeKind::Domination;
+
+  shooter::ArenaGeometrySpec spec{};
+  if (use_parkhaus) {
+    app->parkhaus_info =
+        shooter::spatial::buildParkhausArena(app->bvh, &app->pe_scene);
+    spec.bvh_triangle_count = app->parkhaus_info.bvh_triangle_count;
+    spec.pe_static_mesh_count = app->parkhaus_info.static_mesh_count;
+    spec.glb_loaded = true;
+    spec.glb_triangle_count = app->parkhaus_info.bvh_triangle_count;
+    spec.player_spawn_pos = app->parkhaus_info.player_spawn;
+    if (!app->parkhaus_info.bot_spawns.empty()) {
+      spec.bot_patrol_20m_a = app->parkhaus_info.bot_spawns[0];
+      spec.bot_patrol_20m_b = app->parkhaus_info.bot_spawns[
+          std::min<std::size_t>(1u, app->parkhaus_info.bot_spawns.size() - 1u)];
+    }
+    if (app->parkhaus_info.bot_spawns.size() >= 4u) {
+      spec.bot_patrol_40m_a = app->parkhaus_info.bot_spawns[2];
+      spec.bot_patrol_40m_b = app->parkhaus_info.bot_spawns[3];
+    }
+    if (app->parkhaus_info.bot_spawns.size() >= 6u) {
+      spec.bot_patrol_65m_a = app->parkhaus_info.bot_spawns[4];
+      spec.bot_patrol_65m_b = app->parkhaus_info.bot_spawns[5];
+    }
+    if (shooter::distance(spec.bot_patrol_20m_a, spec.bot_patrol_20m_b) < 1.0) {
+      spec.bot_patrol_20m_b = spec.bot_patrol_20m_a + shooter::Vec3{2.4, 0.0, 0.0};
+    }
+    if (shooter::distance(spec.bot_patrol_40m_a, spec.bot_patrol_40m_b) < 1.0) {
+      spec.bot_patrol_40m_b = spec.bot_patrol_40m_a + shooter::Vec3{2.4, 0.0, 0.0};
+    }
+    if (shooter::distance(spec.bot_patrol_65m_a, spec.bot_patrol_65m_b) < 1.0) {
+      spec.bot_patrol_65m_b = spec.bot_patrol_65m_a + shooter::Vec3{2.4, 0.0, 0.0};
+    }
+  } else {
+    spec = shooter::buildMultiStoryRangeArena(app->bvh, &app->pe_scene, glb_path);
+  }
   std::printf(
-      "[sh_sandbox] arena ready: bvh_tris=%zu static_meshes=%zu glb_loaded=%d glb_tris=%zu\n",
+      "[sh_sandbox] arena ready (%s): bvh_tris=%zu static_meshes=%zu glb_loaded=%d glb_tris=%zu\n",
+      use_parkhaus ? "parkhaus" : "range",
       spec.bvh_triangle_count,
       spec.pe_static_mesh_count,
       spec.glb_loaded ? 1 : 0,
@@ -770,6 +1241,10 @@ int main(int argc, char** argv) {
     app->hud.installSdlOverlay();
   }
 
+  app->setupInputActionMap();
+  app->applyAttachmentPreset(0);
+  app->populateArenaGameplayData();
+
   if (!connect_addr.empty()) {
     shooter::net::UdpEndpoint ep{};
     if (!shooter::net::parseUdpEndpoint(connect_addr, ep)) {
@@ -796,6 +1271,8 @@ int main(int argc, char** argv) {
                 shooter::net::formatUdpEndpoint(ep).c_str());
   } else {
     app->server.setWorldBvh(&app->bvh);
+    app->server.setImpactBallistics(&app->ballistics_adapter);
+    app->server.setCharacterProxy(&app->rig_adapter);
     app->server.setLagCompensationEnabled(true);
     app->local_player_id = app->server.spawnPlayer(spec.player_spawn_pos, 0);
     app->server.spawnPatrolBot(spec.bot_patrol_20m_a, spec.bot_patrol_20m_b, 3.2, 1);
@@ -813,6 +1290,7 @@ int main(int argc, char** argv) {
   } else {
     app->pe_scene.syncFromWorld(app->server, app->client, app->show_hitboxes, 0.0);
   }
+  app->pe_scene.syncObjectivesAndLoot(app->game_modes, app->loot_registry, 0.0);
   app->updateHudState(0.0);
 
   fs::plat::requestAnimationFrame([app_ptr = app.get()](double now_ms) {

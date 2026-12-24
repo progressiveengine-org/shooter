@@ -291,6 +291,312 @@ void drawVitalsPanel(fs::Ctx2D& g, const CombatHudState& s, int w, int h) {
   g.textAlign("left");
 }
 
+void drawConsumablesStrip(fs::Ctx2D& g, const CombatHudState& s, int h) {
+  const double px = 16.0;
+  const double pw = 228.0;
+  const double ph = 70.0;
+  const double py = std::max(16.0, static_cast<double>(h) - ph - 16.0);
+  const double sy = std::max(8.0, py - 24.0);
+  const double sh = 20.0;
+
+  g.fillStyle("rgba(10, 16, 24, 0.68)");
+  g.beginPath();
+  g.roundRect(px, sy, pw, sh, 6.0);
+  g.fill();
+
+  g.strokeStyle("rgba(130, 185, 220, 0.35)");
+  g.lineWidth(1.1);
+  g.beginPath();
+  g.roundRect(px, sy, pw, sh, 6.0);
+  g.stroke();
+
+  const std::string text = "[4] PLATES: " + std::to_string(s.armor_plates) +
+                           "  [5] MEDKIT: " + std::to_string(s.medkits);
+  g.font("700 11px ui-monospace, monospace");
+  g.textAlign("left");
+  g.textBaseline("middle");
+  g.fillStyle("rgba(208, 228, 244, 0.95)");
+  g.fillText(text, px + 10.0, sy + sh * 0.5 + 0.5);
+}
+
+void drawAttachmentBadge(fs::Ctx2D& g, const CombatHudState& s, int w, int h) {
+  const double pw = 244.0;
+  const double ph = 70.0;
+  const double px = std::max(8.0, static_cast<double>(w) - pw - 16.0);
+  const double py = std::max(16.0, static_cast<double>(h) - ph - 16.0);
+  const double sy = std::max(8.0, py - 24.0);
+  const double sh = 20.0;
+
+  g.fillStyle("rgba(10, 16, 24, 0.68)");
+  g.beginPath();
+  g.roundRect(px, sy, pw, sh, 6.0);
+  g.fill();
+
+  g.strokeStyle("rgba(130, 185, 220, 0.35)");
+  g.lineWidth(1.1);
+  g.beginPath();
+  g.roundRect(px, sy, pw, sh, 6.0);
+  g.stroke();
+
+  std::string summary = s.attachment_summary.empty() ? "STOCK" : s.attachment_summary;
+  std::string text;
+  if (!summary.empty() && summary.front() == '[') {
+    text = summary;
+  } else {
+    text = "[" + summary + "]";
+  }
+  g.font("700 11px ui-monospace, monospace");
+  g.textAlign("right");
+  g.textBaseline("middle");
+  g.fillStyle("rgba(176, 228, 255, 0.96)");
+  g.fillText(text, px + pw - 10.0, sy + sh * 0.5 + 0.5);
+  g.textAlign("left");
+}
+
+void drawObjectiveBar(fs::Ctx2D& g, const CombatHudState& s, int w) {
+  static double pulse_clock = 0.0;
+  pulse_clock += 0.18;
+  const double pulse = 0.5 + 0.5 * std::sin(pulse_clock);
+
+  const bool has_zones = !s.zones.empty();
+  const bool is_extraction =
+      !has_zones && (s.extraction_progress > 0.0 || s.mode_label == "EXTRACTION");
+
+  const double obj_w =
+      std::max(120.0, std::min(static_cast<double>(w) - 24.0, 380.0));
+  const double obj_x = (static_cast<double>(w) - obj_w) * 0.5;
+  const double obj_y = 46.0;
+  const double pad_x = 12.0;
+  const double pad_y = 8.0;
+  const double header_h = 20.0;
+  const double row_gap = 5.0;
+
+  double content_h = header_h;
+  double score_h = 0.0;
+  double badges_h = 0.0;
+  double victory_h = 0.0;
+  double credits_h = 0.0;
+  double ext_bar_h = 0.0;
+
+  if (has_zones) {
+    score_h = 18.0;
+    badges_h = 26.0;
+    victory_h = (s.winner_team >= 0) ? 22.0 : 0.0;
+    content_h += row_gap + score_h + row_gap + badges_h;
+    if (victory_h > 0.0) {
+      content_h += row_gap + victory_h;
+    }
+  } else if (is_extraction) {
+    credits_h = 18.0;
+    ext_bar_h = (s.extraction_progress > 0.0) ? 12.0 : 0.0;
+    content_h += row_gap + credits_h;
+    if (ext_bar_h > 0.0) {
+      content_h += row_gap + ext_bar_h;
+    }
+  }
+
+  const double panel_h = pad_y * 2.0 + content_h;
+  const std::string border_color =
+      is_extraction ? "rgba(52, 211, 153, 0.55)" : "rgba(130, 185, 220, 0.42)";
+
+  g.fillStyle("rgba(10, 16, 24, 0.74)");
+  g.beginPath();
+  g.roundRect(obj_x, obj_y, obj_w, panel_h, 8.0);
+  g.fill();
+
+  g.strokeStyle(border_color);
+  g.lineWidth(1.2);
+  g.beginPath();
+  g.roundRect(obj_x, obj_y, obj_w, panel_h, 8.0);
+  g.stroke();
+
+  double y = obj_y + pad_y;
+  const std::string header = s.map_label + "  |  " + s.mode_label;
+  g.font("700 12px ui-monospace, monospace");
+  g.textAlign("center");
+  g.textBaseline("middle");
+  g.fillStyle("rgba(232, 244, 255, 0.96)");
+  g.fillText(header, obj_x + obj_w * 0.5, y + header_h * 0.5 + 0.5);
+  y += header_h + row_gap;
+
+  if (has_zones) {
+    // Score pill: BLU <team0> | RED <team1>
+    g.fillStyle("rgba(20, 30, 44, 0.85)");
+    g.beginPath();
+    g.roundRect(obj_x + pad_x, y, obj_w - pad_x * 2.0, score_h, 5.0);
+    g.fill();
+
+    const std::string score_text =
+        "BLU " + std::to_string(static_cast<int>(std::lround(s.team0_score))) +
+        "  |  RED " + std::to_string(static_cast<int>(std::lround(s.team1_score)));
+    g.font("700 11px ui-monospace, monospace");
+    g.fillStyle("rgba(224, 240, 252, 0.95)");
+    g.fillText(score_text, obj_x + obj_w * 0.5, y + score_h * 0.5 + 0.5);
+    y += score_h + row_gap;
+
+    // Colored capture zone badges.
+    const std::size_t n = std::min<std::size_t>(s.zones.size(), 6u);
+    const double bs = 24.0;
+    const double gap = 8.0;
+    const double total_w = static_cast<double>(n) * bs +
+                           static_cast<double>(n > 1u ? n - 1u : 0u) * gap;
+    double bx = obj_x + (obj_w - total_w) * 0.5;
+    const double by = y + (badges_h - bs) * 0.5;
+
+    for (std::size_t i = 0; i < n; ++i) {
+      const HudZoneBadge& z = s.zones[i];
+      int cr = 148;
+      int cg = 163;
+      int cb = 184;
+      if (z.owner_team == 0) {
+        cr = 64;
+        cg = 156;
+        cb = 255;
+      } else if (z.owner_team == 1) {
+        cr = 239;
+        cg = 68;
+        cb = 68;
+      }
+
+      g.fillStyle(rgbaCss(cr, cg, cb, 0.28));
+      g.beginPath();
+      g.roundRect(bx, by, bs, bs, 5.0);
+      g.fill();
+
+      // Capture progress fill (bottom-up, signed by team direction).
+      const double prog = std::clamp(z.progress, -1.0, 1.0);
+      const double mag = std::abs(prog);
+      if (mag > 1e-4) {
+        const double fill_h = bs * mag;
+        const int fr = prog > 0.0 ? 64 : 239;
+        const int fg = prog > 0.0 ? 156 : 68;
+        const int fb = prog > 0.0 ? 255 : 68;
+        g.fillStyle(rgbaCss(fr, fg, fb, 0.55));
+        g.beginPath();
+        g.roundRect(bx + 1.5, by + bs - fill_h, bs - 3.0, std::max(2.0, fill_h - 1.5), 3.5);
+        g.fill();
+      }
+
+      if (z.contested) {
+        const double pulse_alpha = 0.55 + 0.45 * pulse;
+        g.strokeStyle(rgbaCss(245, 158, 11, pulse_alpha));
+        g.lineWidth(2.2);
+      } else {
+        g.strokeStyle(rgbaCss(cr, cg, cb, 0.92));
+        g.lineWidth(1.4);
+      }
+      g.beginPath();
+      g.roundRect(bx, by, bs, bs, 5.0);
+      g.stroke();
+
+      const std::string lbl =
+          z.label.empty() ? std::to_string(i + 1u) : z.label;
+      g.font("700 12px ui-monospace, monospace");
+      g.fillStyle("rgba(248, 252, 255, 0.98)");
+      g.fillText(lbl, bx + bs * 0.5, by + bs * 0.5 + 0.5);
+
+      bx += bs + gap;
+    }
+    y += badges_h;
+
+    if (victory_h > 0.0) {
+      y += row_gap;
+      const bool victory = (s.winner_team == 0);
+      const int vr = victory ? 16 : 239;
+      const int vg = victory ? 185 : 68;
+      const int vb = victory ? 129 : 68;
+      g.fillStyle(rgbaCss(vr, vg, vb, 0.32));
+      g.beginPath();
+      g.roundRect(obj_x + pad_x, y, obj_w - pad_x * 2.0, victory_h, 5.0);
+      g.fill();
+      g.strokeStyle(rgbaCss(vr, vg, vb, 0.92));
+      g.lineWidth(1.3);
+      g.beginPath();
+      g.roundRect(obj_x + pad_x, y, obj_w - pad_x * 2.0, victory_h, 5.0);
+      g.stroke();
+
+      g.font("700 12px ui-monospace, monospace");
+      g.fillStyle(rgbaCss(vr, vg, vb, 0.98));
+      g.fillText(victory ? "VICTORY" : "DEFEAT",
+                 obj_x + obj_w * 0.5, y + victory_h * 0.5 + 0.5);
+    }
+  } else if (is_extraction) {
+    const std::string cred_text =
+        "BACKPACK: " + std::to_string(s.backpack_credits) +
+        " CR  |  BANKED: " + std::to_string(s.extracted_credits) + " CR";
+    g.font("700 11px ui-monospace, monospace");
+    g.fillStyle("rgba(196, 245, 224, 0.96)");
+    g.fillText(cred_text, obj_x + obj_w * 0.5, y + credits_h * 0.5 + 0.5);
+    y += credits_h;
+
+    if (ext_bar_h > 0.0) {
+      y += row_gap;
+      const double bx = obj_x + pad_x;
+      const double bw = obj_w - pad_x * 2.0;
+      g.fillStyle("rgba(255, 255, 255, 0.14)");
+      g.beginPath();
+      g.roundRect(bx, y, bw, ext_bar_h, 4.0);
+      g.fill();
+      const double prog = std::clamp(s.extraction_progress, 0.0, 1.0);
+      if (prog > 0.0) {
+        g.fillStyle("rgba(16, 185, 129, 0.96)");
+        g.beginPath();
+        g.roundRect(bx, y, std::max(3.0, bw * prog), ext_bar_h, 4.0);
+        g.fill();
+      }
+      g.strokeStyle("rgba(52, 211, 153, 0.72)");
+      g.lineWidth(1.0);
+      g.beginPath();
+      g.roundRect(bx, y, bw, ext_bar_h, 4.0);
+      g.stroke();
+    }
+  }
+  g.textAlign("left");
+}
+
+void drawConsumableProgressBar(fs::Ctx2D& g, const CombatHudState& s, int w, int h) {
+  if (!(s.consumable_progress > 0.0)) {
+    return;
+  }
+  const double prog = std::clamp(s.consumable_progress, 0.0, 1.0);
+  const double bw = std::min(220.0, static_cast<double>(w) - 32.0);
+  const double bh = 14.0;
+  const double bx = (static_cast<double>(w) - bw) * 0.5;
+  const double by = std::max(100.0, static_cast<double>(h) * 0.5 + 56.0);
+  const std::string label =
+      s.consumable_label.empty() ? "USING ITEM" : s.consumable_label;
+
+  g.font("700 11px ui-monospace, monospace");
+  g.textAlign("center");
+  g.textBaseline("middle");
+  g.fillStyle("rgba(245, 214, 120, 0.96)");
+  g.fillText(label, bx + bw * 0.5, std::max(14.0, by - 9.0));
+
+  g.fillStyle("rgba(10, 16, 24, 0.78)");
+  g.beginPath();
+  g.roundRect(bx - 2.0, by - 2.0, bw + 4.0, bh + 4.0, 6.0);
+  g.fill();
+
+  g.fillStyle("rgba(255, 255, 255, 0.15)");
+  g.beginPath();
+  g.roundRect(bx, by, bw, bh, 4.0);
+  g.fill();
+
+  if (prog > 0.0) {
+    g.fillStyle("rgba(245, 200, 76, 0.96)");
+    g.beginPath();
+    g.roundRect(bx, by, std::max(3.0, bw * prog), bh, 4.0);
+    g.fill();
+  }
+
+  g.strokeStyle("rgba(245, 200, 76, 0.70)");
+  g.lineWidth(1.1);
+  g.beginPath();
+  g.roundRect(bx, by, bw, bh, 4.0);
+  g.stroke();
+  g.textAlign("left");
+}
+
 void drawWeaponPanel(fs::Ctx2D& g, const CombatHudState& s, int w, int h) {
   const double pw = 244.0;
   const double ph = 70.0;
@@ -588,7 +894,11 @@ void CombatHudRenderer::paint(const CombatHudState& state) {
   drawCrosshair(g, state, width_, height_);
   drawHitMarker(g, state, width_, height_);
   drawDamageIndicators(g, state, width_, height_);
+  drawObjectiveBar(g, state, width_);
+  drawConsumableProgressBar(g, state, width_, height_);
+  drawConsumablesStrip(g, state, height_);
   drawVitalsPanel(g, state, width_, height_);
+  drawAttachmentBadge(g, state, width_, height_);
   drawWeaponPanel(g, state, width_, height_);
   drawTelemetryBar(g, state);
   drawKillFeed(g, state, width_);

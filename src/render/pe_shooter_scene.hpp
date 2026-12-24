@@ -15,9 +15,11 @@
 #endif
 
 #if SH_HAS_PROGRESSIVE_ENGINE
+#include "adapters/ecosystem_bridges.hpp"
 #include "audio/spatial3d.h"
 #include "engine/engine.h"
 #include "engine/skinning.h"
+#include "gameplay/inventory_and_modes.hpp"
 #include "net/net_protocol.hpp"
 #include "platform/audio.h"
 
@@ -108,10 +110,17 @@ struct ShooterPeScene {
   std::vector<MeshPtr> target_meshes;
   std::vector<SkinnedTargetRig> skinned_targets;
   std::vector<MeshPtr> grenade_meshes;
+  std::vector<MeshPtr> zone_meshes;
+  std::vector<MeshPtr> loot_meshes;
 
-  /// Shared geometries for dynamic target and grenade meshes.
+  /// Shared geometries for dynamic target, grenade, objective, and loot meshes.
   fs::GeometryPtr target_geometry;
   fs::GeometryPtr grenade_geometry;
+  fs::GeometryPtr zone_ring_geometry;
+  fs::GeometryPtr loot_crate_geometry;
+
+  /// Optional 20-joint humanoid rig bridge driving procedural `fs::Skeleton` matrices.
+  adapters::BodySimRigAdapter rig_adapter;
 
   /// Short-lived rolling tracer segments for smooth visual trails.
   struct RecentTracer {
@@ -147,6 +156,14 @@ struct ShooterPeScene {
                               bool show_debug_hitboxes,
                               double rewind_preview_s = 0.0,
                               double dt_s = kFixedDt);
+
+  /**
+   * Synchronizes 3D Domination capture rings, Extraction beacon columns, and
+   * world loot drop crates into `dynamic_group` with team/status color coding.
+   */
+  void syncObjectivesAndLoot(const gameplay::GameModeController& modes,
+                             const gameplay::WorldLootRegistry& loot,
+                             double elapsed_s);
 
   /**
    * Processes combat events into the 3D VFX system (muzzle flashes, decals,
