@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+#include "net/cluster_dashboard.hpp"
 #include "net/mmo_cluster_net.hpp"
 
 #include <algorithm>
@@ -19,11 +20,13 @@ void handleStopSignal(int) { g_stop_requested = 1; }
 void printUsage() {
   std::printf(
       "Usage: sh_base_router [--client-port <N>] [--cluster-port <N>] "
-      "[--ws-port <N>] [--stash-file <path>] [--rebalance-2d] "
-      "[--rebalance-interval <sec>] [--max-ticks <N>] [--loopback]\n"
+      "[--ws-port <N>] [--dashboard-port <N>] [--stash-file <path>] "
+      "[--rebalance-2d] [--rebalance-interval <sec>] [--max-ticks <N>] "
+      "[--loopback]\n"
       "  --client-port <N>         Client-facing UDP port (default 27015)\n"
       "  --cluster-port <N>        CellApp cluster UDP port (default 27020)\n"
       "  --ws-port <N>             Optional binary WebSocket port (default 0 = disabled)\n"
+      "  --dashboard-port <N>      Optional HTTP ClusterOps dashboard port (default 0 = disabled)\n"
       "  --stash-file <path>       Persistent player stash file loaded/saved on start/shutdown\n"
       "  --rebalance-2d            Use 2D X+Z boundary rebalancing instead of 1D X-only\n"
       "  --rebalance-interval <sec> Seconds between boundary rebalances (default 2.0)\n"
@@ -37,6 +40,7 @@ int main(int argc, char** argv) {
   std::uint16_t client_port = 27015u;
   std::uint16_t cluster_port = 27020u;
   std::uint16_t ws_port = 0u;
+  std::uint16_t dashboard_port = 0u;
   std::string stash_file;
   bool rebalance_2d = false;
   double rebalance_interval_s = 2.0;
@@ -69,6 +73,14 @@ int main(int argc, char** argv) {
         return 1;
       }
       ws_port = static_cast<std::uint16_t>(v);
+    } else if (arg == "--dashboard-port" && i + 1 < argc) {
+      const long v = std::atol(argv[++i]);
+      if (v < 0 || v > 65535) {
+        std::fprintf(stderr, "[sh_base_router] invalid --dashboard-port: %s\n",
+                     argv[i]);
+        return 1;
+      }
+      dashboard_port = static_cast<std::uint16_t>(v);
     } else if (arg == "--stash-file" && i + 1 < argc) {
       stash_file = argv[++i];
     } else if (arg == "--rebalance-2d") {
@@ -100,6 +112,23 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "[sh_base_router] failed to start: %s\n",
                  why.c_str());
     return 1;
+  }
+
+  shooter::net::ClusterDashboardServer dashboard;
+  if (dashboard_port > 0u) {
+    std::string dash_why;
+    if (!dashboard.start(dashboard_port, loopback_only, &dash_why)) {
+      std::fprintf(stderr,
+                   "[sh_base_router] failed to bind dashboard port %u: %s\n",
+                   static_cast<unsigned int>(dashboard_port), dash_why.c_str());
+      router.stop();
+      return 1;
+    }
+    std::printf(
+        "[sh_base_router] clusterops dashboard listening on http://%s:%u/\n",
+        loopback_only ? "127.0.0.1" : "0.0.0.0",
+        static_cast<unsigned int>(dashboard.boundPort()));
+    std::fflush(stdout);
   }
 
   if (!stash_file.empty()) {
@@ -138,6 +167,9 @@ int main(int argc, char** argv) {
         std::chrono::duration<double>(now_tp - start_tp).count();
 
     router.pollAndTick(now_s);
+    if (dashboard.isRunning()) {
+      dashboard.poll(router, now_s);
+    }
     if (rebalance_interval_s > 0.0 &&
         (now_s - last_rebalance_s) >= rebalance_interval_s) {
       if (rebalance_2d) {
@@ -179,6 +211,7 @@ int main(int argc, char** argv) {
       static_cast<unsigned long long>(router.metrics().boundary_rebalances));
   std::fflush(stdout);
 
+  dashboard.stop();
   router.stop();
   return 0;
 }

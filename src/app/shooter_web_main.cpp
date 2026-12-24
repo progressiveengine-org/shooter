@@ -14,7 +14,7 @@
 #include <utility>
 #include <vector>
 
-#ifdef __EMSCRIPTEN__
+#if defined(__EMSCRIPTEN__) && __has_include(<emscripten.h>)
 #include <emscripten.h>
 #endif
 
@@ -22,10 +22,13 @@
 #include "adapters/ecosystem_bridges.hpp"
 #include "ai/tactical_ai_alife.hpp"
 #include "audio/spatial3d.h"
+#include "engine/atmosphere.h"
 #include "engine/engine.h"
 #include "engine/renderer.h"
+#include "gameplay/economy_and_gunsmith.hpp"
 #include "gameplay/inventory_and_modes.hpp"
 #include "gameplay/mod_pack.hpp"
+#include "gameplay/respawn_and_stealth.hpp"
 #include "gameplay/safe_zone_and_world.hpp"
 #include "gameplay/squad_and_tactical.hpp"
 #include "input/actionmap.h"
@@ -340,6 +343,76 @@ const char* attachmentLoadoutLabel(int idx) noexcept {
   }
 }
 
+const char* timePresetLabel(fs::env::TimePreset preset) noexcept {
+  switch (preset) {
+    case fs::env::TimePreset::Dawn:
+      return "DAWN";
+    case fs::env::TimePreset::Noon:
+      return "NOON";
+    case fs::env::TimePreset::Dusk:
+      return "DUSK";
+    case fs::env::TimePreset::Night:
+      return "NIGHT";
+  }
+  return "NOON";
+}
+
+const char* timePresetClockLabel(fs::env::TimePreset preset) noexcept {
+  switch (preset) {
+    case fs::env::TimePreset::Dawn:
+      return "06:10 DAWN";
+    case fs::env::TimePreset::Noon:
+      return "13:30 NOON";
+    case fs::env::TimePreset::Dusk:
+      return "19:20 DUSK";
+    case fs::env::TimePreset::Night:
+      return "23:15 NIGHT";
+  }
+  return "13:30 NOON";
+}
+
+fs::env::TimePreset nextTimePreset(fs::env::TimePreset cur) noexcept {
+  switch (cur) {
+    case fs::env::TimePreset::Noon:
+      return fs::env::TimePreset::Dusk;
+    case fs::env::TimePreset::Dusk:
+      return fs::env::TimePreset::Night;
+    case fs::env::TimePreset::Night:
+      return fs::env::TimePreset::Dawn;
+    case fs::env::TimePreset::Dawn:
+    default:
+      return fs::env::TimePreset::Noon;
+  }
+}
+
+fs::env::TimePreset timePresetFromParam(const std::string& param) {
+  const std::string p = toLowerAscii(param);
+  if (p == "dawn") {
+    return fs::env::TimePreset::Dawn;
+  }
+  if (p == "dusk") {
+    return fs::env::TimePreset::Dusk;
+  }
+  if (p == "night") {
+    return fs::env::TimePreset::Night;
+  }
+  return fs::env::TimePreset::Noon;
+}
+
+shooter::gameplay::AmmoType nextAmmoType(shooter::gameplay::AmmoType cur) noexcept {
+  switch (cur) {
+    case shooter::gameplay::AmmoType::FMJ:
+      return shooter::gameplay::AmmoType::AP;
+    case shooter::gameplay::AmmoType::AP:
+      return shooter::gameplay::AmmoType::HP;
+    case shooter::gameplay::AmmoType::HP:
+      return shooter::gameplay::AmmoType::Tracer;
+    case shooter::gameplay::AmmoType::Tracer:
+    default:
+      return shooter::gameplay::AmmoType::FMJ;
+  }
+}
+
 std::vector<shooter::gameplay::AttachmentKind> attachmentLoadoutList(int idx) {
   switch (((idx % 4) + 4) % 4) {
     case 1:
@@ -418,6 +491,31 @@ struct WebShooterApp {
   shooter::gameplay::SquadCoordinator squad;
   shooter::gameplay::TacticalUtilitySystem tactical;
   shooter::gameplay::ModPack mod_pack = shooter::gameplay::ModPackLoader::makeDefaultPack();
+
+  // Step 8 state: Day/Night sky dome, flashlight, NVG, zeroing, ammo types,
+  // trader/warehouses/crates/mail/gunsmith, and multi-beacon respawn.
+  fs::env::DayNightSky day_night;
+  fs::env::BeamSpotlightRig flashlight;
+  fs::env::TimePreset current_time_preset = fs::env::TimePreset::Noon;
+  bool flashlight_on = false;
+  bool nvg_enabled = false;
+  shooter::gameplay::AmmoType ammo_type = shooter::gameplay::AmmoType::FMJ;
+  int zeroing_index = 1;  // 100 m default
+  double zeroing_pitch_offset_rad = 0.0;
+  double recent_shot_timer_s = 0.0;
+  shooter::gameplay::TraderService trader;
+  shooter::gameplay::WarehouseRegistry warehouses;
+  shooter::gameplay::WorldCrateRegistry crate_registry;
+  shooter::gameplay::ParcelMailBox mail_box;
+  shooter::gameplay::GunsmithService gunsmith;
+  shooter::gameplay::RespawnSystem respawn;
+  std::uint32_t wallet_credits = 500;
+  std::uint32_t safe_camp_beacon_id = 0;
+  std::uint32_t clinic_beacon_id = 0;
+  std::uint32_t rally_beacon_id = 0;
+  std::string player_callsign = "PLAYER";
+  shooter::weapons::WeaponState ws_local_weapon_mut{};
+  bool was_dead_awaiting_respawn = false;
 
   double stamina = 100.0;
   int frag_grenades = 2;
@@ -553,11 +651,377 @@ struct WebShooterApp {
           break;
       }
     }
-    active_primary_spec = shooter::gameplay::applyAttachments(
+    const shooter::weapons::WeaponSpec att_primary = shooter::gameplay::applyAttachments(
         weaponSpecForId(primary_weapon_id), player_inventory.primary_attachments, &attachment_mods);
-    active_carbine_spec = shooter::gameplay::applyAttachments(
+    active_primary_spec =
+        shooter::gameplay::applyAmmoModifiers(att_primary, ammo_type);
+    const shooter::weapons::WeaponSpec att_carbine = shooter::gameplay::applyAttachments(
         shooter::weapons::presetCarbine556(), player_inventory.primary_attachments, &attachment_mods);
+    active_carbine_spec =
+        shooter::gameplay::applyAmmoModifiers(att_carbine, ammo_type);
+    recomputeZeroingPitch();
     hud_state.attachment_summary = attachmentSummaryLabel(player_inventory.primary_attachments);
+  }
+
+  void recomputeZeroingPitch() {
+    const std::uint32_t idx = static_cast<std::uint32_t>(
+        ((zeroing_index % 4) + 4) % 4);
+    const double dist_m = shooter::gameplay::kZeroingDistancesM[idx];
+    zeroing_pitch_offset_rad = shooter::gameplay::computeZeroingPitchRad(
+        active_carbine_spec, ammo_type, dist_m, 9.81);
+    hud_state.zeroing_m = dist_m;
+  }
+
+  void cycleZeroing(int delta) {
+    zeroing_index = (((zeroing_index + delta) % 4) + 4) % 4;
+    recomputeZeroingPitch();
+    hud_state.pushKillFeed("[ALL] OPTIC ZEROING: " +
+                           std::to_string(static_cast<int>(std::lround(hud_state.zeroing_m))) +
+                           "M");
+    playSfxTone("ui_click");
+  }
+
+  void cycleAmmoType() {
+    ammo_type = nextAmmoType(ammo_type);
+    hud_state.ammo_type_label = shooter::gameplay::ammoTypeLabel(ammo_type);
+    applyAttachmentFlagsFromInventory();
+    hud_state.pushKillFeed(std::string("[ALL] AMMO TYPE: ") + hud_state.ammo_type_label);
+    playSfxTone("ui_click");
+  }
+
+  void applyTimePreset(fs::env::TimePreset preset) {
+    current_time_preset = preset;
+    day_night.setPreset(preset);
+    hud_state.time_of_day_label = timePresetClockLabel(preset);
+    hud_state.pushKillFeed(std::string("[ALL] TIME OF DAY: ") + timePresetLabel(preset));
+  }
+
+  void toggleFlashlight() {
+    flashlight_on = !flashlight_on;
+    flashlight.setEnabled(flashlight_on);
+    hud_state.flashlight_on = flashlight_on;
+    hud_state.pushKillFeed(flashlight_on ? "[ALL] FLASHLIGHT: ON" : "[ALL] FLASHLIGHT: OFF");
+    playSfxTone("ui_click");
+  }
+
+  void toggleNvg() {
+    nvg_enabled = !nvg_enabled;
+    hud_state.nvg_enabled = nvg_enabled;
+    hud_state.pushKillFeed(nvg_enabled ? "[ALL] NVG: ON" : "[ALL] NVG: OFF");
+    playSfxTone("ui_click");
+  }
+
+  void syncStep8UiLists() {
+    hud_state.extracted_credits = wallet_credits;
+    hud_state.time_of_day_label = timePresetClockLabel(current_time_preset);
+    hud_state.ammo_type_label = shooter::gameplay::ammoTypeLabel(ammo_type);
+    hud_state.zeroing_m = shooter::gameplay::kZeroingDistancesM[
+        static_cast<std::size_t>(((zeroing_index % 4) + 4) % 4)];
+    hud_state.nvg_enabled = nvg_enabled;
+    hud_state.flashlight_on = flashlight_on;
+    hud_state.clean_cost_credits = gunsmith.fieldCleanCost();
+    const double cur_cond = std::clamp(activeLocalWeaponState().condition, 0.0, 1.0);
+    hud_state.repair_cost_credits = gunsmith.estimateFullRepairCost(cur_cond);
+    hud_state.unread_mail_count = static_cast<std::uint32_t>(mail_box.unclaimedCountFor(player_callsign));
+    if (const auto* pstate = respawn.findPlayerState(local_player_id)) {
+      hud_state.gear_insured = pstate->gear_insured;
+      hud_state.spawn_grace_s = pstate->spawn_grace_remaining_s;
+      hud_state.player_downed = (pstate->phase == shooter::gameplay::PlayerLifePhase::Downed);
+      hud_state.bleedout_remaining_s = pstate->bleedout_remaining_s;
+      hud_state.revive_progress = pstate->revive_progress;
+    }
+
+    hud_state.trader_offers.clear();
+    const auto& offers = trader.catalog();
+    for (std::size_t i = 0; i < offers.size() && i < 20u; ++i) {
+      hud_state.trader_offers.push_back(shooter::render::HudTraderOffer{
+          offers[i].offer_id,
+          offers[i].item.label,
+          offers[i].icon_key.empty()
+              ? std::string(lootIconKeyForKind(offers[i].item.kind, offers[i].item.subtype))
+              : offers[i].icon_key,
+          offers[i].buy_price_credits,
+          offers[i].description});
+    }
+
+    hud_state.mail_parcels.clear();
+    const auto inbox = mail_box.inboxFor(player_callsign);
+    for (std::size_t i = 0; i < inbox.size() && i < 20u; ++i) {
+      hud_state.mail_parcels.push_back(shooter::render::HudMailParcel{
+          inbox[i].parcel_id,
+          inbox[i].sender,
+          inbox[i].subject,
+          static_cast<std::uint16_t>(
+              std::min<std::size_t>(inbox[i].items.size(), 65535u)),
+          inbox[i].attached_credits,
+          inbox[i].cod_price_credits,
+          inbox[i].kind == shooter::gameplay::ParcelKind::InsuranceReturn});
+    }
+
+    hud_state.respawn_options.clear();
+    const auto beacons = respawn.availableBeaconsForTeam(0);
+    int hotkey = 1;
+    for (const auto& b : beacons) {
+      if (hotkey > 9) {
+        break;
+      }
+      hud_state.respawn_options.push_back(shooter::render::HudRespawnOption{
+          b.beacon_id,
+          hotkey++,
+          b.label,
+          b.fee_credits,
+          b.remaining_cooldown_s,
+          b.active && b.remaining_cooldown_s <= 1e-4});
+    }
+  }
+
+  void saveWalletPersistence() {
+    (void)fs::plat::localStorage().setItem("shooter_wallet_credits",
+                                           std::to_string(wallet_credits));
+  }
+
+  void loadWalletPersistence() {
+    if (const auto val = fs::plat::localStorage().getItem("shooter_wallet_credits")) {
+      try {
+        wallet_credits = static_cast<std::uint32_t>(std::stoul(*val));
+      } catch (...) {
+        wallet_credits = 500u;
+      }
+    } else {
+      wallet_credits = 500u;
+    }
+  }
+
+  void setupStep8Systems(const shooter::Vec3& spawn_pos,
+                         const std::vector<shooter::Vec3>& extra_crates) {
+    // Day/night sky dome and weapon flashlight rig.
+    if (pe_scene.scene) {
+      // Mute legacy static hemisphere/sun/ambient lights while keeping PointLights intact.
+      for (const auto& child : pe_scene.scene->children) {
+        if (!child || child->type != fs::ObjectType::Light) {
+          continue;
+        }
+        auto* light = dynamic_cast<fs::Light*>(child.get());
+        if (!light) {
+          continue;
+        }
+        if (light->lightType == fs::LightType::Directional ||
+            light->lightType == fs::LightType::Hemisphere ||
+            light->lightType == fs::LightType::Ambient) {
+          light->intensity = 0.0;
+          light->visible = false;
+        }
+      }
+      day_night.attachToScene(pe_scene.scene, 32.0, 160.0);
+      flashlight.attachToScene(pe_scene.scene);
+      flashlight.setEnabled(false);
+    }
+
+    // Trader, Warehouses, Crates, Mail, Gunsmith.
+    trader.loadDefaultCatalog();
+    warehouses.clear();
+    warehouses.getOrCreate("safe_camp", "SAFE CAMP WAREHOUSE", 40);
+    loadWalletPersistence();
+
+    crate_registry.clear();
+    {
+      shooter::gameplay::LootItem a{};
+      a.item_id = 1; a.kind = shooter::gameplay::LootItemKind::AmmoBox; a.subtype = 1;
+      a.quantity = 60; a.value_credits = 60; a.label = "5.56 AMMO BOX";
+      shooter::gameplay::LootItem b{};
+      b.item_id = 2; b.kind = shooter::gameplay::LootItemKind::Medkit; b.subtype = 0;
+      b.quantity = 1; b.value_credits = 200; b.label = "FIELD MEDKIT";
+      (void)crate_registry.addCrate("SAFE CAMP CRATE",
+                                    spawn_pos + shooter::Vec3{3.2, 0.0, 2.4},
+                                    {a, b});
+    }
+    {
+      shooter::gameplay::LootItem a{};
+      a.item_id = 3; a.kind = shooter::gameplay::LootItemKind::ArmorPlate; a.subtype = 0;
+      a.quantity = 1; a.value_credits = 150; a.label = "ARMOR PLATE";
+      shooter::gameplay::LootItem b{};
+      b.item_id = 4; b.kind = shooter::gameplay::LootItemKind::Attachment;
+      b.subtype = static_cast<std::uint16_t>(shooter::gameplay::AttachmentKind::Suppressor);
+      b.quantity = 1; b.value_credits = 500; b.label = "SUPPRESSOR";
+      (void)crate_registry.addCrate("RANGE SUPPLY CRATE",
+                                    spawn_pos + shooter::Vec3{-6.5, 0.0, -12.0},
+                                    {a, b});
+    }
+    if (!extra_crates.empty()) {
+      for (std::size_t i = 0; i < extra_crates.size() && i < 2u; ++i) {
+        shooter::gameplay::LootItem a{};
+        a.item_id = static_cast<std::uint32_t>(10u + i);
+        a.kind = (i == 0) ? shooter::gameplay::LootItemKind::AmmoBox
+                          : shooter::gameplay::LootItemKind::ValuableIntel;
+        a.subtype = 1;
+        a.quantity = (i == 0) ? 45 : 1;
+        a.value_credits = (i == 0) ? 55 : 750;
+        a.label = (i == 0) ? "7.62 AMMO BOX" : "ENCRYPTED CACHE";
+        (void)crate_registry.addCrate(
+            (i == 0) ? "PARKHAUS DECK CRATE" : "PARKHAUS ROOF CRATE",
+            extra_crates[i], {a});
+      }
+    } else {
+      // Range upper deck crate (4th crate).
+      shooter::gameplay::LootItem a{};
+      a.item_id = 12; a.kind = shooter::gameplay::LootItemKind::ValuableIntel; a.subtype = 0;
+      a.quantity = 1; a.value_credits = 800; a.label = "INTEL CACHE";
+      (void)crate_registry.addCrate("UPPER DECK CRATE", {0.0, 4.0, -16.0}, {a});
+    }
+
+    mail_box.clear();
+    {
+      shooter::gameplay::LootItem welcome_med{};
+      welcome_med.item_id = 101;
+      welcome_med.kind = shooter::gameplay::LootItemKind::Medkit;
+      welcome_med.quantity = 1;
+      welcome_med.value_credits = 200;
+      welcome_med.label = "WELCOME MEDKIT";
+      shooter::gameplay::LootItem welcome_ammo{};
+      welcome_ammo.item_id = 102;
+      welcome_ammo.kind = shooter::gameplay::LootItemKind::AmmoBox;
+      welcome_ammo.subtype = 1;
+      welcome_ammo.quantity = 60;
+      welcome_ammo.value_credits = 60;
+      welcome_ammo.label = "WELCOME 5.56 AMMO";
+      (void)mail_box.enqueueSystemParcel(
+          shooter::gameplay::ParcelKind::TraderDelivery,
+          "QUARTERMASTER",
+          player_callsign,
+          "WELCOME SUPPLY DROP",
+          {welcome_med, welcome_ammo},
+          100u,
+          sim_time_s,
+          7200.0);
+    }
+
+    // Multi-beacon respawn system.
+    respawn.clear();
+    respawn.registerPlayer(local_player_id, player_callsign);
+    safe_camp_beacon_id = respawn.registerBeacon(
+        shooter::gameplay::RespawnBeaconKind::SafeCamp,
+        "SAFE CAMP",
+        spawn_pos,
+        0,
+        local_player_id,
+        0.0,
+        0u);
+    clinic_beacon_id = respawn.registerBeacon(
+        shooter::gameplay::RespawnBeaconKind::Clinic,
+        "FIELD CLINIC",
+        spawn_pos + shooter::Vec3{0.0, 0.0, -18.0},
+        0,
+        local_player_id,
+        0.0,
+        75u);
+    rally_beacon_id = respawn.registerBeacon(
+        shooter::gameplay::RespawnBeaconKind::SquadRally,
+        "SQUAD RALLY",
+        spawn_pos + shooter::Vec3{3.6, 0.0, -3.0},
+        0,
+        local_player_id,
+        0.0,
+        0u);
+
+    // Build multi-floor 3D NavMesh once from world BVH.
+    const shooter::Aabb3 bounds = bvh.worldBounds();
+    if (bounds.min.x < bounds.max.x) {
+      const shooter::Vec3 nav_min{bounds.min.x - 2.0, bounds.min.y - 1.0, bounds.min.z - 2.0};
+      const shooter::Vec3 nav_max{bounds.max.x + 2.0, bounds.max.y + 2.0, bounds.max.z + 2.0};
+      director.buildNavMeshFromBvh(bvh, nav_min, nav_max, 2.0);
+    }
+
+    applyTimePreset(current_time_preset);
+    syncStep8UiLists();
+  }
+
+  void searchNearestCrateOrPickupLoot(const shooter::Vec3& player_pos) {
+    std::string crate_lbl;
+    if (crate_registry.searchAndLootNearest(player_pos, 3.2, player_inventory, nullptr, &crate_lbl)) {
+      // Mirror newly looted items into backpack display cells.
+      for (const auto& it : player_inventory.backpack) {
+        bool found = false;
+        for (const auto& c : backpack_loot) {
+          if (c.label == it.label) {
+            found = true;
+            break;
+          }
+        }
+        if (!found && backpack_attachments.size() + backpack_loot.size() < 20u) {
+          std::uint8_t cat = 4u;
+          switch (it.kind) {
+            case shooter::gameplay::LootItemKind::AmmoBox: cat = 0u; break;
+            case shooter::gameplay::LootItemKind::ArmorPlate: cat = 1u; break;
+            case shooter::gameplay::LootItemKind::Medkit: cat = 2u; break;
+            case shooter::gameplay::LootItemKind::Attachment: cat = 3u; break;
+            default: cat = 4u; break;
+          }
+          backpack_loot.push_back(shooter::render::HudInventoryCell{
+              it.label, lootIconKeyForKind(it.kind, it.subtype), it.quantity,
+              it.value_credits, cat, it.subtype, false});
+        }
+      }
+      hud_state.pushKillFeed("[LOOT] SEARCHED " + crate_lbl);
+      playSfxTone("ui_click");
+      return;
+    }
+
+    shooter::gameplay::LootItem picked{};
+    if (loot_registry.tryPickupNearest(player_pos, 3.0, player_inventory, &picked)) {
+      hud_state.pushKillFeed("[LOOT] PICKED: " + picked.label);
+      if (picked.kind == shooter::gameplay::LootItemKind::AmmoBox) {
+        pickup_ammo_bonus = static_cast<std::uint16_t>(std::min<int>(
+            9999,
+            static_cast<int>(pickup_ammo_bonus) + static_cast<int>(picked.quantity)));
+        backpack_loot.push_back(shooter::render::HudInventoryCell{
+            picked.label, "ammo_box", picked.quantity, picked.value_credits, 0u,
+            picked.subtype, false});
+        if (!isWsLive()) {
+          if (auto* slot = findLocalServerSlotMut()) {
+            if (slot->active_slot == 0) {
+              slot->primary_weapon.reserve_ammo = static_cast<std::uint16_t>(
+                  std::min<int>(9999,
+                                static_cast<int>(slot->primary_weapon.reserve_ammo) +
+                                    static_cast<int>(picked.quantity)));
+            }
+          }
+        }
+      } else if (picked.kind == shooter::gameplay::LootItemKind::ArmorPlate) {
+        hud_state.pushKillFeed("[LOOT] +ARMOR PLATE (" +
+                               std::to_string(player_inventory.armor_plates) + ")");
+      } else if (picked.kind == shooter::gameplay::LootItemKind::Medkit) {
+        hud_state.pushKillFeed("[LOOT] +MEDKIT (" +
+                               std::to_string(player_inventory.medkits) + ")");
+      } else if (picked.kind == shooter::gameplay::LootItemKind::Attachment) {
+        const std::string icon_k = lootIconKeyForKind(picked.kind, picked.subtype);
+        const bool eq = std::find(player_inventory.primary_attachments.begin(),
+                                  player_inventory.primary_attachments.end(),
+                                  static_cast<shooter::gameplay::AttachmentKind>(picked.subtype)) !=
+                        player_inventory.primary_attachments.end();
+        if (backpack_attachments.size() + backpack_loot.size() < 20u) {
+          backpack_attachments.push_back(shooter::render::HudInventoryCell{
+              picked.label, icon_k, picked.quantity, picked.value_credits, 3u,
+              picked.subtype, eq});
+        }
+        applyAttachmentFlagsFromInventory();
+      } else if (picked.kind == shooter::gameplay::LootItemKind::ValuableIntel) {
+        const std::string icon_k = lootIconKeyForKind(picked.kind, picked.subtype);
+        if (backpack_attachments.size() + backpack_loot.size() < 20u) {
+          backpack_loot.push_back(shooter::render::HudInventoryCell{
+              picked.label, icon_k, picked.quantity, picked.value_credits, 4u,
+              picked.subtype, false});
+        }
+        hud_state.pushKillFeed("[LOOT] +INTEL " + std::to_string(picked.value_credits) +
+                               " CR");
+      }
+      playSfxTone("ui_click");
+    }
+  }
+
+  void deployRallyBeaconAt(const shooter::Vec3& pos) {
+    rally_beacon_id = respawn.deploySquadRallyBeacon(local_player_id, 0, pos, 10.0);
+    hud_state.pushKillFeed("[SQUAD] RALLY BEACON DEPLOYED (KEY 3 TO REDEPLOY)");
+    playSfxTone("ui_click");
   }
 
   void applyCurrentAttachmentLoadout() {
@@ -964,11 +1428,6 @@ struct WebShooterApp {
           return;
         }
       }
-      if (idx < backpack_attachments.size()) {
-        const auto& cell = backpack_attachments[idx];
-        toggleAttachmentEquip(static_cast<shooter::gameplay::AttachmentKind>(cell.subtype));
-        return;
-      }
       if (loot_idx < backpack_loot.size()) {
         const auto& cell = backpack_loot[loot_idx];
         if (cell.category == 1u) {
@@ -1003,7 +1462,7 @@ struct WebShooterApp {
           toggleAttachmentEquip(static_cast<shooter::gameplay::AttachmentKind>(cell.subtype));
         }
       }
-    } else {
+    } else if (hud_state.inventory_tab == 1) {
       // Stash tab: left click withdraws item into backpack.
       if (idx < stash_cells_storage.size() && backpack_attachments.size() + backpack_loot.size() < 20u) {
         const auto cell = stash_cells_storage[idx];
@@ -1023,6 +1482,40 @@ struct WebShooterApp {
         saveStashPersistence();
         hud_state.pushKillFeed("[STASH] WITHDREW " + cell.label);
         playSfxTone("ui_click");
+      }
+    } else if (hud_state.inventory_tab == 2) {
+      // Trader tab: left click buys trader_offers[idx].
+      const auto& offers = trader.catalog();
+      if (idx < offers.size()) {
+        std::string msg;
+        if (trader.buyOffer(offers[idx].offer_id, player_inventory, wallet_credits, &msg)) {
+          saveWalletPersistence();
+          syncStep8UiLists();
+          hud_state.pushKillFeed(msg.empty()
+                                     ? ("[TRADER] BOUGHT " + offers[idx].item.label)
+                                     : ("[TRADER] " + msg));
+          playSfxTone("ui_click");
+        } else {
+          hud_state.pushKillFeed(msg.empty() ? "[TRADER] NEED MORE CREDITS"
+                                             : ("[TRADER] " + msg));
+        }
+      }
+    } else if (hud_state.inventory_tab == 3) {
+      // Mail tab: left click claims mail_parcels[idx].
+      const auto inbox = mail_box.inboxFor(player_callsign);
+      if (idx < inbox.size()) {
+        std::string err;
+        const auto parcel = inbox[idx];
+        if (mail_box.claimParcel(parcel.parcel_id, player_callsign,
+                                 player_inventory, wallet_credits, &err)) {
+          saveWalletPersistence();
+          syncStep8UiLists();
+          hud_state.pushKillFeed("[MAIL] CLAIMED " + parcel.subject);
+          playSfxTone("ui_click");
+        } else {
+          hud_state.pushKillFeed(err.empty() ? "[MAIL] CANNOT CLAIM PARCEL"
+                                             : ("[MAIL] " + err));
+        }
       }
     }
   }
@@ -1153,7 +1646,7 @@ struct WebShooterApp {
     }
   }
 
-  void triggerPlayerRespawn() {
+  void triggerPlayerRespawn(std::uint32_t beacon_id = 0) {
     if (!hud_state.player_dead) {
       return;
     }
@@ -1164,7 +1657,12 @@ struct WebShooterApp {
         slot->character.armor = 50.0f;
         slot->character.velocity = {};
         slot->character.grounded = true;
-        (void)director.respawnPlayerInSafeZone(server, local_player_id, player_spawn_pos);
+        std::string msg;
+        const std::uint32_t target_beacon =
+            (beacon_id != 0u) ? beacon_id : safe_camp_beacon_id;
+        (void)respawn.respawnAtBeacon(local_player_id, target_beacon, server,
+                                      &wallet_credits, 3.0, &msg);
+        saveWalletPersistence();
         const auto* respawned = server.findPlayer(local_player_id);
         if (respawned != nullptr) {
           const shooter::Vec3 p = respawned->character.position;
@@ -1181,7 +1679,8 @@ struct WebShooterApp {
     respawn_timer_s = 0.0;
     hud_state.player_dead = false;
     was_local_alive = true;
-    hud_state.pushKillFeed("[SAFE ZONE] RESPAWNED - INVULNERABLE IN SPAWN CAMP");
+    syncStep8UiLists();
+    hud_state.pushKillFeed("[SAFE ZONE] RESPAWNED (3S SPAWN GRACE)");
     playSfxTone("ui_click");
   }
 
@@ -1208,6 +1707,86 @@ struct WebShooterApp {
       playSfxTone("ui_click");
       return;
     }
+    if (layout.tab_trader.contains(px, py)) {
+      hud_state.inventory_tab = 2;
+      playSfxTone("ui_click");
+      return;
+    }
+    if (layout.tab_mail.contains(px, py)) {
+      hud_state.inventory_tab = 3;
+      playSfxTone("ui_click");
+      return;
+    }
+    if (layout.btn_clean_weapon.contains(px, py)) {
+      if (auto* slot = findLocalServerSlotMut()) {
+        shooter::weapons::WeaponState& wp =
+            (slot->active_slot == 0) ? slot->primary_weapon : slot->secondary_weapon;
+        const auto res = gunsmith.fieldCleanWeapon(wp, wallet_credits);
+        saveWalletPersistence();
+        syncStep8UiLists();
+        hud_state.pushKillFeed(res.ok ? ("[GUNSMITH] " + res.message)
+                                      : "[GUNSMITH] FIELD CLEAN FAILED");
+        playSfxTone("ui_click");
+      }
+      return;
+    }
+    if (layout.btn_repair_weapon.contains(px, py)) {
+      if (auto* slot = findLocalServerSlotMut()) {
+        shooter::weapons::WeaponState& wp =
+            (slot->active_slot == 0) ? slot->primary_weapon : slot->secondary_weapon;
+        const auto res = gunsmith.fullRepairAtBench(wp, hud_state.in_safe_zone, wallet_credits);
+        saveWalletPersistence();
+        syncStep8UiLists();
+        hud_state.pushKillFeed(res.ok ? ("[GUNSMITH] " + res.message)
+                                      : "[GUNSMITH] REPAIR REQUIRES SAFE ZONE & CREDITS");
+        playSfxTone("ui_click");
+      }
+      return;
+    }
+    if (layout.btn_insure_gear.contains(px, py)) {
+      std::uint32_t cost = 0;
+      const std::uint32_t val = std::max<std::uint32_t>(100u, player_inventory.backpackValue());
+      if (respawn.purchaseGearInsurance(local_player_id, val, wallet_credits, &cost)) {
+        saveWalletPersistence();
+        syncStep8UiLists();
+        hud_state.pushKillFeed("[MAIL] GEAR INSURED (" + std::to_string(cost) + " CR)");
+        playSfxTone("ui_click");
+      } else {
+        hud_state.pushKillFeed("[MAIL] INSURANCE FAILED (NEED CREDITS)");
+      }
+      return;
+    }
+    if (layout.btn_send_parcel.contains(px, py)) {
+      std::vector<shooter::gameplay::LootItem> items;
+      if (!player_inventory.backpack.empty()) {
+        items.push_back(player_inventory.backpack.back());
+        player_inventory.backpack.pop_back();
+      } else {
+        shooter::gameplay::LootItem ration{};
+        ration.item_id = 900;
+        ration.kind = shooter::gameplay::LootItemKind::Medkit;
+        ration.quantity = 1;
+        ration.value_credits = 50;
+        ration.label = "FIELD RATION";
+        items.push_back(ration);
+      }
+      std::string err;
+      const std::uint32_t pid = mail_box.sendParcel(
+          player_callsign, player_callsign, "FIELD PARCEL",
+          std::move(items), 0u, 0u, wallet_credits, sim_time_s, 3600.0, &err);
+      if (pid != 0u) {
+        saveWalletPersistence();
+        syncStep8UiLists();
+        hud_state.pushKillFeed("[MAIL] SENT PARCEL #" + std::to_string(pid) +
+                               " (-" + std::to_string(shooter::gameplay::ParcelMailBox::kBasePostageCredits +
+                                                    shooter::gameplay::ParcelMailBox::kPerItemPostageCredits) +
+                               " CR POSTAGE)");
+        playSfxTone("ui_click");
+      } else {
+        hud_state.pushKillFeed(err.empty() ? "[MAIL] SEND FAILED" : ("[MAIL] " + err));
+      }
+      return;
+    }
     for (int i = 0; i < 20; ++i) {
       if (layout.grid_cells[i].contains(px, py)) {
         if (ev.button == 0) {
@@ -1215,7 +1794,7 @@ struct WebShooterApp {
         } else if (ev.button == 2) {
           if (hud_state.inventory_tab == 0) {
             dropBackpackCellToWorld(static_cast<std::size_t>(i));
-          } else {
+          } else if (hud_state.inventory_tab == 1) {
             dropStashCellToWorld(static_cast<std::size_t>(i));
           }
         }
@@ -1234,7 +1813,22 @@ struct WebShooterApp {
       if (!ev.repeat) {
         if (hud_state.player_dead) {
           if (ev.code == "Space" || ev.code == "KeyR") {
-            triggerPlayerRespawn();
+            triggerPlayerRespawn(safe_camp_beacon_id);
+            ev.preventDefault();
+            return;
+          }
+          if (ev.code == "Digit1") {
+            triggerPlayerRespawn(safe_camp_beacon_id);
+            ev.preventDefault();
+            return;
+          }
+          if (ev.code == "Digit2") {
+            triggerPlayerRespawn(clinic_beacon_id);
+            ev.preventDefault();
+            return;
+          }
+          if (ev.code == "Digit3") {
+            triggerPlayerRespawn(rally_beacon_id);
             ev.preventDefault();
             return;
           }
@@ -1245,6 +1839,23 @@ struct WebShooterApp {
           pending_tap_buttons |= shooter::InputButton::kThrowGrenade;
         } else if (ev.code == "KeyB") {
           pending_tap_buttons |= shooter::InputButton::kToggleFireMode;
+        } else if (ev.code == "KeyO") {
+          applyTimePreset(nextTimePreset(current_time_preset));
+        } else if (ev.code == "KeyK") {
+          toggleFlashlight();
+        } else if (ev.code == "KeyN") {
+          toggleNvg();
+        } else if (ev.code == "KeyY") {
+          cycleAmmoType();
+        } else if (ev.code == "PageDown" || ev.code == "BracketLeft") {
+          cycleZeroing(-1);
+        } else if (ev.code == "PageUp" || ev.code == "BracketRight") {
+          cycleZeroing(1);
+        } else if (ev.code == "KeyV") {
+          const shooter::CharacterProxyState& lstate =
+              isWsLive() ? ws_client->predicted().localPredictedState()
+                         : client.localPredictedState();
+          deployRallyBeaconAt(lstate.position);
         } else if (ev.code == "Digit1") {
           equipPrimaryWeapon(4u);  // Poly Haven Bolt-Action 7.62x54R
           pending_tap_buttons |= shooter::InputButton::kSwitchPrimary;
@@ -1372,7 +1983,8 @@ struct WebShooterApp {
     cmd.move_forward = static_cast<float>(action_map.axis("move_forward"));
     cmd.move_right = static_cast<float>(action_map.axis("move_right"));
     cmd.yaw_rad = yaw_rad;
-    cmd.pitch_rad = pitch_rad;
+    cmd.pitch_rad = static_cast<float>(std::clamp(
+        static_cast<double>(pitch_rad) + zeroing_pitch_offset_rad, -1.45, 1.45));
     cmd.client_rtt_ms = emulated_rtt_ms;
 
     std::uint16_t buttons = pending_tap_buttons;
@@ -1760,6 +2372,9 @@ struct WebShooterApp {
       }
       const bool is_local_shot =
           ws_client ? (shot.shooter_id == ws_client->localEntityId()) : true;
+      if (is_local_shot) {
+        recent_shot_timer_s = 2.5;
+      }
       const double sound_scale =
           is_local_shot ? std::clamp(attachment_mods.sound_range_scale, 0.15, 1.0) : 1.0;
       const bool suppressed = is_local_shot && attachment_mods.suppressed;
@@ -1883,57 +2498,55 @@ struct WebShooterApp {
       stamina = std::min(100.0, stamina + 16.0 * dt_s);
     }
 
-    // KeyE: pickup nearest loot drop within 3.0 m.
+    // KeyE: search nearest unsearched supply crate first, else pickup nearest loot drop.
     if (action_map.wasPressed("interact")) {
-      shooter::gameplay::LootItem picked{};
-      if (loot_registry.tryPickupNearest(player_pos, 3.0, player_inventory, &picked)) {
-        hud_state.pushKillFeed("[LOOT] PICKED: " + picked.label);
-        if (picked.kind == shooter::gameplay::LootItemKind::AmmoBox) {
-          pickup_ammo_bonus = static_cast<std::uint16_t>(std::min<int>(
-              9999,
-              static_cast<int>(pickup_ammo_bonus) + static_cast<int>(picked.quantity)));
-          backpack_loot.push_back(shooter::render::HudInventoryCell{
-              picked.label, "ammo_box", picked.quantity, picked.value_credits, 0u,
-              picked.subtype, false});
-          if (!ws_live) {
-            if (auto* slot = findLocalServerSlotMut()) {
-              if (slot->active_slot == 0) {
-                slot->primary_weapon.reserve_ammo = static_cast<std::uint16_t>(
-                    std::min<int>(9999,
-                                  static_cast<int>(slot->primary_weapon.reserve_ammo) +
-                                      static_cast<int>(picked.quantity)));
-              }
-            }
+      searchNearestCrateOrPickupLoot(player_pos);
+    }
+
+    // Step 8: tick multi-beacon respawn system, spawn grace protection, and stealth params.
+    respawn.step(dt_s, server, &player_inventory, &mail_box, sim_time_s);
+    if (respawn.isInSpawnGrace(local_player_id)) {
+      if (auto* slot = findLocalServerSlotMut()) {
+        slot->character.health = std::max(slot->character.health, 100.0f);
+        slot->character.armor = std::max(slot->character.armor, 50.0f);
+        slot->character.alive = true;
+      }
+    }
+    if (recent_shot_timer_s > 0.0) {
+      recent_shot_timer_s = std::max(0.0, recent_shot_timer_s - dt_s);
+    }
+
+    shooter::gameplay::StealthEnvironmentParams stealth{};
+    stealth.ambient_darkness = day_night.darkness();
+    stealth.target_flashlight_on = flashlight_on;
+    stealth.target_crouching = (local_ch.stance == shooter::Stance::Crouching);
+    stealth.target_suppressed = attachment_mods.suppressed;
+    stealth.target_firing_recently = (recent_shot_timer_s > 0.0);
+    director.setStealthEnvironment(stealth);
+
+    // Update nearby interact prompt (crate or loot drop).
+    {
+      const std::uint32_t near_crate = crate_registry.findNearestUnsearched(player_pos, 3.2);
+      if (near_crate != 0u) {
+        std::string crate_lbl = "SUPPLY CRATE";
+        for (const auto& c : crate_registry.crates()) {
+          if (c.crate_id == near_crate) {
+            crate_lbl = c.label;
+            break;
           }
-        } else if (picked.kind == shooter::gameplay::LootItemKind::ArmorPlate) {
-          hud_state.pushKillFeed("[LOOT] +ARMOR PLATE (" +
-                                 std::to_string(player_inventory.armor_plates) + ")");
-        } else if (picked.kind == shooter::gameplay::LootItemKind::Medkit) {
-          hud_state.pushKillFeed("[LOOT] +MEDKIT (" +
-                                 std::to_string(player_inventory.medkits) + ")");
-        } else if (picked.kind == shooter::gameplay::LootItemKind::Attachment) {
-          const std::string icon_k = lootIconKeyForKind(picked.kind, picked.subtype);
-          const bool eq = std::find(player_inventory.primary_attachments.begin(),
-                                    player_inventory.primary_attachments.end(),
-                                    static_cast<shooter::gameplay::AttachmentKind>(picked.subtype)) !=
-                          player_inventory.primary_attachments.end();
-          if (backpack_attachments.size() + backpack_loot.size() < 20u) {
-            backpack_attachments.push_back(shooter::render::HudInventoryCell{
-                picked.label, icon_k, picked.quantity, picked.value_credits, 3u,
-                picked.subtype, eq});
-          }
-          applyAttachmentFlagsFromInventory();
-        } else if (picked.kind == shooter::gameplay::LootItemKind::ValuableIntel) {
-          const std::string icon_k = lootIconKeyForKind(picked.kind, picked.subtype);
-          if (backpack_attachments.size() + backpack_loot.size() < 20u) {
-            backpack_loot.push_back(shooter::render::HudInventoryCell{
-                picked.label, icon_k, picked.quantity, picked.value_credits, 4u,
-                picked.subtype, false});
-          }
-          hud_state.pushKillFeed("[LOOT] +INTEL " + std::to_string(picked.value_credits) +
-                                 " CR");
         }
-        playSfxTone("ui_click");
+        hud_state.interact_prompt = "[E] SEARCH " + crate_lbl;
+      } else {
+        bool near_drop = false;
+        std::string drop_lbl = "LOOT";
+        for (const auto& d : loot_registry.drops()) {
+          if (!d.picked_up && shooter::distance(player_pos, d.position) <= 3.0) {
+            near_drop = true;
+            drop_lbl = d.item.label;
+            break;
+          }
+        }
+        hud_state.interact_prompt = near_drop ? ("[E] PICKUP " + drop_lbl) : "";
       }
     }
 
@@ -2211,7 +2824,14 @@ struct WebShooterApp {
         respawn_timer_s = 0.0;
         hud_state.player_dead = true;
         hud_state.inventory_open = false;
-        hud_state.pushKillFeed("[COMBAT] YOU WERE ELIMINATED - SPACE / R TO RESPAWN");
+        const bool was_insured = respawn.playerState(local_player_id).gear_insured;
+        respawn.confirmDeath(local_player_id, &player_inventory, &mail_box, sim_time_s, 2.0);
+        syncStep8UiLists();
+        if (was_insured) {
+          hud_state.pushKillFeed("[COMBAT] ELIMINATED - INSURED GEAR SHIPPED TO MAIL");
+        } else {
+          hud_state.pushKillFeed("[COMBAT] ELIMINATED - PRESS [1/2/3] OR [SPACE] TO REDEPLOY");
+        }
         if (fs::dom::pointerLockElement() == canvas) {
           fs::dom::exitPointerLock();
         }
@@ -2345,6 +2965,20 @@ struct WebShooterApp {
       grad.addColorStop(0.55, rgbaCss(248, 246, 236, 0.82 * flash));
       grad.addColorStop(1.0, rgbaCss(230, 226, 210, 0.58 * flash));
       g.fillStyle(grad);
+      g.fillRect(0.0, 0.0, sw, sh);
+    }
+
+    if (hud_state.nvg_enabled) {
+      g.fillStyle("rgba(34, 232, 92, 0.16)");
+      g.fillRect(0.0, 0.0, sw, sh);
+      const double cx = sw * 0.5;
+      const double cy = sh * 0.5;
+      const double outer_r = std::hypot(cx, cy);
+      const fs::CanvasGradient nvg_vig =
+          g.createRadialGradient(cx, cy, outer_r * 0.42, cx, cy, outer_r);
+      nvg_vig.addColorStop(0.0, "rgba(20, 80, 32, 0.0)");
+      nvg_vig.addColorStop(1.0, "rgba(4, 24, 8, 0.58)");
+      g.fillStyle(nvg_vig);
       g.fillRect(0.0, 0.0, sw, sh);
     }
   }
@@ -3110,7 +3744,8 @@ struct WebShooterApp {
     g.textBaseline("middle");
     g.textAlign("left");
     g.fillStyle("rgba(228, 234, 218, 0.96)");
-    g.fillText(hud_state.weapon_name, px + 10.0, py + 14.0);
+    g.fillText(fitTextLabel(hud_state.weapon_name + " [" + hud_state.ammo_type_label + "]", compact ? 21u : 26u),
+               px + 10.0, py + 14.0);
 
     const std::string mode_text = fireModeLabel(hud_state.fire_mode);
     const double badge_w = 48.0;
@@ -3148,10 +3783,12 @@ struct WebShooterApp {
     g.font("700 9px ui-monospace, monospace");
     g.textAlign("left");
     g.fillStyle("rgba(216, 169, 72, 0.95)");
-    g.fillText(hud_state.caliber_label, att_x + 6.0, att_y + att_h * 0.5 + 0.5);
+    g.fillText(hud_state.caliber_label + " Z" +
+                   std::to_string(static_cast<int>(std::lround(hud_state.zeroing_m))) + "M",
+               att_x + 6.0, att_y + att_h * 0.5 + 0.5);
     g.textAlign("right");
     g.fillStyle("rgba(188, 204, 178, 0.92)");
-    g.fillText(fitTextLabel(hud_state.attachment_summary, compact ? 19u : 22u),
+    g.fillText(fitTextLabel(hud_state.attachment_summary, compact ? 15u : 18u),
                att_x + att_w - 6.0, att_y + att_h * 0.5 + 0.5);
 
     const bool low_ammo = (hud_state.ammo_in_mag <= 5);
@@ -3632,31 +4269,77 @@ struct WebShooterApp {
   }
 
   void drawSafeZoneBanner(fs::Ctx2D& g, int w, int h) {
-    if (!hud_state.in_safe_zone || hud_state.player_dead) {
+    if (hud_state.player_dead) {
       return;
     }
     const double cx = static_cast<double>(w) * 0.5;
     const double by = std::min(static_cast<double>(h) * 0.5 - 62.0, 104.0);
-    const double bw = 274.0;
+    const double bw = 336.0;
     const double bh = 24.0;
     const double bx = cx - bw * 0.5;
 
-    g.fillStyle("rgba(12, 36, 24, 0.86)");
+    g.fillStyle(hud_state.in_safe_zone ? "rgba(12, 36, 24, 0.86)" : "rgba(15, 20, 18, 0.78)");
     g.beginPath();
     g.roundRect(bx, by, bw, bh, 5.0);
     g.fill();
-    g.strokeStyle("rgba(86, 226, 152, 0.88)");
+    g.strokeStyle(hud_state.in_safe_zone ? "rgba(86, 226, 152, 0.88)"
+                                         : "rgba(116, 134, 102, 0.62)");
     g.lineWidth(1.4);
     g.beginPath();
     g.roundRect(bx, by, bw, bh, 5.0);
     g.stroke();
 
-    g.font("700 11px ui-monospace, monospace");
+    g.font("700 10.5px ui-monospace, monospace");
     g.textAlign("center");
     g.textBaseline("middle");
-    g.fillStyle("rgba(138, 244, 184, 0.99)");
-    g.fillText("[SAFE ZONE] INVULNERABLE | STASH ACCESS", cx, by + bh * 0.5 + 0.5);
+    g.fillStyle(hud_state.in_safe_zone ? "rgba(138, 244, 184, 0.99)"
+                                       : "rgba(220, 230, 212, 0.95)");
+    const std::string banner_txt =
+        hud_state.time_of_day_label +
+        (hud_state.flashlight_on ? " | LIGHT" : "") +
+        (hud_state.nvg_enabled ? " | NVG" : "") +
+        (hud_state.in_safe_zone ? " | SAFE ZONE" : "");
+    g.fillText(banner_txt, cx, by + bh * 0.5 + 0.5);
     g.textAlign("left");
+
+    if (hud_state.spawn_grace_s > 0.05) {
+      const double gy = by + bh + 4.0;
+      g.fillStyle("rgba(28, 52, 76, 0.90)");
+      g.beginPath();
+      g.roundRect(cx - 118.0, gy, 236.0, 20.0, 4.0);
+      g.fill();
+      g.strokeStyle("rgba(88, 196, 250, 0.90)");
+      g.lineWidth(1.1);
+      g.beginPath();
+      g.roundRect(cx - 118.0, gy, 236.0, 20.0, 4.0);
+      g.stroke();
+      g.font("700 10px ui-monospace, monospace");
+      g.textAlign("center");
+      g.fillStyle("rgba(180, 232, 255, 0.98)");
+      char gb[48];
+      std::snprintf(gb, sizeof(gb), "SPAWN GRACE: %.1fs", hud_state.spawn_grace_s);
+      g.fillText(gb, cx, gy + 10.5);
+      g.textAlign("left");
+    }
+
+    if (!hud_state.interact_prompt.empty()) {
+      const double iy = static_cast<double>(h) * 0.5 + 96.0;
+      const double iw = 240.0;
+      g.fillStyle("rgba(15, 20, 18, 0.86)");
+      g.beginPath();
+      g.roundRect(cx - iw * 0.5, iy, iw, 24.0, 5.0);
+      g.fill();
+      g.strokeStyle("rgba(216, 169, 72, 0.90)");
+      g.lineWidth(1.2);
+      g.beginPath();
+      g.roundRect(cx - iw * 0.5, iy, iw, 24.0, 5.0);
+      g.stroke();
+      g.font("700 10.5px ui-monospace, monospace");
+      g.textAlign("center");
+      g.fillStyle("rgba(246, 228, 170, 0.99)");
+      g.fillText(fitTextLabel(hud_state.interact_prompt, 30u), cx, iy + 12.5);
+      g.textAlign("left");
+    }
   }
 
   void drawEliminatedOverlay(fs::Ctx2D& g, int w, int h) {
@@ -3698,12 +4381,30 @@ struct WebShooterApp {
 
     g.font("700 12px ui-monospace, monospace");
     g.fillStyle("rgba(136, 242, 182, 0.98)");
-    g.fillText("PRESS [SPACE] OR [R] TO RESPAWN IN SAFE ZONE", bx + bw * 0.5, by + 126.0);
+    g.fillText("PRESS [1/2/3] OR [SPACE] TO REDEPLOY AT BEACON", bx + bw * 0.5, by + 118.0);
 
     g.font("600 10px ui-monospace, monospace");
-    g.fillStyle("rgba(174, 186, 166, 0.88)");
-    g.fillText("Respawn restores full health, armor, and safe-zone protection",
-               bx + bw * 0.5, by + 156.0);
+    g.fillStyle("rgba(228, 220, 196, 0.92)");
+    double ry = by + 140.0;
+    if (!hud_state.respawn_options.empty()) {
+      for (std::size_t i = 0; i < hud_state.respawn_options.size() && i < 4u; ++i) {
+        const auto& opt = hud_state.respawn_options[i];
+        const std::string line = "[" + std::to_string(opt.hotkey) + "] " + opt.label +
+                                 " (" + std::to_string(opt.fee_credits) + " CR)";
+        g.fillText(line, bx + bw * 0.5, ry);
+        ry += 15.0;
+      }
+    } else {
+      g.fillText("Safe Camp, Field Clinic, and Squad Rally Beacon available",
+                 bx + bw * 0.5, ry);
+    }
+
+    g.font("600 9.5px ui-monospace, monospace");
+    g.fillStyle(hud_state.gear_insured ? "rgba(132, 236, 180, 0.94)"
+                                       : "rgba(174, 186, 166, 0.88)");
+    g.fillText(hud_state.gear_insured ? "GEAR INSURED: BACKPACK SENT TO MAIL"
+                                      : "Respawn grants 3s spawn grace invulnerability",
+               bx + bw * 0.5, by + bh - 14.0);
     g.textAlign("left");
   }
 
@@ -3768,6 +4469,39 @@ struct WebShooterApp {
       g.fillStyle(st_active ? "rgba(166, 248, 206, 0.98)" : "rgba(176, 192, 166, 0.88)");
       g.fillText("[STASH]", layout.tab_stash.x + layout.tab_stash.w * 0.5,
                  layout.tab_stash.y + layout.tab_stash.h * 0.5 + 0.5);
+
+      const bool tr_active = (hud_state.inventory_tab == 2);
+      g.fillStyle(tr_active ? "rgba(216, 169, 72, 0.25)" : "rgba(26, 34, 28, 0.85)");
+      g.beginPath();
+      g.roundRect(layout.tab_trader.x, layout.tab_trader.y,
+                  layout.tab_trader.w, layout.tab_trader.h, 4.0);
+      g.fill();
+      g.strokeStyle(tr_active ? "rgba(216, 169, 72, 0.98)" : "rgba(116, 134, 102, 0.55)");
+      g.lineWidth(tr_active ? 1.5 : 1.0);
+      g.beginPath();
+      g.roundRect(layout.tab_trader.x, layout.tab_trader.y,
+                  layout.tab_trader.w, layout.tab_trader.h, 4.0);
+      g.stroke();
+      g.fillStyle(tr_active ? "rgba(246, 224, 166, 0.98)" : "rgba(176, 192, 166, 0.88)");
+      g.fillText("[TRADER]", layout.tab_trader.x + layout.tab_trader.w * 0.5,
+                 layout.tab_trader.y + layout.tab_trader.h * 0.5 + 0.5);
+
+      const bool ml_active = (hud_state.inventory_tab == 3);
+      g.fillStyle(ml_active ? "rgba(88, 188, 248, 0.25)" : "rgba(26, 34, 28, 0.85)");
+      g.beginPath();
+      g.roundRect(layout.tab_mail.x, layout.tab_mail.y,
+                  layout.tab_mail.w, layout.tab_mail.h, 4.0);
+      g.fill();
+      g.strokeStyle(ml_active ? "rgba(88, 188, 248, 0.98)" : "rgba(116, 134, 102, 0.55)");
+      g.lineWidth(ml_active ? 1.5 : 1.0);
+      g.beginPath();
+      g.roundRect(layout.tab_mail.x, layout.tab_mail.y,
+                  layout.tab_mail.w, layout.tab_mail.h, 4.0);
+      g.stroke();
+      g.fillStyle(ml_active ? "rgba(184, 232, 252, 0.98)" : "rgba(176, 192, 166, 0.88)");
+      g.fillText("[MAIL " + std::to_string(hud_state.unread_mail_count) + "]",
+                 layout.tab_mail.x + layout.tab_mail.w * 0.5,
+                 layout.tab_mail.y + layout.tab_mail.h * 0.5 + 0.5);
 
       g.fillStyle("rgba(142, 38, 38, 0.80)");
       g.beginPath();
@@ -3837,6 +4571,23 @@ struct WebShooterApp {
     g.fillText(hud_state.in_safe_zone ? "SAFE ZONE: BANKING ON"
                                       : "LEAVE SAFE ZONE TO BANK",
                lx, ly);
+    ly += 15.0;
+    g.fillStyle("rgba(244, 214, 130, 0.98)");
+    g.fillText("WALLET: " + std::to_string(wallet_credits) + " CR",
+               lx, ly);
+    ly += 14.0;
+    g.fillStyle(rgbaCss(190, 214, 230, 0.94));
+    g.fillText(hud_state.ammo_type_label + " | ZERO " +
+                   std::to_string(static_cast<int>(std::lround(hud_state.zeroing_m))) + "M | " +
+                   (hud_state.flashlight_on ? "LIGHT" : "DARK") + " | " +
+                   (hud_state.nvg_enabled ? "NVG" : "DAY"),
+               lx, ly);
+    ly += 14.0;
+    g.fillStyle(rgbaCss(156, 174, 146, 0.92));
+    g.fillText("TIME: " + hud_state.time_of_day_label + " | SPK " +
+                   std::to_string(static_cast<int>(std::lround(hud_state.weapon_condition * 100.0))) +
+                   "%",
+               lx, ly);
 
     // Carry weight bar (kg / max kg)
     const double wy = my + mh - 46.0;
@@ -3869,9 +4620,62 @@ struct WebShooterApp {
       g.fill();
     }
 
-    // Right side grid for active tab (tabs sit cleanly above grid; footer displays controls).
-    const bool stash_tab = (hud_state.inventory_tab == 1);
-    const auto& active_cells = stash_tab ? hud_state.stash_cells : hud_state.backpack_cells;
+    // Step 8 clickable action buttons in the left summary column.
+    auto drawModalBtn = [&](const shooter::render::HudRect& r,
+                            const std::string& label,
+                            bool enabled) {
+      g.fillStyle(enabled ? "rgba(32, 42, 34, 0.92)" : "rgba(24, 28, 24, 0.72)");
+      g.beginPath();
+      g.roundRect(r.x, r.y, r.w, r.h, 3.0);
+      g.fill();
+      g.strokeStyle(enabled ? "rgba(188, 208, 166, 0.78)" : "rgba(96, 108, 88, 0.44)");
+      g.lineWidth(1.0);
+      g.beginPath();
+      g.roundRect(r.x, r.y, r.w, r.h, 3.0);
+      g.stroke();
+      g.font("700 8.5px ui-monospace, monospace");
+      g.textAlign("center");
+      g.textBaseline("middle");
+      g.fillStyle(enabled ? "rgba(236, 240, 224, 0.96)" : "rgba(140, 148, 132, 0.75)");
+      g.fillText(fitTextLabel(label, 24u), r.x + r.w * 0.5, r.y + r.h * 0.5 + 0.5);
+    };
+    drawModalBtn(layout.btn_clean_weapon,
+                 "CLEAN " + std::to_string(hud_state.clean_cost_credits) + "CR",
+                 wallet_credits >= hud_state.clean_cost_credits);
+    drawModalBtn(layout.btn_repair_weapon,
+                 "REPAIR " + std::to_string(hud_state.repair_cost_credits) + "CR",
+                 hud_state.in_safe_zone && wallet_credits >= hud_state.repair_cost_credits);
+    drawModalBtn(layout.btn_insure_gear,
+                 hud_state.gear_insured ? "INSURED" : "INSURE GEAR",
+                 !hud_state.gear_insured);
+    drawModalBtn(layout.btn_send_parcel, "SEND PARCEL", wallet_credits >= 35u);
+    g.textAlign("left");
+
+    // Right side grid for active tab (0=BACKPACK, 1=STASH, 2=TRADER, 3=MAIL).
+    std::vector<shooter::render::HudInventoryCell> derived_cells;
+    const std::vector<shooter::render::HudInventoryCell>* active_cells_ptr = nullptr;
+    if (hud_state.inventory_tab == 1) {
+      active_cells_ptr = &hud_state.stash_cells;
+    } else if (hud_state.inventory_tab == 2) {
+      derived_cells.clear();
+      for (const auto& off : hud_state.trader_offers) {
+        derived_cells.push_back(shooter::render::HudInventoryCell{
+            off.label, off.icon_key, 1u, off.price_credits, 0u, 0u, false});
+      }
+      active_cells_ptr = &derived_cells;
+    } else if (hud_state.inventory_tab == 3) {
+      derived_cells.clear();
+      for (const auto& mail : hud_state.mail_parcels) {
+        derived_cells.push_back(shooter::render::HudInventoryCell{
+            mail.subject, "medical_box", mail.item_count, mail.attached_credits,
+            static_cast<std::uint8_t>(mail.is_insurance ? 3u : 2u), 0u,
+            mail.cod_credits > 0u});
+      }
+      active_cells_ptr = &derived_cells;
+    } else {
+      active_cells_ptr = &hud_state.backpack_cells;
+    }
+    const auto& active_cells = *active_cells_ptr;
 
     int hovered_idx = -1;
     std::string hovered_text;
@@ -3992,10 +4796,14 @@ struct WebShooterApp {
     g.fillStyle("rgba(166, 180, 154, 0.92)");
     if (hovered_idx >= 0) {
       g.fillStyle("rgba(246, 224, 166, 0.98)");
-      g.fillText(hovered_text + "  |  LMB: USE/EQUIP/BANK  |  RMB: DROP",
-                 mx + mw * 0.5, foot_y);
+      const char* action = (hud_state.inventory_tab == 2)
+                               ? "  |  LMB: BUY OFFER"
+                               : ((hud_state.inventory_tab == 3)
+                                      ? "  |  LMB: CLAIM PARCEL"
+                                      : "  |  LMB: USE/EQUIP/BANK  |  RMB: DROP");
+      g.fillText(hovered_text + action, mx + mw * 0.5, foot_y);
     } else {
-      g.fillText("LMB: USE / EQUIP / BANK IN SAFE ZONE  |  RMB: DROP  |  [TAB / I / ESC]: CLOSE",
+      g.fillText("TAB: BACKPACK / STASH / TRADER / MAIL  |  LMB: USE / BUY / CLAIM  |  ESC: CLOSE",
                  mx + mw * 0.5, foot_y);
     }
     g.textAlign("left");
@@ -4419,6 +5227,9 @@ struct WebShooterApp {
       }
     }
 
+    // Step 8: sync trader offers, mail parcels, respawn options, and zeroing/ammo telemetry.
+    syncStep8UiLists();
+
     hud_state.step(dt_s);
     paintHud();
   }
@@ -4570,6 +5381,13 @@ struct WebShooterApp {
       vm.hide_for_scope_overlay = scope_active;
 
       if (pe_scene.camera) {
+        pe_scene.camera->rotation.order(fs::Euler::YXZ);
+        pe_scene.camera->rotation.set(
+            static_cast<double>(active_pred.localPredictedState().pitch_rad) +
+                zeroing_pitch_offset_rad,
+            static_cast<double>(active_pred.localPredictedState().yaw_rad),
+            0.0);
+        pe_scene.camera->updateMatrixWorld(true);
         weapon_viewmodel.update(*pe_scene.camera, vm, dt_s);
         const double punch_p = weapon_viewmodel.cameraPunchPitchRad();
         const double punch_r = weapon_viewmodel.cameraPunchRollRad();
@@ -4581,6 +5399,30 @@ struct WebShooterApp {
           pe_scene.camera->updateMatrixWorld(true);
         }
       }
+    }
+
+    // Step 8: Day/Night Sky Dome, Weapon Flashlight BeamSpotlightRig, and Stealth env.
+    if (pe_scene.camera && pe_scene.scene) {
+      const shooter::CharacterProxyState& latest_ch = active_pred.localPredictedState();
+      const fs::Vector3 player_pos_vec3(
+          static_cast<float>(latest_ch.position.x),
+          static_cast<float>(latest_ch.position.y),
+          static_cast<float>(latest_ch.position.z));
+      day_night.follow(*pe_scene.camera, player_pos_vec3);
+
+      const fs::Vector3 eye(
+          static_cast<float>(pe_scene.camera->position.x),
+          static_cast<float>(pe_scene.camera->position.y),
+          static_cast<float>(pe_scene.camera->position.z));
+      const shooter::Vec3 cam_fwd =
+          shooter::lookDirection(
+              static_cast<double>(latest_ch.yaw_rad),
+              static_cast<double>(latest_ch.pitch_rad) + zeroing_pitch_offset_rad);
+      const fs::Vector3 fwd(
+          static_cast<float>(cam_fwd.x),
+          static_cast<float>(cam_fwd.y),
+          static_cast<float>(cam_fwd.z));
+      flashlight.update(eye, fwd, day_night.darkness());
     }
 
     // Smooth squadmate patrol and squad coordinator member sync.
@@ -4671,14 +5513,16 @@ struct WebShooterApp {
       fs::plat::warn("[shooter_web] SpatialAudioEngine unavailable; running silent");
     }
 
-    // Parse query string: ?connect=ws://...&map=parkhaus|range&mode=domination|extraction
+    // Parse query string: ?connect=ws://...&map=parkhaus|range&mode=domination|extraction&time=dawn|noon|dusk|night
     const std::string search = fs::plat::locationSearch();
     const std::string map_param = toLowerAscii(extractQueryParam(search, "map"));
     const std::string mode_param = toLowerAscii(extractQueryParam(search, "mode"));
+    const std::string time_param = extractQueryParam(search, "time");
     ws_url = extractQueryParam(search, "connect");
     is_parkhaus_map = (map_param == "parkhaus");
     map_label = is_parkhaus_map ? "PARKHAUS 4F" : "RANGE";
     const bool start_extraction = (mode_param == "extraction");
+    current_time_preset = timePresetFromParam(time_param);
 
     shooter::ArenaGeometrySpec range_spec{};
     shooter::Vec3 spawn_pos{0.0, 0.0, 18.0};
@@ -4781,6 +5625,16 @@ struct WebShooterApp {
     loadStashPersistence();
     applyAttachmentFlagsFromInventory();
     setupStep7Director(spawn_pos);
+    std::vector<shooter::Vec3> step8_extra_crates;
+    if (parkhaus_info_ptr != nullptr && !parkhaus_info_ptr->loot_spawns.empty()) {
+      if (parkhaus_info_ptr->loot_spawns.size() >= 1u) {
+        step8_extra_crates.push_back(parkhaus_info_ptr->loot_spawns[0]);
+      }
+      if (parkhaus_info_ptr->loot_spawns.size() >= 2u) {
+        step8_extra_crates.push_back(parkhaus_info_ptr->loot_spawns[1]);
+      }
+    }
+    setupStep8Systems(spawn_pos, step8_extra_crates);
     was_local_alive = true;
     prev_local_weapon_phase = shooter::weapons::WeaponPhase::Ready;
     startAsyncAssetLoading();

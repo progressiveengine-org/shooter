@@ -54,6 +54,8 @@ if(SH_WASM)
     src/gameplay/squad_and_tactical.cpp
     src/gameplay/mod_pack.cpp
     src/gameplay/safe_zone_and_world.cpp
+    src/gameplay/economy_and_gunsmith.cpp
+    src/gameplay/respawn_and_stealth.cpp
     src/adapters/ecosystem_bridges.cpp
     src/render/combat_vfx.cpp
     src/render/combat_hud.cpp
@@ -155,12 +157,15 @@ add_library(shooter_core STATIC
   src/net/ws_bridge.cpp
   src/net/cell_cluster.cpp
   src/net/mmo_cluster_net.cpp
+  src/net/cluster_dashboard.cpp
   src/net/match_replay.cpp
   src/ai/tactical_ai_alife.cpp
   src/gameplay/inventory_and_modes.cpp
   src/gameplay/squad_and_tactical.cpp
   src/gameplay/mod_pack.cpp
   src/gameplay/safe_zone_and_world.cpp
+  src/gameplay/economy_and_gunsmith.cpp
+  src/gameplay/respawn_and_stealth.cpp
   src/adapters/ecosystem_bridges.cpp
   src/render/combat_vfx.cpp
   src/render/combat_hud.cpp
@@ -231,6 +236,9 @@ if(SH_TESTS)
       interp_squad_tactical_test
       tactical_ai_alife_test
       inventory_modes_test
+      economy_gunsmith_mail_test
+      respawn_navmesh_stealth_test
+      cluster_dashboard_test
       mod_pack_test
       ecosystem_bridges_test
       combat_hud_test

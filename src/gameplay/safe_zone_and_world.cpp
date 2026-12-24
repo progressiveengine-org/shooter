@@ -154,6 +154,10 @@ void WorldCombatDirector::clear() {
   pre_tick_safe_vitals_.clear();
   bot_brains_.clear();
   g_director_bot_memories.erase(this);
+#if SH_HAS_PROGRESSIVE_ENGINE
+  pe_nav_bvh_.clear();
+  navmesh_.clear();
+#endif
 }
 
 void WorldCombatDirector::addSafeZone(const SafeZoneVolume& zone) {
@@ -214,6 +218,55 @@ bool WorldCombatDirector::isInsideAnySafeZone(const Vec3& pos) const noexcept {
   }
   return false;
 }
+
+#if SH_HAS_PROGRESSIVE_ENGINE
+void WorldCombatDirector::buildNavMeshFromBvh(const spatial::Bvh3D& bvh,
+                                              const Vec3& min_bounds,
+                                              const Vec3& max_bounds,
+                                              double cell_size_m) {
+  const std::vector<spatial::Triangle>& src_tris = bvh.triangles();
+  std::vector<fs::spatial::Triangle> pe_tris;
+  pe_tris.reserve(src_tris.size());
+  for (const spatial::Triangle& tri : src_tris) {
+    fs::spatial::Triangle out{};
+    out.v0 = fs::Vector3{tri.v0.x, tri.v0.y, tri.v0.z};
+    out.v1 = fs::Vector3{tri.v1.x, tri.v1.y, tri.v1.z};
+    out.v2 = fs::Vector3{tri.v2.x, tri.v2.y, tri.v2.z};
+    out.objectId = static_cast<std::uint64_t>(tri.object_id);
+    out.layerMask = tri.layer_mask;
+    out.materialTag = static_cast<std::uint16_t>(tri.material);
+    out.thicknessHint = tri.thickness_hint_m;
+    pe_tris.push_back(out);
+  }
+  pe_nav_bvh_.build(std::move(pe_tris));
+
+  fs::spatial::NavMeshConfig cfg{};
+  cfg.cell_size_m = std::max(0.5, cell_size_m);
+  const fs::Vector3 pe_min{min_bounds.x, min_bounds.y, min_bounds.z};
+  const fs::Vector3 pe_max{max_bounds.x, max_bounds.y, max_bounds.z};
+  navmesh_.buildFromBvh(pe_nav_bvh_, pe_min, pe_max, cfg);
+}
+
+bool WorldCombatDirector::findNavPath(const Vec3& start,
+                                      const Vec3& goal,
+                                      std::vector<Vec3>& out_waypoints) const {
+  out_waypoints.clear();
+  if (navmesh_.empty()) {
+    return false;
+  }
+  std::vector<fs::Vector3> pe_path;
+  const fs::Vector3 pe_start{start.x, start.y, start.z};
+  const fs::Vector3 pe_goal{goal.x, goal.y, goal.z};
+  if (!navmesh_.findPath(pe_start, pe_goal, pe_path, &pe_nav_bvh_)) {
+    return false;
+  }
+  out_waypoints.reserve(pe_path.size());
+  for (const fs::Vector3& pt : pe_path) {
+    out_waypoints.push_back(Vec3{pt.x, pt.y, pt.z});
+  }
+  return !out_waypoints.empty();
+}
+#endif
 
 void WorldCombatDirector::snapshotPreTickSafePlayers(
     const net::AuthoritativeCellWorld& world) {
@@ -375,29 +428,88 @@ void WorldCombatDirector::stepTacticalBots(net::AuthoritativeCellWorld& world,
       const Vec3 target_eye =
           nearest_target->position +
           Vec3{0.0, (nearest_target->stance == Stance::Crouching) ? 1.15 : 1.62, 0.0};
-      const Vec3 to_target = target_eye - bot_eye;
-      const double dist = length(to_target);
-      bool has_los = true;
-      if (dist > 0.25 && !active_bvh->empty()) {
-        RayQuery rq{};
-        rq.origin = bot_eye;
-        rq.dir = to_target * (1.0 / dist);
-        rq.t_min = 0.0;
-        rq.t_max = dist - 0.25;
-        rq.layer_mask = CollisionLayer::kWorldStatic | CollisionLayer::kPenetrableCover;
-        rq.backface_cull = false;
-        has_los = !active_bvh->anyHit(rq);
-      }
-      if (has_los && tactical_util != nullptr) {
-        if (tactical_util->isLineOccludedBySmoke(bot_eye, target_eye)) {
-          has_los = false;
-        }
-      }
-      if (!has_los) {
+      const StealthDetectionResult det = StealthSensorModel::evaluate(
+          bot_eye, target_eye, bvh, tactical_util, stealth_params_);
+      const bool detectable = det.visually_detected || det.acoustically_detected;
+      const bool has_los = det.visually_detected;
+      if (!detectable || !has_los) {
         cmd.buttons &= static_cast<std::uint16_t>(~InputButton::kFire);
         cmd.buttons &= static_cast<std::uint16_t>(~InputButton::kThrowGrenade);
       }
     }
+
+#if SH_HAS_PROGRESSIVE_ENGINE
+    if (hasNavMesh()) {
+      const double step_dt_nav = std::max(0.0, dt_s);
+      entry.nav_repath_timer_s = std::max(0.0, entry.nav_repath_timer_s - step_dt_nav);
+      bool has_desired_goal = false;
+      Vec3 desired_goal{};
+      const ai::TacticalAgentMemory& mem = g_director_bot_memories[this][bot_id];
+      if (mem.state == ai::TacticalState::Flank && mem.active_cover.valid) {
+        const Vec3 to_threat = mem.last_known_threat_pos - mem.active_cover.position;
+        const Vec3 threat_dir =
+            normalized({to_threat.x, 0.0, to_threat.z}, {0.0, 0.0, -1.0});
+        const Vec3 right = cross(threat_dir, Vec3{0.0, 1.0, 0.0});
+        const double side = ((bot_id & 1ULL) == 0ULL) ? 1.0 : -1.0;
+        desired_goal = mem.active_cover.position + right * (side * 4.5) + threat_dir * 1.5;
+        has_desired_goal = true;
+      } else if (mem.active_cover.valid &&
+                 (mem.state == ai::TacticalState::SeekCover ||
+                  mem.state == ai::TacticalState::ReloadInCover ||
+                  mem.state == ai::TacticalState::PeekAndFire)) {
+        desired_goal = mem.active_cover.position;
+        has_desired_goal = true;
+      }
+
+      const Vec3 goal_delta = desired_goal - self.position;
+      const double goal_dist = length(goal_delta);
+      if (has_desired_goal && goal_dist > 2.2) {
+        if (entry.nav_repath_timer_s <= 0.0 || entry.nav_waypoints.empty() ||
+            entry.nav_waypoint_idx >= entry.nav_waypoints.size()) {
+          if (findNavPath(self.position, desired_goal, entry.nav_waypoints)) {
+            entry.nav_waypoint_idx = 0;
+            entry.nav_repath_timer_s = 0.8;
+          } else {
+            entry.nav_waypoints.clear();
+            entry.nav_waypoint_idx = 0;
+            entry.nav_repath_timer_s = 0.4;
+          }
+        }
+        while (entry.nav_waypoint_idx < entry.nav_waypoints.size()) {
+          const Vec3& wp = entry.nav_waypoints[entry.nav_waypoint_idx];
+          const double horiz = std::hypot(wp.x - self.position.x, wp.z - self.position.z);
+          const double vert = std::abs(wp.y - self.position.y);
+          if (horiz <= 1.1 && vert <= 1.0) {
+            ++entry.nav_waypoint_idx;
+          } else {
+            break;
+          }
+        }
+        if (entry.nav_waypoint_idx < entry.nav_waypoints.size()) {
+          const Vec3& wp = entry.nav_waypoints[entry.nav_waypoint_idx];
+          const double yaw = static_cast<double>(cmd.yaw_rad);
+          const double sy = std::sin(yaw);
+          const double cy = std::cos(yaw);
+          const Vec3 forward{-sy, 0.0, -cy};
+          const Vec3 right{cy, 0.0, -sy};
+          Vec3 to_wp = wp - self.position;
+          to_wp.y = 0.0;
+          const double to_wp_len = length(to_wp);
+          if (to_wp_len > 1e-4) {
+            const Vec3 dir = to_wp * (1.0 / to_wp_len);
+            cmd.move_forward = static_cast<float>(std::clamp(dot(dir, forward), -1.0, 1.0));
+            cmd.move_right = static_cast<float>(std::clamp(dot(dir, right), -1.0, 1.0));
+          }
+        } else {
+          entry.nav_waypoints.clear();
+          entry.nav_waypoint_idx = 0;
+        }
+      } else if (entry.nav_waypoints.size() > 0u) {
+        entry.nav_waypoints.clear();
+        entry.nav_waypoint_idx = 0;
+      }
+    }
+#endif
 
     // Safety clamp: never walk into a Safe Zone or fire while entering/inside one.
     const double yaw = static_cast<double>(cmd.yaw_rad);

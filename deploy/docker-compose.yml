@@ -1,0 +1,165 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Production 2x2 MMO shard cluster + WSS reverse proxy + ClusterOps dashboard.
+
+services:
+  sh_router:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: shooter-cluster:local
+    command:
+      - /app/sh_router
+      - --client-port
+      - "27015"
+      - --cluster-port
+      - "27050"
+      - --ws-port
+      - "27016"
+      - --dashboard-port
+      - "8088"
+      - --rebalance-2d
+      - --rebalance-interval
+      - "2.0"
+      - --stash-file
+      - /data/stash.bin
+    ports:
+      - "27015:27015/udp"
+      - "27050:27050/udp"
+      - "27016:27016/tcp"
+      - "8088:8088/tcp"
+    volumes:
+      - router_data:/data
+    restart: unless-stopped
+    networks:
+      - sh_cluster
+
+  sh_cell_nw:
+    image: shooter-cluster:local
+    command:
+      - /app/sh_cell_node
+      - --cell-id
+      - "0"
+      - --router
+      - sh_router:27050
+      - --port
+      - "27051"
+      - --min-x
+      - "-120"
+      - --max-x
+      - "0"
+      - --min-z
+      - "0"
+      - --max-z
+      - "120"
+      - --bots
+      - "30"
+    depends_on:
+      - sh_router
+    restart: unless-stopped
+    networks:
+      - sh_cluster
+
+  sh_cell_ne:
+    image: shooter-cluster:local
+    command:
+      - /app/sh_cell_node
+      - --cell-id
+      - "1"
+      - --router
+      - sh_router:27050
+      - --port
+      - "27051"
+      - --min-x
+      - "0"
+      - --max-x
+      - "120"
+      - --min-z
+      - "0"
+      - --max-z
+      - "120"
+      - --bots
+      - "30"
+    depends_on:
+      - sh_router
+    restart: unless-stopped
+    networks:
+      - sh_cluster
+
+  sh_cell_sw:
+    image: shooter-cluster:local
+    command:
+      - /app/sh_cell_node
+      - --cell-id
+      - "2"
+      - --router
+      - sh_router:27050
+      - --port
+      - "27051"
+      - --min-x
+      - "-120"
+      - --max-x
+      - "0"
+      - --min-z
+      - "-120"
+      - --max-z
+      - "0"
+      - --bots
+      - "30"
+    depends_on:
+      - sh_router
+    restart: unless-stopped
+    networks:
+      - sh_cluster
+
+  sh_cell_se:
+    image: shooter-cluster:local
+    command:
+      - /app/sh_cell_node
+      - --cell-id
+      - "3"
+      - --router
+      - sh_router:27050
+      - --port
+      - "27051"
+      - --min-x
+      - "0"
+      - --max-x
+      - "120"
+      - --min-z
+      - "-120"
+      - --max-z
+      - "0"
+      - --bots
+      - "30"
+    depends_on:
+      - sh_router
+    restart: unless-stopped
+    networks:
+      - sh_cluster
+
+  caddy:
+    image: caddy:2-alpine
+    environment:
+      DOMAIN: ${DOMAIN:-localhost}
+    ports:
+      - "80:80/tcp"
+      - "443:443/tcp"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - sh_router
+    restart: unless-stopped
+    networks:
+      - sh_cluster
+
+volumes:
+  router_data:
+  caddy_data:
+  caddy_config:
+
+networks:
+  sh_cluster:
+    driver: bridge

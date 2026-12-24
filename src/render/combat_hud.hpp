@@ -101,12 +101,45 @@ struct HudRect {
   }
 };
 
+struct HudTraderOffer {
+  std::uint32_t offer_id = 0;
+  std::string label;
+  std::string icon_key;
+  std::uint32_t price_credits = 100;
+  std::string description;
+};
+
+struct HudMailParcel {
+  std::uint32_t parcel_id = 0;
+  std::string sender;
+  std::string subject;
+  std::uint16_t item_count = 0;
+  std::uint32_t attached_credits = 0;
+  std::uint32_t cod_credits = 0;
+  bool is_insurance = false;
+};
+
+struct HudRespawnOption {
+  std::uint32_t beacon_id = 0;
+  int hotkey = 1;  // 1..9
+  std::string label;
+  std::uint32_t fee_credits = 0;
+  double cooldown_s = 0.0;
+  bool ready = true;
+};
+
 struct InventoryModalLayout {
   HudRect modal{};
   HudRect tab_backpack{};
   HudRect tab_stash{};
+  HudRect tab_trader{};
+  HudRect tab_mail{};
   HudRect close_button{};
-  HudRect grid_cells[20]{};  // 5x4 backpack/stash grid
+  HudRect btn_clean_weapon{};
+  HudRect btn_repair_weapon{};
+  HudRect btn_insure_gear{};
+  HudRect btn_send_parcel{};
+  HudRect grid_cells[20]{};  // 5x4 backpack/stash/trader/mail grid
 };
 
 /** Computes exact pixel-aligned hit rects for the clickable 5x4 Grid Inventory modal. */
@@ -176,9 +209,28 @@ struct CombatHudState {
   std::uint32_t kills = 0;
   std::uint32_t deaths = 0;
   std::uint32_t headshots = 0;
-  int inventory_tab = 0;             // 0 = BACKPACK, 1 = STASH
+  int inventory_tab = 0;             // 0=BACKPACK, 1=STASH, 2=TRADER, 3=MAIL
   int hovered_grid_slot = -1;        // 0..19 or -1
   std::vector<HudInventoryCell> stash_cells;
+
+  // Step 8: Day/Night, NVG, Flashlight, Zeroing, Ammo Types, Economy & Multi-Beacon Respawn.
+  std::string time_of_day_label = "13:30 NOON";
+  std::string ammo_type_label = "FMJ";
+  double zeroing_m = 100.0;
+  bool nvg_enabled = false;
+  bool flashlight_on = false;
+  bool gear_insured = false;
+  double spawn_grace_s = 0.0;
+  bool player_downed = false;
+  double bleedout_remaining_s = 0.0;
+  double revive_progress = 0.0;
+  std::string interact_prompt;
+  std::uint32_t repair_cost_credits = 0;
+  std::uint32_t clean_cost_credits = 40;
+  std::uint32_t unread_mail_count = 0;
+  std::vector<HudTraderOffer> trader_offers;
+  std::vector<HudMailParcel> mail_parcels;
+  std::vector<HudRespawnOption> respawn_options;
 
   HitMarkerKind hit_marker = HitMarkerKind::None;
   double hit_marker_timer_s = 0.0;

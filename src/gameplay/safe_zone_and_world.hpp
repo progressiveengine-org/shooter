@@ -10,9 +10,14 @@
 #include "combat/ballistics_and_grenades.hpp"
 #include "core/shooter_types.hpp"
 #include "gameplay/inventory_and_modes.hpp"
+#include "gameplay/respawn_and_stealth.hpp"
 #include "gameplay/squad_and_tactical.hpp"
 #include "net/sim_loopback.hpp"
 #include "spatial/bvh3d.hpp"
+
+#if SH_HAS_PROGRESSIVE_ENGINE
+#include "spatial/navmesh3d.h"
+#endif
 
 namespace shooter::gameplay {
 
@@ -83,6 +88,25 @@ class WorldCombatDirector {
   std::uint32_t addExplosiveBarrel(const Vec3& position, float hp = 35.0f);
   std::uint32_t addBreakableGlass(const Vec3& center, const Vec3& half_extents);
   void setCoverPoints(std::vector<Vec3> cover_points) { cover_points_ = std::move(cover_points); }
+  void setStealthEnvironment(const StealthEnvironmentParams& params) noexcept {
+    stealth_params_ = params;
+  }
+  [[nodiscard]] const StealthEnvironmentParams& stealthEnvironment() const noexcept {
+    return stealth_params_;
+  }
+
+#if SH_HAS_PROGRESSIVE_ENGINE
+  /** Builds a multi-floor Progressive Engine `NavMesh3D` from the world BVH. */
+  void buildNavMeshFromBvh(const spatial::Bvh3D& bvh,
+                           const Vec3& min_bounds,
+                           const Vec3& max_bounds,
+                           double cell_size_m = 1.8);
+  [[nodiscard]] bool hasNavMesh() const noexcept { return !navmesh_.empty(); }
+  [[nodiscard]] const fs::spatial::NavMesh3D& navMesh() const noexcept { return navmesh_; }
+  [[nodiscard]] bool findNavPath(const Vec3& start,
+                                 const Vec3& goal,
+                                 std::vector<Vec3>& out_waypoints) const;
+#endif
 
   /** Registers an enemy bot entity in `world` to be driven by `ai::TacticalCombatBrain`. */
   void registerTacticalBot(EntityId bot_id, const Vec3& home_pos);
@@ -143,17 +167,25 @@ class WorldCombatDirector {
     std::uint32_t input_seq = 1;
     bool was_alive = true;
     bool loot_dropped = false;
+    std::vector<Vec3> nav_waypoints;
+    std::size_t nav_waypoint_idx = 0;
+    double nav_repath_timer_s = 0.0;
   };
 
   std::uint32_t next_barrel_id_ = 1;
   std::uint32_t next_glass_id_ = 1;
   std::uint32_t loot_rng_counter_ = 1;
+  StealthEnvironmentParams stealth_params_{};
   std::vector<SafeZoneVolume> safe_zones_;
   std::vector<ExplosiveBarrel> barrels_;
   std::vector<BreakableGlassPanel> glass_panels_;
   std::vector<Vec3> cover_points_;
   std::unordered_map<EntityId, SavedVitals> pre_tick_safe_vitals_;
   std::unordered_map<EntityId, BotEntry> bot_brains_;
+#if SH_HAS_PROGRESSIVE_ENGINE
+  fs::spatial::Bvh3D pe_nav_bvh_{};
+  fs::spatial::NavMesh3D navmesh_{};
+#endif
 
   void detonateBarrelRecursive(std::size_t idx,
                                net::AuthoritativeCellWorld& world,

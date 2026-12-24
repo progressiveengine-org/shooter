@@ -150,6 +150,209 @@ void drawBar(fs::Ctx2D& g, double x, double y, double w, double h,
   g.stroke();
 }
 
+void drawNvgOverlay(fs::Ctx2D& g, int w, int h) {
+  const double fw = static_cast<double>(w);
+  const double fh = static_cast<double>(h);
+  if (fw <= 0.0 || fh <= 0.0) {
+    return;
+  }
+
+  // Subtle translucent green night-vision phosphor tint.
+  g.fillStyle("rgba(38, 175, 72, 0.22)");
+  g.fillRect(0.0, 0.0, fw, fh);
+
+  // Dark circular binocular vignette edges around the optical tubes.
+  const double cx = fw * 0.5;
+  const double cy = fh * 0.5;
+  const double outer_r = std::hypot(fw * 0.5, fh * 0.5);
+  const fs::CanvasGradient vig =
+      g.createRadialGradient(cx, cy, std::min(fw, fh) * 0.28, cx, cy, outer_r);
+  vig.addColorStop(0.0, "rgba(4, 24, 10, 0.0)");
+  vig.addColorStop(0.62, "rgba(3, 20, 8, 0.28)");
+  vig.addColorStop(1.0, "rgba(1, 10, 4, 0.78)");
+  g.fillStyle(vig);
+  g.fillRect(0.0, 0.0, fw, fh);
+
+  // Circular binocular tube rims (subtle darkened side lobes and bridge).
+  const double lobe_r = std::min(fw * 0.46, fh * 0.62);
+  const double lobe_dx = fw * 0.22;
+  for (int side = -1; side <= 1; side += 2) {
+    const double lx = cx + static_cast<double>(side) * lobe_dx;
+    const fs::CanvasGradient lobe =
+        g.createRadialGradient(lx, cy, lobe_r * 0.72, lx, cy, lobe_r * 1.18);
+    lobe.addColorStop(0.0, "rgba(2, 14, 6, 0.0)");
+    lobe.addColorStop(0.75, "rgba(2, 16, 6, 0.12)");
+    lobe.addColorStop(1.0, "rgba(1, 8, 3, 0.52)");
+    g.fillStyle(lobe);
+    g.fillRect(0.0, 0.0, fw, fh);
+  }
+
+  // Subtle horizontal scanlines every 4 px.
+  g.fillStyle("rgba(6, 34, 12, 0.14)");
+  for (double y = 0.0; y < fh; y += 4.0) {
+    g.fillRect(0.0, y, fw, 1.5);
+  }
+}
+
+void drawTopTacticalTelemetry(fs::Ctx2D& g, const CombatHudState& s, int w) {
+  const double fw = static_cast<double>(w);
+  std::string time_lbl = s.time_of_day_label.empty() ? "13:30 NOON" : s.time_of_day_label;
+  std::string nvg_badge = s.nvg_enabled ? "[NVG]" : "";
+  std::string lamp_badge = s.flashlight_on ? "[LAMP]" : "";
+  std::string grace_badge;
+  if (s.spawn_grace_s > 0.0) {
+    char gb[48];
+    std::snprintf(gb, sizeof(gb), "[GRACE %.1fs]", std::max(0.0, s.spawn_grace_s));
+    grace_badge = gb;
+  }
+
+  std::string line = time_lbl;
+  if (!nvg_badge.empty()) {
+    line += " | " + nvg_badge;
+  }
+  if (!lamp_badge.empty()) {
+    line += " | " + lamp_badge;
+  }
+  if (!grace_badge.empty()) {
+    line += " | " + grace_badge;
+  }
+
+  g.font("700 9.5px ui-monospace, monospace");
+  const double text_w = g.measureText(line).width;
+  const double bw = std::min(fw - 20.0, std::max(160.0, text_w + 22.0));
+  const double bh = 16.0;
+  const double bx = (fw - bw) * 0.5;
+  const double by = 4.0;
+
+  g.fillStyle("rgba(10, 14, 12, 0.84)");
+  g.beginPath();
+  g.roundRect(bx, by, bw, bh, 3.5);
+  g.fill();
+  g.strokeStyle(s.nvg_enabled ? "rgba(72, 224, 118, 0.85)"
+                              : (s.flashlight_on ? rgbaCss(kAmberR, kAmberG, kAmberB, 0.82)
+                                                 : kBorderOliveSoft));
+  g.lineWidth(1.1);
+  g.beginPath();
+  g.roundRect(bx, by, bw, bh, 3.5);
+  g.stroke();
+
+  g.textAlign("center");
+  g.textBaseline("middle");
+  g.fillStyle(s.nvg_enabled ? "rgba(168, 250, 192, 0.98)"
+                            : rgbaCss(kTextR, kTextG, kTextB, 0.96));
+  g.fillText(line, bx + bw * 0.5, by + bh * 0.5 + 0.5, bw - 10.0);
+  g.textAlign("left");
+}
+
+void drawInteractPrompt(fs::Ctx2D& g, const CombatHudState& s, int w, int h) {
+  if (s.interact_prompt.empty() || s.player_dead) {
+    return;
+  }
+  const double fw = static_cast<double>(w);
+  const double fh = static_cast<double>(h);
+  g.font("700 10.5px ui-monospace, monospace");
+  const double tw = g.measureText(s.interact_prompt).width;
+  const double bw = std::min(fw - 24.0, std::max(178.0, tw + 26.0));
+  const double bh = 24.0;
+  const double bx = (fw - bw) * 0.5;
+  const double by = std::max(84.0, fh * 0.5 + 66.0);
+
+  g.fillStyle("rgba(22, 30, 20, 0.90)");
+  g.beginPath();
+  g.roundRect(bx, by, bw, bh, 5.0);
+  g.fill();
+  g.strokeStyle(rgbaCss(kAmberR, kAmberG, kAmberB, 0.90));
+  g.lineWidth(1.3);
+  g.beginPath();
+  g.roundRect(bx, by, bw, bh, 5.0);
+  g.stroke();
+
+  g.textAlign("center");
+  g.textBaseline("middle");
+  g.fillStyle(rgbaCss(246, 230, 174, 0.98));
+  g.fillText(s.interact_prompt, bx + bw * 0.5, by + bh * 0.5 + 0.5, bw - 12.0);
+  g.textAlign("left");
+}
+
+void drawDownedOverlay(fs::Ctx2D& g, const CombatHudState& s, int w, int h) {
+  if (!s.player_downed || s.player_dead) {
+    return;
+  }
+  static double downed_pulse = 0.0;
+  downed_pulse += 0.20;
+  const double pulse = 0.55 + 0.45 * std::sin(downed_pulse);
+
+  const double fw = static_cast<double>(w);
+  const double fh = static_cast<double>(h);
+
+  // Pulsing crimson edge vignette.
+  const double cx = fw * 0.5;
+  const double cy = fh * 0.5;
+  const double inner_r = std::min(fw, fh) * 0.26;
+  const double outer_r = std::hypot(cx, cy);
+  const fs::CanvasGradient vig =
+      g.createRadialGradient(cx, cy, inner_r, cx, cy, outer_r);
+  vig.addColorStop(0.0, rgbaCss(80, 10, 8, 0.0));
+  vig.addColorStop(0.58, rgbaCss(120, 16, 12, 0.22 + 0.16 * pulse));
+  vig.addColorStop(1.0, rgbaCss(82, 6, 6, 0.78 + 0.16 * pulse));
+  g.fillStyle(vig);
+  g.fillRect(0.0, 0.0, fw, fh);
+
+  const double panel_w = std::min(fw - 28.0, 460.0);
+  const double panel_h = 154.0;
+  const double px = (fw - panel_w) * 0.5;
+  const double py = (fh - panel_h) * 0.5;
+
+  g.fillStyle("rgba(18, 10, 10, 0.94)");
+  g.beginPath();
+  g.roundRect(px, py, panel_w, panel_h, 7.0);
+  g.fill();
+  g.strokeStyle(rgbaCss(236, 72, 64, 0.72 + 0.26 * pulse));
+  g.lineWidth(2.0);
+  g.beginPath();
+  g.roundRect(px, py, panel_w, panel_h, 7.0);
+  g.stroke();
+
+  char title_buf[96];
+  std::snprintf(title_buf, sizeof(title_buf),
+                "CRITICALLY WOUNDED - BLEEDOUT %.1fs",
+                std::max(0.0, s.bleedout_remaining_s));
+  g.font("700 13px ui-monospace, monospace");
+  g.textAlign("center");
+  g.textBaseline("middle");
+  g.fillStyle(rgbaCss(248, 96, 86, 0.98));
+  g.fillText(title_buf, px + panel_w * 0.5, py + 30.0, panel_w - 20.0);
+
+  const double bar_x = px + 24.0;
+  const double bar_w = panel_w - 48.0;
+  const double bar_y = py + 66.0;
+  const double bar_h = 10.0;
+  const double rev = std::clamp(s.revive_progress, 0.0, 1.0);
+  if (rev > 0.0) {
+    g.font("700 10px ui-monospace, monospace");
+    g.fillStyle("rgba(124, 240, 174, 0.98)");
+    g.fillText("ALLY REVIVING...", px + panel_w * 0.5, py + 52.0);
+    drawBar(g, bar_x, bar_y, bar_w, bar_h, rev, 86, 214, 140, 0.98);
+  } else {
+    g.font("600 10px ui-monospace, monospace");
+    g.fillStyle(rgbaCss(kAmberR, kAmberG, kAmberB, 0.94));
+    g.fillText("WAITING FOR ALLY REVIVE", px + panel_w * 0.5, py + 52.0);
+    const double bleed_frac = std::clamp(s.bleedout_remaining_s / 15.0, 0.0, 1.0);
+    drawBar(g, bar_x, bar_y, bar_w, bar_h, bleed_frac, kCrimsonR, kCrimsonG, kCrimsonB, 0.96);
+  }
+
+  g.font("600 9.5px ui-monospace, monospace");
+  g.fillStyle(rgbaCss(kTextR, kTextG, kTextB, 0.94));
+  g.fillText("[H] CALL MEDIC / WAIT FOR ALLY OR [BACKSPACE] GIVE UP",
+             px + panel_w * 0.5, py + 108.0, panel_w - 20.0);
+
+  g.font("600 9px ui-monospace, monospace");
+  g.fillStyle(rgbaCss(kMutedR, kMutedG, kMutedB, 0.90));
+  g.fillText("MOVE TO COVER OR STAY NEAR SQUAD FOR REVIVE",
+             px + panel_w * 0.5, py + 132.0, panel_w - 20.0);
+  g.textAlign("left");
+}
+
 void drawScreenEffects(fs::Ctx2D& g, const CombatHudState& s, int w, int h) {
   const double fw = static_cast<double>(w);
   const double fh = static_cast<double>(h);
@@ -415,6 +618,27 @@ void drawScope4xOverlay(fs::Ctx2D& g, const CombatHudState& s, int w, int h) {
     g.fillText(std::to_string(k * 2), lx, ly);
   }
 
+  // Corner ballistics readout inside the scope reticle: ZERO distance + ammo type.
+  {
+    const int zero_m = static_cast<int>(std::lround(std::max(0.0, s.zeroing_m)));
+    const std::string ammo_lbl = s.ammo_type_label.empty() ? "FMJ" : s.ammo_type_label;
+    char corner_buf[48];
+    std::snprintf(corner_buf, sizeof(corner_buf), "ZERO %dM", zero_m);
+    const double rx = cx + aperture_r * 0.34;
+    const double ry1 = cy + aperture_r * 0.50;
+    const double ry2 = cy + aperture_r * 0.64;
+    g.font("700 9px ui-monospace, monospace");
+    g.textAlign("left");
+    g.textBaseline("middle");
+    g.fillStyle("rgba(8, 12, 10, 0.78)");
+    g.fillText(corner_buf, rx + 1.0, ry1 + 1.0);
+    g.fillText(ammo_lbl, rx + 1.0, ry2 + 1.0);
+    g.fillStyle(rgbaCss(kAmberR, kAmberG, kAmberB, 0.96));
+    g.fillText(corner_buf, rx, ry1);
+    g.fillStyle("rgba(168, 244, 192, 0.96)");
+    g.fillText(ammo_lbl, rx, ry2);
+  }
+
   // 4.0X | BREATH indicator bar inside upper aperture + top label.
   const std::string scope_label = "4.0X | BREATH";
   const double lbl_w = 134.0;
@@ -457,7 +681,7 @@ void drawSafeZoneBadge(fs::Ctx2D& g, const CombatHudState& s, int w) {
   const double bw = std::min(fw - 24.0, 336.0);
   const double bh = 24.0;
   const double bx = (fw - bw) * 0.5;
-  const double by = (!s.zones.empty() && s.winner_team >= 0) ? 156.0 : 130.0;
+  const double by = (!s.zones.empty() && s.winner_team >= 0) ? 172.0 : 148.0;
 
   const int emerald_r = 52;
   const int emerald_g = 188;
@@ -531,81 +755,148 @@ void drawEliminatedOverlay(fs::Ctx2D& g, const CombatHudState& s, int w, int h) 
   const double fh = static_cast<double>(h);
 
   // Crimson-black tactical death screen backdrop.
-  g.fillStyle("rgba(18, 6, 6, 0.78)");
+  g.fillStyle("rgba(14, 8, 8, 0.82)");
   g.fillRect(0.0, 0.0, fw, fh);
   const fs::CanvasGradient vig = g.createRadialGradient(
       fw * 0.5, fh * 0.5, std::min(fw, fh) * 0.18,
       fw * 0.5, fh * 0.5, std::hypot(fw * 0.5, fh * 0.5));
   vig.addColorStop(0.0, rgbaCss(72, 14, 12, 0.08));
-  vig.addColorStop(0.65, rgbaCss(44, 8, 8, 0.42));
-  vig.addColorStop(1.0, rgbaCss(6, 2, 2, 0.90));
+  vig.addColorStop(0.65, rgbaCss(44, 8, 8, 0.44));
+  vig.addColorStop(1.0, rgbaCss(6, 2, 2, 0.92));
   g.fillStyle(vig);
   g.fillRect(0.0, 0.0, fw, fh);
 
-  const double panel_w = std::min(fw - 32.0, 460.0);
-  const double panel_h = 174.0;
+  const std::size_t n_opts =
+      s.respawn_options.empty() ? 3u : std::min<std::size_t>(s.respawn_options.size(), 5u);
+  const double row_h = 22.0;
+  const double row_gap = 4.0;
+  const double options_h =
+      static_cast<double>(n_opts) * row_h +
+      static_cast<double>(n_opts > 0u ? n_opts - 1u : 0u) * row_gap;
+  const double panel_w = std::min(fw - 28.0, 468.0);
+  const double panel_h = std::min(fh - 24.0, 122.0 + options_h + 58.0);
   const double px = (fw - panel_w) * 0.5;
   const double py = (fh - panel_h) * 0.5;
 
-  g.fillStyle("rgba(16, 11, 11, 0.94)");
+  g.fillStyle("rgba(16, 12, 12, 0.96)");
   g.beginPath();
-  g.roundRect(px, py, panel_w, panel_h, 7.0);
+  g.roundRect(px, py, panel_w, panel_h, 8.0);
   g.fill();
-  g.strokeStyle(rgbaCss(kCrimsonR, kCrimsonG, kCrimsonB, 0.92));
+  g.strokeStyle(rgbaCss(kCrimsonR, kCrimsonG, kCrimsonB, 0.94));
   g.lineWidth(2.0);
   g.beginPath();
-  g.roundRect(px, py, panel_w, panel_h, 7.0);
+  g.roundRect(px, py, panel_w, panel_h, 8.0);
   g.stroke();
 
-  g.font("700 22px ui-monospace, monospace");
+  g.font("700 15px ui-monospace, monospace");
   g.textAlign("center");
   g.textBaseline("middle");
-  g.fillStyle(rgbaCss(242, 84, 74, 0.98));
-  g.fillText("ELIMINATED", px + panel_w * 0.5, py + 38.0);
+  g.fillStyle(rgbaCss(244, 86, 76, 0.98));
+  g.fillText("KIA - SELECT DEPLOYMENT BEACON", px + panel_w * 0.5, py + 26.0,
+             panel_w - 20.0);
 
-  g.strokeStyle(rgbaCss(kCrimsonR, kCrimsonG, kCrimsonB, 0.45));
+  g.strokeStyle(rgbaCss(kCrimsonR, kCrimsonG, kCrimsonB, 0.48));
   g.lineWidth(1.0);
   g.beginPath();
-  g.moveTo(px + 24.0, py + 58.0);
-  g.lineTo(px + panel_w - 24.0, py + 58.0);
+  g.moveTo(px + 22.0, py + 44.0);
+  g.lineTo(px + panel_w - 22.0, py + 44.0);
   g.stroke();
 
   const std::string kdhs = "K/D/HS: " + std::to_string(s.kills) + " / " +
                            std::to_string(s.deaths) + " / " +
                            std::to_string(s.headshots);
-  g.font("700 12px ui-monospace, monospace");
+  g.font("700 11.5px ui-monospace, monospace");
   g.fillStyle(rgbaCss(kTextR, kTextG, kTextB, 0.96));
-  g.fillText(kdhs, px + panel_w * 0.5, py + 80.0);
+  g.fillText(kdhs, px + panel_w * 0.5, py + 60.0);
 
   if (s.respawn_countdown_s > 0.0) {
     char cd_buf[64];
-    std::snprintf(cd_buf, sizeof(cd_buf), "AUTO RESPAWN IN %.1f S",
+    std::snprintf(cd_buf, sizeof(cd_buf), "REDEPLOY READY IN %.1fs",
                   std::max(0.0, s.respawn_countdown_s));
-    g.font("600 11px ui-monospace, monospace");
-    g.fillStyle(rgbaCss(kAmberR, kAmberG, kAmberB, 0.96));
-    g.fillText(cd_buf, px + panel_w * 0.5, py + 106.0);
+    g.font("700 11px ui-monospace, monospace");
+    g.fillStyle(rgbaCss(kAmberR, kAmberG, kAmberB, 0.98));
+    g.fillText(cd_buf, px + panel_w * 0.5, py + 81.0);
   } else {
-    g.font("600 11px ui-monospace, monospace");
-    g.fillStyle(rgbaCss(kMutedR, kMutedG, kMutedB, 0.92));
-    g.fillText("PERMANENT SAFE ZONE RESPAWN READY",
-               px + panel_w * 0.5, py + 106.0);
+    g.font("600 10.5px ui-monospace, monospace");
+    g.fillStyle(rgbaCss(124, 236, 174, 0.96));
+    g.fillText("DEPLOYMENT BEACONS ONLINE", px + panel_w * 0.5, py + 81.0);
   }
 
-  g.fillStyle("rgba(16, 40, 28, 0.88)");
-  g.beginPath();
-  g.roundRect(px + 20.0, py + 124.0, panel_w - 40.0, 32.0, 5.0);
-  g.fill();
-  g.strokeStyle("rgba(68, 198, 134, 0.92)");
-  g.lineWidth(1.5);
-  g.beginPath();
-  g.roundRect(px + 20.0, py + 124.0, panel_w - 40.0, 32.0, 5.0);
-  g.stroke();
+  double ry = py + 96.0;
+  const double row_x = px + 18.0;
+  const double row_w = panel_w - 36.0;
+  if (!s.respawn_options.empty()) {
+    for (std::size_t i = 0; i < n_opts; ++i) {
+      const HudRespawnOption& opt = s.respawn_options[i];
+      const bool ready = opt.ready && opt.cooldown_s <= 1e-4;
+      g.fillStyle(ready ? "rgba(24, 34, 28, 0.92)" : "rgba(30, 22, 20, 0.80)");
+      g.beginPath();
+      g.roundRect(row_x, ry, row_w, row_h, 4.0);
+      g.fill();
+      g.strokeStyle(ready ? rgbaCss(92, 212, 146, 0.82)
+                          : rgbaCss(kAmberR, kAmberG, kAmberB, 0.56));
+      g.lineWidth(1.2);
+      g.beginPath();
+      g.roundRect(row_x, ry, row_w, row_h, 4.0);
+      g.stroke();
 
-  g.font("700 11px ui-monospace, monospace");
-  g.fillStyle(rgbaCss(176, 246, 210, 0.98));
-  g.fillText("PRESS [SPACE / R] TO RESPAWN IN SAFE ZONE",
-             px + panel_w * 0.5, py + 140.5);
+      g.textAlign("left");
+      g.textBaseline("middle");
+      g.font("700 10.5px ui-monospace, monospace");
+      g.fillStyle(ready ? rgbaCss(kTextR, kTextG, kTextB, 0.98)
+                        : rgbaCss(kMutedR, kMutedG, kMutedB, 0.88));
+      const std::string left_txt =
+          "[" + std::to_string(opt.hotkey) + "] " + opt.label;
+      g.fillText(left_txt, row_x + 10.0, ry + row_h * 0.5 + 0.5, row_w * 0.56);
 
+      char status_buf[48];
+      if (ready) {
+        std::snprintf(status_buf, sizeof(status_buf), "(READY)");
+      } else {
+        std::snprintf(status_buf, sizeof(status_buf), "(CD %.0fs)",
+                      std::max(0.0, opt.cooldown_s));
+      }
+      g.textAlign("right");
+      g.font("700 10px ui-monospace, monospace");
+      g.fillStyle(ready ? "rgba(126, 242, 178, 0.96)"
+                        : rgbaCss(kAmberR, kAmberG, kAmberB, 0.92));
+      const double fee_space = opt.fee_credits > 0u ? 64.0 : 8.0;
+      g.fillText(status_buf, row_x + row_w - fee_space, ry + row_h * 0.5 + 0.5);
+
+      if (opt.fee_credits > 0u) {
+        g.fillStyle(rgbaCss(kAmberR, kAmberG, kAmberB, 0.96));
+        g.fillText(std::to_string(opt.fee_credits) + " CR", row_x + row_w - 8.0,
+                   ry + row_h * 0.5 + 0.5);
+      }
+      ry += row_h + row_gap;
+    }
+  } else {
+    static const char* const kFallback[3] = {
+        "[1] SAFE CAMP (READY)",
+        "[2] FIELD CLINIC (READY)",
+        "[3] SQUAD RALLY BEACON",
+    };
+    g.font("600 10px ui-monospace, monospace");
+    g.textAlign("center");
+    for (std::size_t i = 0; i < 3u; ++i) {
+      g.fillStyle(rgbaCss(kTextR, kTextG, kTextB, 0.92));
+      g.fillText(kFallback[i], px + panel_w * 0.5, ry + row_h * 0.5);
+      ry += row_h + row_gap;
+    }
+  }
+
+  const double hint_y = py + panel_h - 34.0;
+  g.font("700 10px ui-monospace, monospace");
+  g.textAlign("center");
+  g.fillStyle(rgbaCss(180, 242, 206, 0.98));
+  g.fillText("[1-3] DEPLOY AT BEACON  |  [SPACE/R] SAFE CAMP",
+             px + panel_w * 0.5, hint_y, panel_w - 20.0);
+  g.font("600 9px ui-monospace, monospace");
+  g.fillStyle(s.gear_insured ? "rgba(124, 236, 178, 0.94)"
+                             : rgbaCss(kMutedR, kMutedG, kMutedB, 0.88));
+  g.fillText(s.gear_insured ? "GEAR INSURED: BACKPACK RETURNED VIA MAIL"
+                            : "3s SPAWN GRACE ACTIVE AFTER REDEPLOY",
+             px + panel_w * 0.5, py + panel_h - 16.0, panel_w - 20.0);
   g.textAlign("left");
 }
 
@@ -708,7 +999,7 @@ void drawCompassAndObjective(fs::Ctx2D& g, const CombatHudState& s, int w) {
   const double cw = std::max(120.0, std::min(fw - 24.0, 420.0));
   const double ch = 34.0;
   const double cx = (fw - cw) * 0.5;
-  const double cy = 12.0;
+  const double cy = 20.0;
 
   drawTacticalFrame(g, cx, cy, cw, ch, 5.0, false);
 
@@ -847,7 +1138,7 @@ void drawCompassAndObjective(fs::Ctx2D& g, const CombatHudState& s, int w) {
 
   const double obj_w = std::max(120.0, std::min(fw - 24.0, 380.0));
   const double obj_x = (fw - obj_w) * 0.5;
-  const double obj_y = 52.0;
+  const double obj_y = 68.0;
   const double pad_x = 10.0;
   const double pad_y = 6.0;
   const double header_h = 18.0;
@@ -1533,10 +1824,16 @@ void drawWeaponPanel(fs::Ctx2D& g, const CombatHudState& s, int w, int h) {
 
   // Caliber label underneath weapon name.
   const std::string cal = s.caliber_label.empty() ? "5.56x45" : s.caliber_label;
+  const std::string ammo_lbl = s.ammo_type_label.empty() ? "FMJ" : s.ammo_type_label;
+  const int zero_m = static_cast<int>(std::lround(std::max(0.0, s.zeroing_m)));
   g.font("600 9px ui-monospace, monospace");
   g.textAlign("left");
   g.fillStyle(rgbaCss(kMutedR, kMutedG, kMutedB, 0.92));
-  g.fillText("CAL " + cal, px + 10.0, py + 27.0);
+  g.fillText("CAL " + cal + " | " + ammo_lbl, px + 10.0, py + 27.0);
+  g.textAlign("right");
+  g.fillStyle(rgbaCss(kAmberR, kAmberG, kAmberB, 0.95));
+  g.fillText("ZERO " + std::to_string(zero_m) + "M", px + pw - 10.0, py + 27.0);
+  g.textAlign("left");
 
   // Large magazine + 1 / reserve readout.
   const bool low_ammo = (s.ammo_in_mag <= 5);
@@ -1645,7 +1942,7 @@ void drawInventoryModal(fs::Ctx2D& g,
   const InventoryModalLayout layout = computeInventoryModalLayout(w, h);
 
   // Dim gameplay backdrop behind modal.
-  g.fillStyle("rgba(6, 9, 8, 0.68)");
+  g.fillStyle("rgba(6, 9, 8, 0.72)");
   g.fillRect(0.0, 0.0, fw, fh);
 
   const double mx = layout.modal.x;
@@ -1654,32 +1951,34 @@ void drawInventoryModal(fs::Ctx2D& g,
   const double mh = layout.modal.h;
 
   // Modal base window.
-  g.fillStyle("rgba(15, 20, 18, 0.94)");
+  g.fillStyle("rgba(14, 19, 17, 0.96)");
   g.beginPath();
-  g.roundRect(mx, my, mw, mh, 6.0);
+  g.roundRect(mx, my, mw, mh, 7.0);
   g.fill();
   g.strokeStyle(kBorderOlive);
   g.lineWidth(1.6);
   g.beginPath();
-  g.roundRect(mx, my, mw, mh, 6.0);
+  g.roundRect(mx, my, mw, mh, 7.0);
   g.stroke();
 
   // Top header strip.
-  const double header_h = std::max(24.0, mh * 0.09);
+  const double header_h = std::max(26.0, std::min(38.0, mh * 0.075));
   g.fillStyle(rgbaCss(kAmberR, kAmberG, kAmberB, 0.16));
   g.beginPath();
-  g.roundRect(mx + 2.0, my + 2.0, mw - 4.0, header_h, 4.0);
+  g.roundRect(mx + 2.0, my + 2.0, mw - 4.0, header_h, 5.0);
   g.fill();
   g.fillStyle(rgbaCss(kAmberR, kAmberG, kAmberB, 0.96));
   g.beginPath();
   g.roundRect(mx + 10.0, my + header_h * 0.5 - 5.0, 4.0, 10.0, 1.5);
   g.fill();
 
-  g.font("700 12px ui-monospace, monospace");
+  g.font(mw < 520.0 ? "700 10.5px ui-monospace, monospace"
+                     : "700 12px ui-monospace, monospace");
   g.textAlign("left");
   g.textBaseline("middle");
   g.fillStyle(rgbaCss(kTextR, kTextG, kTextB, 0.98));
-  g.fillText("TACTICAL GRID INVENTORY & STASH", mx + 20.0, my + header_h * 0.5 + 0.5);
+  g.fillText("TACTICAL INVENTORY / MARKET / MAIL", mx + 20.0,
+             my + header_h * 0.5 + 0.5, mw - 106.0);
 
   // Clickable [CLOSE] button in top-right of header.
   const HudRect& close = layout.close_button;
@@ -1697,133 +1996,68 @@ void drawInventoryModal(fs::Ctx2D& g,
   g.fillStyle(rgbaCss(246, 214, 208, 0.98));
   g.fillText("[CLOSE]", close.x + close.w * 0.5, close.y + close.h * 0.5 + 0.5);
 
-  const double body_y = my + header_h + 10.0;
-  const double body_h = mh - header_h - 16.0;
-  const double pad = 14.0;
-  const double split_x = mx + mw * 0.42;
-  const double left_x = mx + pad;
-  const double left_w = split_x - left_x - 8.0;
-
-  // Divider.
-  g.strokeStyle(kBorderOliveSoft);
-  g.lineWidth(1.0);
-  g.beginPath();
-  g.moveTo(split_x, body_y);
-  g.lineTo(split_x, body_y + body_h);
-  g.stroke();
-
-  // Left column: EQUIPPED GEAR.
-  g.font("700 11px ui-monospace, monospace");
-  g.textAlign("left");
-  g.textBaseline("middle");
-  g.fillStyle(rgbaCss(kAmberR, kAmberG, kAmberB, 0.96));
-  g.fillText("EQUIPPED GEAR", left_x, body_y + 8.0);
-
-  double ly = body_y + 22.0;
-  const double box_h = std::max(34.0, (body_h - 40.0) / 4.0);
-
-  auto drawGearBox = [&](double bx, double by, double bw, double bh) {
-    g.fillStyle(kPanelInset);
+  // Four clickable header tabs side-by-side: BACKPACK / STASH / TRADER / MAIL.
+  const int active_tab = std::clamp(s.inventory_tab, 0, 3);
+  auto drawHeaderTab = [&](const HudRect& r,
+                           const std::string& label,
+                           bool active,
+                           int accent_r,
+                           int accent_g,
+                           int accent_b) {
+    g.fillStyle(active ? rgbaCss(accent_r, accent_g, accent_b, 0.28)
+                       : "rgba(20, 27, 23, 0.88)");
     g.beginPath();
-    g.roundRect(bx, by, bw, bh, 4.0);
+    g.roundRect(r.x, r.y, r.w, r.h, 4.0);
     g.fill();
-    g.strokeStyle(kBorderOliveSoft);
-    g.lineWidth(1.0);
-    g.beginPath();
-    g.roundRect(bx, by, bw, bh, 4.0);
-    g.stroke();
-  };
-
-  // 1) Primary Weapon box.
-  drawGearBox(left_x, ly, left_w, box_h);
-  g.font("700 10px ui-monospace, monospace");
-  g.fillStyle(rgbaCss(kTextR, kTextG, kTextB, 0.96));
-  g.fillText(s.weapon_name + "  [" +
-                 (s.caliber_label.empty() ? "7.62x54R" : s.caliber_label) + "]",
-             left_x + 8.0, ly + box_h * 0.32);
-  g.font("600 9px ui-monospace, monospace");
-  g.fillStyle(rgbaCss(kBlueR, kBlueG, kBlueB, 0.96));
-  g.fillText("ATT: " + (s.attachment_summary.empty() ? "[STOCK]" : s.attachment_summary),
-             left_x + 8.0, ly + box_h * 0.72);
-  ly += box_h + 6.0;
-
-  // 2) Armor status box.
-  drawGearBox(left_x, ly, left_w, box_h);
-  g.font("700 10px ui-monospace, monospace");
-  g.fillStyle(rgbaCss(kTextR, kTextG, kTextB, 0.96));
-  g.fillText("ARMOR: " + std::to_string(static_cast<int>(std::lround(s.armor))) +
-                 " / " + std::to_string(static_cast<int>(std::lround(s.max_armor))),
-             left_x + 8.0, ly + box_h * 0.32);
-  g.font("600 9px ui-monospace, monospace");
-  g.fillStyle(rgbaCss(kBlueR, kBlueG, kBlueB, 0.94));
-  g.fillText("PLATES: " + std::to_string(s.armor_plates) +
-                 "   MEDKITS: " + std::to_string(s.medkits),
-             left_x + 8.0, ly + box_h * 0.72);
-  ly += box_h + 6.0;
-
-  // 3) Carry Weight box.
-  drawGearBox(left_x, ly, left_w, box_h);
-  const double max_w = std::max(1.0, s.max_carry_weight_kg);
-  const double w_frac = std::clamp(s.carry_weight_kg / max_w, 0.0, 1.0);
-  char weight_buf[64];
-  std::snprintf(weight_buf, sizeof(weight_buf), "%.1f / %.1f kg",
-                s.carry_weight_kg, s.max_carry_weight_kg);
-  g.font("700 10px ui-monospace, monospace");
-  g.fillStyle(rgbaCss(kTextR, kTextG, kTextB, 0.96));
-  g.fillText("CARRY WEIGHT", left_x + 8.0, ly + box_h * 0.30);
-  g.textAlign("right");
-  g.fillStyle(rgbaCss(kAmberR, kAmberG, kAmberB, 0.96));
-  g.fillText(weight_buf, left_x + left_w - 8.0, ly + box_h * 0.30);
-  g.textAlign("left");
-  drawBar(g, left_x + 8.0, ly + box_h * 0.66, left_w - 16.0, 7.0, w_frac,
-          kStaminaR, kStaminaG, kStaminaB, 0.94);
-  ly += box_h + 6.0;
-
-  // 4) Credits box.
-  drawGearBox(left_x, ly, left_w, box_h);
-  g.font("700 10px ui-monospace, monospace");
-  g.fillStyle(rgbaCss(kTextR, kTextG, kTextB, 0.96));
-  g.fillText("CREDITS", left_x + 8.0, ly + box_h * 0.32);
-  g.textAlign("right");
-  g.fillStyle(rgbaCss(kAmberR, kAmberG, kAmberB, 0.98));
-  g.fillText("BACKPACK: " + std::to_string(s.backpack_credits) + " CR",
-             left_x + left_w - 8.0, ly + box_h * 0.32);
-  g.fillStyle(rgbaCss(kStaminaR, kStaminaG, kStaminaB, 0.96));
-  g.fillText("BANKED STASH: " + std::to_string(s.extracted_credits) + " CR",
-             left_x + left_w - 8.0, ly + box_h * 0.72);
-  g.textAlign("left");
-
-  // Right column: Clickable [BACKPACK] / [STASH] tabs.
-  const bool stash_tab = (s.inventory_tab == 1);
-  auto drawTabButton = [&](const HudRect& r, const std::string& label, bool active) {
-    g.fillStyle(active ? rgbaCss(kAmberR, kAmberG, kAmberB, 0.26)
-                       : "rgba(20, 27, 23, 0.86)");
-    g.beginPath();
-    g.roundRect(r.x, r.y, r.w, r.h, 3.5);
-    g.fill();
-    g.strokeStyle(active ? rgbaCss(kAmberR, kAmberG, kAmberB, 0.96)
+    g.strokeStyle(active ? rgbaCss(accent_r, accent_g, accent_b, 0.98)
                          : kBorderOliveSoft);
-    g.lineWidth(active ? 1.5 : 1.0);
+    g.lineWidth(active ? 1.6 : 1.0);
     g.beginPath();
-    g.roundRect(r.x, r.y, r.w, r.h, 3.5);
+    g.roundRect(r.x, r.y, r.w, r.h, 4.0);
     g.stroke();
 
     g.font(active ? "700 10px ui-monospace, monospace"
                   : "600 10px ui-monospace, monospace");
     g.textAlign("center");
     g.textBaseline("middle");
-    g.fillStyle(active ? rgbaCss(248, 224, 152, 0.98)
-                       : rgbaCss(kMutedR, kMutedG, kMutedB, 0.92));
-    g.fillText(label, r.x + r.w * 0.5, r.y + r.h * 0.5 + 0.5);
+    g.fillStyle(active ? rgbaCss(248, 228, 164, 0.99)
+                       : rgbaCss(kMutedR, kMutedG, kMutedB, 0.94));
+    g.fillText(label, r.x + r.w * 0.5, r.y + r.h * 0.5 + 0.5, r.w - 8.0);
   };
-  drawTabButton(layout.tab_backpack, "[BACKPACK]", !stash_tab);
-  drawTabButton(layout.tab_stash, "[STASH]", stash_tab);
+  const std::string mail_tab_label =
+      (s.unread_mail_count > 0u)
+          ? ("[MAIL " + std::to_string(s.unread_mail_count) + "]")
+          : "[MAIL]";
+  drawHeaderTab(layout.tab_backpack, "[BACKPACK]", active_tab == 0,
+                kAmberR, kAmberG, kAmberB);
+  drawHeaderTab(layout.tab_stash, "[STASH]", active_tab == 1, 86, 212, 146);
+  drawHeaderTab(layout.tab_trader, "[TRADER]", active_tab == 2,
+                kAmberR, kAmberG, kAmberB);
+  drawHeaderTab(layout.tab_mail, mail_tab_label, active_tab == 3,
+                kBlueR, kBlueG, kBlueB);
 
-  const auto& active_cells = stash_tab ? s.stash_cells : s.backpack_cells;
+  if (s.unread_mail_count > 0u) {
+    const double bw = 18.0;
+    const double bh = 14.0;
+    const double bx = layout.tab_mail.x + layout.tab_mail.w - bw - 4.0;
+    const double by = layout.tab_mail.y - 4.0;
+    g.fillStyle(rgbaCss(kCrimsonR, kCrimsonG, kCrimsonB, 0.96));
+    g.beginPath();
+    g.roundRect(bx, by, bw, bh, 4.0);
+    g.fill();
+    g.font("700 8px ui-monospace, monospace");
+    g.textAlign("center");
+    g.textBaseline("middle");
+    g.fillStyle("rgba(255, 244, 240, 0.99)");
+    g.fillText(std::to_string(std::min<std::uint32_t>(s.unread_mail_count, 99u)),
+               bx + bw * 0.5, by + bh * 0.5 + 0.5);
+  }
 
   constexpr int kCols = 5;
   constexpr int kRows = 4;
   const double cell_font_size = std::clamp(mw * 0.011, 7.5, 9.5);
+  int hovered_idx = -1;
+  std::string hovered_tooltip;
 
   for (int idx = 0; idx < kCols * kRows; ++idx) {
     const HudRect& r = layout.grid_cells[idx];
@@ -1832,11 +2066,10 @@ void drawInventoryModal(fs::Ctx2D& g,
     const double cell_w = r.w;
     const double cell_h = r.h;
     const bool hovered = (idx == s.hovered_grid_slot);
-    const bool occupied = static_cast<std::size_t>(idx) < active_cells.size();
 
-    g.fillStyle(hovered ? "rgba(34, 44, 36, 0.94)" : "rgba(20, 27, 23, 0.88)");
+    g.fillStyle(hovered ? "rgba(34, 44, 36, 0.96)" : "rgba(20, 27, 23, 0.90)");
     g.beginPath();
-    g.roundRect(cx, cy, cell_w, cell_h, 3.0);
+    g.roundRect(cx, cy, cell_w, cell_h, 3.5);
     g.fill();
 
     if (hovered) {
@@ -1847,131 +2080,333 @@ void drawInventoryModal(fs::Ctx2D& g,
       g.lineWidth(1.0);
     }
     g.beginPath();
-    g.roundRect(cx, cy, cell_w, cell_h, 3.0);
+    g.roundRect(cx, cy, cell_w, cell_h, 3.5);
     g.stroke();
 
-    if (occupied) {
-      const HudInventoryCell& cell = active_cells[static_cast<std::size_t>(idx)];
+    if (active_tab == 2) {
+      // TRADER tab: up to 20 trader offers with PNG icon, label, and yellow price tag.
+      if (static_cast<std::size_t>(idx) < s.trader_offers.size()) {
+        const HudTraderOffer& offer = s.trader_offers[static_cast<std::size_t>(idx)];
+        g.fillStyle(rgbaCss(kAmberR, kAmberG, kAmberB, 0.92));
+        g.beginPath();
+        g.roundRect(cx + 2.0, cy + 2.0, 3.5, cell_h - 4.0, 1.5);
+        g.fill();
 
-      int sr = kAmberR;
-      int sg = kAmberG;
-      int sb = kAmberB;
-      switch (cell.category) {
-        case 0:  // ammo
-          sr = kAmberR;
-          sg = kAmberG;
-          sb = kAmberB;
-          break;
-        case 1:  // armor
-          sr = kBlueR;
-          sg = kBlueG;
-          sb = kBlueB;
-          break;
-        case 2:  // med
-          sr = 94;
-          sg = 188;
-          sb = 126;
-          break;
-        case 3:  // attachment
-          sr = 112;
-          sg = 172;
-          sb = 188;
-          break;
-        case 4:  // intel
-          sr = 228;
-          sg = 202;
-          sb = 102;
-          break;
-        default:
-          break;
-      }
+        bool drew_icon = false;
+        if (!offer.icon_key.empty() && cell_w >= 44.0) {
+          const auto it = icons.find(offer.icon_key);
+          if (it != icons.end() && it->second) {
+            const double avail_h = std::max(16.0, cell_h - 30.0);
+            const double icon_sz =
+                std::clamp(std::min(cell_w * 0.50, avail_h), 18.0, 38.0);
+            const double ix = cx + (cell_w - icon_sz) * 0.5;
+            const double iy = cy + 13.0 + std::max(0.0, (avail_h - icon_sz) * 0.35);
+            g.drawImage(it->second, ix, iy, icon_sz, icon_sz);
+            drew_icon = true;
+          }
+        }
 
-      // Category color stripe along left edge.
-      g.fillStyle(rgbaCss(sr, sg, sb, 0.92));
-      g.beginPath();
-      g.roundRect(cx + 2.0, cy + 2.0, 3.5, cell_h - 4.0, 1.5);
-      g.fill();
+        char font_buf[64];
+        std::snprintf(font_buf, sizeof(font_buf),
+                      "700 %.1fpx ui-monospace, monospace", cell_font_size);
+        g.font(std::string(font_buf));
+        g.textAlign("left");
+        g.textBaseline("middle");
+        g.fillStyle(rgbaCss(kTextR, kTextG, kTextB, 0.96));
+        g.fillText(offer.label, cx + 8.0, cy + 10.5, cell_w - 12.0);
 
-      // Baked 3D studio PNG icon in center of cell.
-      bool drew_icon = false;
-      if (!cell.icon_key.empty() && cell_w >= 46.0) {
-        const auto it = icons.find(cell.icon_key);
-        if (it != icons.end() && it->second) {
-          const double avail_h = std::max(16.0, cell_h - 22.0);
-          const double icon_sz = std::clamp(std::min(cell_w * 0.56, avail_h), 18.0, 40.0);
-          const double ix = cx + (cell_w - icon_sz) * 0.5;
-          const double iy = cy + 14.0 + std::max(0.0, (avail_h - icon_sz) * 0.35);
-          g.drawImage(it->second, ix, iy, icon_sz, icon_sz);
-          drew_icon = true;
+        if (!drew_icon) {
+          g.font("600 8px ui-monospace, monospace");
+          g.fillStyle(rgbaCss(kMutedR, kMutedG, kMutedB, 0.90));
+          g.fillText("TRADER", cx + 8.0, cy + cell_h * 0.52);
+        }
+
+        g.textAlign("right");
+        g.font("700 8.5px ui-monospace, monospace");
+        g.fillStyle(rgbaCss(245, 212, 96, 0.98));
+        g.fillText(std::to_string(offer.price_credits) + " CR", cx + cell_w - 5.0,
+                   cy + cell_h - 9.0);
+        g.textAlign("left");
+
+        if (hovered) {
+          hovered_idx = idx;
+          hovered_tooltip = offer.label +
+                            (offer.description.empty() ? "" : (" - " + offer.description)) +
+                            " | LMB: BUY";
         }
       }
-
-      // Optional green EQ badge when cell.equipped.
-      if (cell.equipped) {
-        const double eq_w = 22.0;
-        const double eq_h = 13.0;
-        const double eq_x = cx + cell_w - eq_w - 3.5;
-        const double eq_y = cy + 3.5;
-        g.fillStyle("rgba(18, 56, 36, 0.94)");
+    } else if (active_tab == 3) {
+      // MAIL tab: up to 20 parcels with icon, subject, sender, count, credits, insured tag.
+      if (static_cast<std::size_t>(idx) < s.mail_parcels.size()) {
+        const HudMailParcel& parcel = s.mail_parcels[static_cast<std::size_t>(idx)];
+        g.fillStyle(parcel.is_insurance ? rgbaCss(kBlueR, kBlueG, kBlueB, 0.95)
+                                        : rgbaCss(200, 206, 184, 0.85));
         g.beginPath();
-        g.roundRect(eq_x, eq_y, eq_w, eq_h, 2.5);
+        g.roundRect(cx + 2.0, cy + 2.0, 3.5, cell_h - 4.0, 1.5);
         g.fill();
-        g.strokeStyle("rgba(86, 224, 148, 0.96)");
-        g.lineWidth(1.0);
-        g.beginPath();
-        g.roundRect(eq_x, eq_y, eq_w, eq_h, 2.5);
-        g.stroke();
-        g.font("700 8px ui-monospace, monospace");
-        g.textAlign("center");
+
+        std::string icon_key = "ammo_box";
+        if (parcel.is_insurance) {
+          icon_key = "medical_box";
+        } else if ((idx % 3) == 1) {
+          icon_key = "medical_box";
+        } else if ((idx % 3) == 2) {
+          icon_key = "old_gas_mask";
+        }
+
+        bool drew_icon = false;
+        if (cell_w >= 44.0) {
+          const auto it = icons.find(icon_key);
+          if (it != icons.end() && it->second) {
+            const double avail_h = std::max(16.0, cell_h - 32.0);
+            const double icon_sz =
+                std::clamp(std::min(cell_w * 0.48, avail_h), 18.0, 36.0);
+            const double ix = cx + (cell_w - icon_sz) * 0.5;
+            const double iy = cy + 14.0 + std::max(0.0, (avail_h - icon_sz) * 0.30);
+            g.drawImage(it->second, ix, iy, icon_sz, icon_sz);
+            drew_icon = true;
+          }
+        }
+
+        char font_buf[64];
+        std::snprintf(font_buf, sizeof(font_buf),
+                      "700 %.1fpx ui-monospace, monospace", cell_font_size);
+        g.font(std::string(font_buf));
+        g.textAlign("left");
         g.textBaseline("middle");
-        g.fillStyle("rgba(174, 252, 210, 0.98)");
-        g.fillText("EQ", eq_x + eq_w * 0.5, eq_y + eq_h * 0.5 + 0.5);
-      }
+        g.fillStyle(rgbaCss(kTextR, kTextG, kTextB, 0.96));
+        g.fillText(parcel.subject, cx + 8.0, cy + 10.5, cell_w - 12.0);
 
-      char font_buf[64];
-      std::snprintf(font_buf, sizeof(font_buf), "700 %.1fpx ui-monospace, monospace",
-                    cell_font_size);
-      g.font(std::string(font_buf));
-
-      g.textAlign("left");
-      g.textBaseline("middle");
-      g.fillStyle(rgbaCss(kTextR, kTextG, kTextB, 0.96));
-      g.fillText(cell.label, cx + 8.0, cy + 10.5, cell_w - 12.0);
-
-      if (!drew_icon) {
-        char qty_buf[24];
-        std::snprintf(qty_buf, sizeof(qty_buf), "x%u",
-                      static_cast<unsigned>(cell.quantity));
         g.font("600 8px ui-monospace, monospace");
-        g.fillStyle(rgbaCss(kMutedR, kMutedG, kMutedB, 0.92));
-        g.fillText(qty_buf, cx + 8.0, cy + cell_h - 10.0);
-      } else {
+        g.fillStyle(rgbaCss(kMutedR, kMutedG, kMutedB, 0.90));
+        g.fillText(parcel.sender, cx + 8.0, cy + cell_h - 20.0, cell_w - 12.0);
+
+        if (!drew_icon) {
+          g.fillText("ITEMS " + std::to_string(parcel.item_count), cx + 8.0,
+                     cy + cell_h * 0.50);
+        }
+
+        if (parcel.item_count > 0u) {
+          g.textAlign("right");
+          g.font("700 8px ui-monospace, monospace");
+          g.fillStyle(rgbaCss(kTextR, kTextG, kTextB, 0.92));
+          g.fillText("x" + std::to_string(parcel.item_count), cx + cell_w - 5.0,
+                     cy + 10.5);
+          g.textAlign("left");
+        }
+
+        std::string cred_lbl;
+        if (parcel.cod_credits > 0u) {
+          cred_lbl = "COD " + std::to_string(parcel.cod_credits) + " CR";
+        } else if (parcel.attached_credits > 0u) {
+          cred_lbl = "+" + std::to_string(parcel.attached_credits) + " CR";
+        }
+        if (!cred_lbl.empty()) {
+          g.textAlign("right");
+          g.font("700 8px ui-monospace, monospace");
+          g.fillStyle(parcel.cod_credits > 0u ? rgbaCss(kCrimsonR, kCrimsonG, kCrimsonB, 0.96)
+                                              : rgbaCss(kAmberR, kAmberG, kAmberB, 0.96));
+          g.fillText(cred_lbl, cx + cell_w - 5.0, cy + cell_h - 9.0);
+          g.textAlign("left");
+        }
+
+        if (parcel.is_insurance) {
+          const double tag_w = 48.0;
+          const double tag_h = 12.0;
+          const double tx = cx + 6.0;
+          const double ty = cy + cell_h - 34.0;
+          g.fillStyle("rgba(14, 44, 66, 0.92)");
+          g.beginPath();
+          g.roundRect(tx, ty, tag_w, tag_h, 2.5);
+          g.fill();
+          g.strokeStyle("rgba(92, 212, 252, 0.95)");
+          g.lineWidth(1.0);
+          g.beginPath();
+          g.roundRect(tx, ty, tag_w, tag_h, 2.5);
+          g.stroke();
+          g.font("700 7.5px ui-monospace, monospace");
+          g.textAlign("center");
+          g.fillStyle("rgba(176, 236, 255, 0.98)");
+          g.fillText("[INSURED]", tx + tag_w * 0.5, ty + tag_h * 0.5 + 0.5);
+          g.textAlign("left");
+        }
+
+        if (hovered) {
+          hovered_idx = idx;
+          hovered_tooltip = parcel.subject + " (" + parcel.sender + ") | LMB: CLAIM PARCEL";
+        }
+      }
+    } else {
+      // BACKPACK (tab 0) and STASH (tab 1) 5x4 grid cells.
+      const auto& active_cells = (active_tab == 1) ? s.stash_cells : s.backpack_cells;
+      if (static_cast<std::size_t>(idx) < active_cells.size()) {
+        const HudInventoryCell& cell = active_cells[static_cast<std::size_t>(idx)];
+
+        int sr = kAmberR;
+        int sg = kAmberG;
+        int sb = kAmberB;
+        switch (cell.category) {
+          case 0:
+            sr = kAmberR;
+            sg = kAmberG;
+            sb = kAmberB;
+            break;
+          case 1:
+            sr = kBlueR;
+            sg = kBlueG;
+            sb = kBlueB;
+            break;
+          case 2:
+            sr = 94;
+            sg = 188;
+            sb = 126;
+            break;
+          case 3:
+            sr = 112;
+            sg = 172;
+            sb = 188;
+            break;
+          case 4:
+            sr = 228;
+            sg = 202;
+            sb = 102;
+            break;
+          default:
+            break;
+        }
+
+        g.fillStyle(rgbaCss(sr, sg, sb, 0.92));
+        g.beginPath();
+        g.roundRect(cx + 2.0, cy + 2.0, 3.5, cell_h - 4.0, 1.5);
+        g.fill();
+
+        bool drew_icon = false;
+        if (!cell.icon_key.empty() && cell_w >= 44.0) {
+          const auto it = icons.find(cell.icon_key);
+          if (it != icons.end() && it->second) {
+            const double avail_h = std::max(16.0, cell_h - 24.0);
+            const double icon_sz =
+                std::clamp(std::min(cell_w * 0.54, avail_h), 18.0, 40.0);
+            const double ix = cx + (cell_w - icon_sz) * 0.5;
+            const double iy = cy + 14.0 + std::max(0.0, (avail_h - icon_sz) * 0.35);
+            g.drawImage(it->second, ix, iy, icon_sz, icon_sz);
+            drew_icon = true;
+          }
+        }
+
+        if (cell.equipped) {
+          const double eq_w = 22.0;
+          const double eq_h = 13.0;
+          const double eq_x = cx + cell_w - eq_w - 3.5;
+          const double eq_y = cy + 3.5;
+          g.fillStyle("rgba(18, 56, 36, 0.94)");
+          g.beginPath();
+          g.roundRect(eq_x, eq_y, eq_w, eq_h, 2.5);
+          g.fill();
+          g.strokeStyle("rgba(86, 224, 148, 0.96)");
+          g.lineWidth(1.0);
+          g.beginPath();
+          g.roundRect(eq_x, eq_y, eq_w, eq_h, 2.5);
+          g.stroke();
+          g.font("700 8px ui-monospace, monospace");
+          g.textAlign("center");
+          g.textBaseline("middle");
+          g.fillStyle("rgba(174, 252, 210, 0.98)");
+          g.fillText("EQ", eq_x + eq_w * 0.5, eq_y + eq_h * 0.5 + 0.5);
+        }
+
+        char font_buf[64];
+        std::snprintf(font_buf, sizeof(font_buf),
+                      "700 %.1fpx ui-monospace, monospace", cell_font_size);
+        g.font(std::string(font_buf));
+        g.textAlign("left");
+        g.textBaseline("middle");
+        g.fillStyle(rgbaCss(kTextR, kTextG, kTextB, 0.96));
+        g.fillText(cell.label, cx + 8.0, cy + 10.5, cell_w - 12.0);
+
         char qty_buf[24];
         std::snprintf(qty_buf, sizeof(qty_buf), "x%u",
                       static_cast<unsigned>(cell.quantity));
-        g.font("700 8px ui-monospace, monospace");
-        g.fillStyle(rgbaCss(kAmberR, kAmberG, kAmberB, 0.96));
+        g.font(drew_icon ? "700 8px ui-monospace, monospace"
+                         : "600 8px ui-monospace, monospace");
+        g.fillStyle(drew_icon ? rgbaCss(kAmberR, kAmberG, kAmberB, 0.96)
+                              : rgbaCss(kMutedR, kMutedG, kMutedB, 0.92));
         g.fillText(qty_buf, cx + 8.0, cy + cell_h - 9.0);
-      }
 
-      if (cell.value_credits > 0u) {
-        g.textAlign("right");
-        g.fillStyle(rgbaCss(kAmberR, kAmberG, kAmberB, 0.95));
-        g.fillText(std::to_string(cell.value_credits) + " CR",
-                   cx + cell_w - 5.0, cy + cell_h - 9.0);
+        if (cell.value_credits > 0u) {
+          g.textAlign("right");
+          g.fillStyle(rgbaCss(kAmberR, kAmberG, kAmberB, 0.95));
+          g.fillText(std::to_string(cell.value_credits) + " CR", cx + cell_w - 5.0,
+                     cy + cell_h - 9.0);
+        }
+        g.textAlign("left");
+
+        if (hovered) {
+          hovered_idx = idx;
+          hovered_tooltip =
+              cell.label + " (x" + std::to_string(cell.quantity) + ") | " +
+              ((active_tab == 1) ? "LMB: WITHDRAW TO PACK" : "LMB: USE/EQUIP/SELL");
+        }
       }
-      g.textAlign("left");
     }
   }
 
-  // Footer controls hint inside modal.
-  const double foot_y = my + mh - 12.0;
+  // Bottom utility action bar inside the modal: CLEAN / REPAIR / INSURE / SEND MAIL.
+  auto drawActionButton = [&](const HudRect& r,
+                              const std::string& label,
+                              bool enabled,
+                              int accent_r,
+                              int accent_g,
+                              int accent_b) {
+    g.fillStyle(enabled ? rgbaCss(accent_r, accent_g, accent_b, 0.20)
+                        : "rgba(24, 28, 24, 0.72)");
+    g.beginPath();
+    g.roundRect(r.x, r.y, r.w, r.h, 4.0);
+    g.fill();
+    g.strokeStyle(enabled ? rgbaCss(accent_r, accent_g, accent_b, 0.88)
+                          : "rgba(96, 108, 88, 0.45)");
+    g.lineWidth(1.2);
+    g.beginPath();
+    g.roundRect(r.x, r.y, r.w, r.h, 4.0);
+    g.stroke();
+    g.font("700 9px ui-monospace, monospace");
+    g.textAlign("center");
+    g.textBaseline("middle");
+    g.fillStyle(enabled ? rgbaCss(kTextR, kTextG, kTextB, 0.98)
+                        : rgbaCss(140, 148, 132, 0.78));
+    g.fillText(label, r.x + r.w * 0.5, r.y + r.h * 0.5 + 0.5, r.w - 8.0);
+  };
+
+  drawActionButton(layout.btn_clean_weapon,
+                   "CLEAN " + std::to_string(s.clean_cost_credits) + " CR", true,
+                   kAmberR, kAmberG, kAmberB);
+  if (s.in_safe_zone) {
+    drawActionButton(layout.btn_repair_weapon,
+                     "REPAIR " + std::to_string(s.repair_cost_credits) + " CR", true,
+                     kBlueR, kBlueG, kBlueB);
+  } else {
+    drawActionButton(layout.btn_repair_weapon, "REPAIR SAFE ZONE LOCK", false,
+                     128, 138, 122);
+  }
+  drawActionButton(layout.btn_insure_gear,
+                   s.gear_insured ? "INSURED" : "INSURE GEAR",
+                   !s.gear_insured, 86, 212, 146);
+  drawActionButton(layout.btn_send_parcel, "SEND MAIL", true, kAmberR, kAmberG,
+                   kAmberB);
+
+  // Footer tooltip / controls hint inside modal.
+  const double foot_y = my + mh - 13.0;
   g.font("600 9px ui-monospace, monospace");
   g.textAlign("center");
   g.textBaseline("middle");
-  g.fillStyle(rgbaCss(kMutedR, kMutedG, kMutedB, 0.94));
-  g.fillText("LMB: Use/Equip/Bank  |  RMB: Drop  |  [TAB / I] Close",
-             mx + mw * 0.5, foot_y);
+  if (hovered_idx >= 0) {
+    g.fillStyle(rgbaCss(246, 226, 166, 0.98));
+    g.fillText(hovered_tooltip, mx + mw * 0.5, foot_y, mw - 24.0);
+  } else {
+    g.fillStyle(rgbaCss(kMutedR, kMutedG, kMutedB, 0.94));
+    g.fillText("TAB/I CLOSE  |  LMB: USE/STASH/BUY/CLAIM  |  RMB: DROP",
+               mx + mw * 0.5, foot_y, mw - 24.0);
+  }
   g.textAlign("left");
 }
 
@@ -2098,6 +2533,11 @@ void CombatHudRenderer::paint(const CombatHudState& state) {
   g.clearRect(0.0, 0.0, static_cast<double>(width_), static_cast<double>(height_));
   g.lineJoin("round");
 
+  // NVG green phosphor overlay drawn FIRST so all HUD text stays crisp on top.
+  if (state.nvg_enabled) {
+    drawNvgOverlay(g, width_, height_);
+  }
+
   // Screen-space FX layers behind UI panels.
   drawScreenEffects(g, state, width_, height_);
 
@@ -2110,8 +2550,10 @@ void CombatHudRenderer::paint(const CombatHudState& state) {
   drawHitMarker(g, state, width_, height_);
   drawDamageIndicators(g, state, width_, height_);
   drawConsumableProgressBar(g, state, width_, height_);
+  drawInteractPrompt(g, state, width_, height_);
 
   // Tactical Survival MMO HUD panels.
+  drawTopTacticalTelemetry(g, state, width_);
   drawCompassAndObjective(g, state, width_);
   if (state.in_safe_zone) {
     drawSafeZoneBadge(g, state, width_);
@@ -2123,6 +2565,11 @@ void CombatHudRenderer::paint(const CombatHudState& state) {
   drawWeaponPanel(g, state, width_, height_);
   if (state.weapon_jammed) {
     drawWeaponJammedBanner(g, state, width_, height_);
+  }
+
+  // Downed / bleedout overlay.
+  if (state.player_downed && !state.player_dead) {
+    drawDownedOverlay(g, state, width_, height_);
   }
 
   // Toggleable Grid Inventory & Stash modal.
@@ -2250,16 +2697,19 @@ InventoryModalLayout computeInventoryModalLayout(int view_w, int view_h) noexcep
   InventoryModalLayout layout{};
   const double fw = static_cast<double>(std::max(0, view_w));
   const double fh = static_cast<double>(std::max(0, view_h));
+  const bool narrow = (fw < 700.0);
 
-  const double mw = std::max(280.0, fw * 0.62);
-  const double mh = std::max(200.0, fh * 0.62);
+  const double mw = std::min(std::max(300.0, fw - 20.0),
+                             std::max(320.0, fw * (narrow ? 0.94 : 0.76)));
+  const double mh = std::min(std::max(260.0, fh - 20.0),
+                             std::max(320.0, fh * (narrow ? 0.86 : 0.80)));
   const double mx = (fw - mw) * 0.5;
   const double my = (fh - mh) * 0.5;
   layout.modal = HudRect{mx, my, mw, mh};
 
-  const double header_h = std::max(24.0, mh * 0.09);
+  const double header_h = std::max(26.0, std::min(38.0, mh * 0.075));
   const double close_w = 68.0;
-  const double close_h = 18.0;
+  const double close_h = 20.0;
   layout.close_button = HudRect{
       mx + mw - close_w - 10.0,
       my + (header_h - close_h) * 0.5,
@@ -2267,35 +2717,46 @@ InventoryModalLayout computeInventoryModalLayout(int view_w, int view_h) noexcep
       close_h,
   };
 
-  const double body_y = my + header_h + 10.0;
-  const double body_h = mh - header_h - 16.0;
-  const double pad = 14.0;
-  const double split_x = mx + mw * 0.42;
-  const double right_x = split_x + 8.0;
-  const double right_w = mx + mw - pad - right_x;
+  const double pad_x = 12.0;
+  const double inner_w = std::max(120.0, mw - pad_x * 2.0);
 
-  // Tab buttons for [BACKPACK] and [STASH].
-  const double tab_y = body_y + 2.0;
-  const double tab_h = 19.0;
-  layout.tab_backpack = HudRect{right_x, tab_y, 106.0, tab_h};
-  layout.tab_stash = HudRect{right_x + 112.0, tab_y, 86.0, tab_h};
+  // Four header tabs side-by-side: BACKPACK / STASH / TRADER / MAIL.
+  const double tab_y = my + header_h + 8.0;
+  const double tab_h = std::clamp(mh * 0.045, 22.0, 28.0);
+  const double tab_gap = 6.0;
+  const double tab_w = std::max(40.0, (inner_w - tab_gap * 3.0) / 4.0);
+  layout.tab_backpack = HudRect{mx + pad_x, tab_y, tab_w, tab_h};
+  layout.tab_stash = HudRect{mx + pad_x + (tab_w + tab_gap), tab_y, tab_w, tab_h};
+  layout.tab_trader = HudRect{mx + pad_x + (tab_w + tab_gap) * 2.0, tab_y, tab_w, tab_h};
+  layout.tab_mail = HudRect{mx + pad_x + (tab_w + tab_gap) * 3.0, tab_y, tab_w, tab_h};
 
-  // 5x4 Grid Inventory cells.
-  const double grid_top = body_y + 26.0;
-  const double footer_h = 20.0;
-  const double grid_h = std::max(80.0, body_h - 26.0 - footer_h);
+  // Bottom utility action bar: CLEAN / REPAIR / INSURE / SEND MAIL.
+  const double footer_h = 22.0;
+  const double btn_h = 28.0;
+  const double btn_gap = 8.0;
+  const double btn_y = my + mh - footer_h - btn_h - 6.0;
+  const double btn_w = std::max(48.0, (inner_w - btn_gap * 3.0) / 4.0);
+  layout.btn_clean_weapon = HudRect{mx + pad_x, btn_y, btn_w, btn_h};
+  layout.btn_repair_weapon = HudRect{mx + pad_x + (btn_w + btn_gap), btn_y, btn_w, btn_h};
+  layout.btn_insure_gear = HudRect{mx + pad_x + (btn_w + btn_gap) * 2.0, btn_y, btn_w, btn_h};
+  layout.btn_send_parcel = HudRect{mx + pad_x + (btn_w + btn_gap) * 3.0, btn_y, btn_w, btn_h};
+
+  // 5x4 Grid cleanly between header tabs and bottom action bar.
+  const double grid_top = tab_y + tab_h + 10.0;
+  const double grid_bottom = btn_y - 10.0;
+  const double grid_h = std::max(100.0, grid_bottom - grid_top);
   constexpr int kCols = 5;
   constexpr int kRows = 4;
-  const double cell_gap = 4.0;
-  const double cell_w = (right_w - cell_gap * static_cast<double>(kCols - 1)) /
-                        static_cast<double>(kCols);
-  const double cell_h = (grid_h - cell_gap * static_cast<double>(kRows - 1)) /
-                        static_cast<double>(kRows);
+  const double cell_gap = 6.0;
+  const double cell_w = std::max(20.0, (inner_w - cell_gap * static_cast<double>(kCols - 1)) /
+                                           static_cast<double>(kCols));
+  const double cell_h = std::max(20.0, (grid_h - cell_gap * static_cast<double>(kRows - 1)) /
+                                           static_cast<double>(kRows));
 
   for (int idx = 0; idx < kCols * kRows; ++idx) {
     const int col = idx % kCols;
     const int row = idx / kCols;
-    const double cx = right_x + static_cast<double>(col) * (cell_w + cell_gap);
+    const double cx = mx + pad_x + static_cast<double>(col) * (cell_w + cell_gap);
     const double cy = grid_top + static_cast<double>(row) * (cell_h + cell_gap);
     layout.grid_cells[idx] = HudRect{cx, cy, cell_w, cell_h};
   }

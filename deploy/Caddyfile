@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Caddy v2 reverse proxy for Shooter MMO WSS crossplay and ClusterOps dashboard.
+#
+# Terminates TLS/WSS so HTTPS-hosted WebAssembly clients (for example, GitHub Pages)
+# can connect without mixed-content blocking via wss://<domain>/ws.
+#
+# COOP/COEP note:
+# If a future browser deployment requires SharedArrayBuffer or cross-origin
+# isolation for pthreads, enable these headers inside the site block below:
+#   header Cross-Origin-Opener-Policy "same-origin"
+#   header Cross-Origin-Embedder-Policy "require-corp"
+
+{$DOMAIN:localhost} {
+    # Binary WebSocket crossplay bridge -> sh_router:27016
+    @ws path /ws /ws/
+    handle @ws {
+        reverse_proxy sh_router:27016
+    }
+
+    # ClusterOps live dashboard mounted under /ops/
+    handle /ops {
+        redir /ops/ 308
+    }
+    handle_path /ops/* {
+        reverse_proxy sh_router:8088
+    }
+
+    # Relative /api/state polls issued by the dashboard HTML
+    handle /api/state {
+        reverse_proxy sh_router:8088
+    }
+
+    # Everything else returns 404
+    handle {
+        respond "Not Found" 404
+    }
+
+    encode zstd gzip
+}
