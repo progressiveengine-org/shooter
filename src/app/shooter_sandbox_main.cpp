@@ -3299,6 +3299,10 @@ int main(int argc, char** argv) {
     fs::sdl::close();
     return 1;
   }
+  app->renderer.toneMapping = true;
+  app->renderer.toneMappingExposure = 0.85;
+  app->renderer.shadowMap.enabled = true;
+  app->renderer.shadowMap.every = 2;
   app->resizeRenderer();
   app->initLoadAssets();
 

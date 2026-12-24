@@ -4433,7 +4433,33 @@ struct WebShooterApp {
     g.roundRect(mx, my, mw, mh, 8.0);
     g.stroke();
 
-    // Clickable modal header tabs: [BACKPACK] / [STASH] / [CLOSE]
+    // Modal top header strip (left of [CLOSE], strictly above the 4 header tabs).
+    const double header_mid_y = layout.close_button.y + layout.close_button.h * 0.5 + 0.5;
+    g.textAlign("left");
+    g.textBaseline("middle");
+    g.font("700 11px ui-monospace, monospace");
+    g.fillStyle("rgba(244, 214, 130, 0.98)");
+    g.fillText("TACTICAL INVENTORY / MARKET / MAIL", mx + 14.0, header_mid_y);
+    if (mw >= 560.0) {
+      char hdr_buf[160];
+      std::snprintf(hdr_buf,
+                    sizeof(hdr_buf),
+                    "WALLET %u CR | STASH %u CR | %.1f/%.0fkg | %s | Z%dM | COND %d%%",
+                    static_cast<unsigned>(wallet_credits),
+                    static_cast<unsigned>(stash_credits),
+                    hud_state.carry_weight_kg,
+                    hud_state.max_carry_weight_kg,
+                    hud_state.ammo_type_label.c_str(),
+                    static_cast<int>(std::lround(hud_state.zeroing_m)),
+                    static_cast<int>(std::lround(hud_state.weapon_condition * 100.0)));
+      g.font("600 9.5px ui-monospace, monospace");
+      g.textAlign("right");
+      g.fillStyle(hud_state.in_safe_zone ? "rgba(132, 232, 180, 0.96)"
+                                         : "rgba(216, 198, 140, 0.92)");
+      g.fillText(hdr_buf, layout.close_button.x - 12.0, header_mid_y);
+    }
+
+    // Clickable modal header tabs: [BACKPACK] / [STASH] / [TRADER] / [MAIL] / [CLOSE]
     g.font("700 12px ui-monospace, monospace");
     g.textBaseline("middle");
     g.textAlign("center");
@@ -4523,104 +4549,12 @@ struct WebShooterApp {
     g.strokeStyle("rgba(116, 134, 102, 0.35)");
     g.lineWidth(1.0);
     g.beginPath();
-    g.moveTo(mx + 12.0, my + 44.0);
-    g.lineTo(mx + mw - 12.0, my + 44.0);
+    const double sep_y = layout.tab_backpack.y - 4.0;
+    g.moveTo(mx + 12.0, sep_y);
+    g.lineTo(mx + mw - 12.0, sep_y);
     g.stroke();
 
-    // Equipped gear & stash summary column
-    const double left_w = 190.0;
-    const double lx = mx + 18.0;
-    double ly = my + 64.0;
-    g.font("700 10px ui-monospace, monospace");
-    g.textAlign("left");
-    g.fillStyle("rgba(216, 169, 72, 0.95)");
-    g.fillText("EQUIPPED LOADOUT", lx, ly);
-    ly += 18.0;
-
-    g.font("600 10px ui-monospace, monospace");
-    g.fillStyle("rgba(220, 228, 210, 0.92)");
-    g.fillText("PRIMARY: " + fitTextLabel(hud_state.weapon_name, 17u), lx, ly);
-    ly += 15.0;
-    g.fillText("CALIBER: " + hud_state.caliber_label, lx, ly);
-    ly += 15.0;
-    g.fillText("PLATES: " + std::to_string(hud_state.armor_plates) +
-                   "  MEDKIT: " + std::to_string(hud_state.medkits),
-               lx, ly);
-    ly += 15.0;
-    g.fillText("FRAG: " + std::to_string(frag_grenades) +
-                   "  SMOKE: " + std::to_string(smoke_charges),
-               lx, ly);
-    ly += 15.0;
-    g.fillText("ATTACH: " + fitTextLabel(hud_state.attachment_summary, 16u), lx, ly);
-    ly += 22.0;
-
-    g.fillStyle("rgba(216, 169, 72, 0.95)");
-    g.font("700 10px ui-monospace, monospace");
-    g.fillText("PERSISTENT STASH", lx, ly);
-    ly += 18.0;
-    g.font("700 14px ui-monospace, monospace");
-    g.fillStyle("rgba(132, 232, 180, 0.98)");
-    g.fillText(std::to_string(stash_credits) + " CR", lx, ly);
-    ly += 18.0;
-    g.font("600 10px ui-monospace, monospace");
-    g.fillStyle("rgba(176, 192, 166, 0.90)");
-    g.fillText("RAID BAG: " + std::to_string(hud_state.backpack_credits) + " CR", lx, ly);
-    ly += 18.0;
-    g.fillStyle(hud_state.in_safe_zone ? "rgba(118, 236, 168, 0.98)"
-                                       : "rgba(216, 169, 72, 0.88)");
-    g.fillText(hud_state.in_safe_zone ? "SAFE ZONE: BANKING ON"
-                                      : "LEAVE SAFE ZONE TO BANK",
-               lx, ly);
-    ly += 15.0;
-    g.fillStyle("rgba(244, 214, 130, 0.98)");
-    g.fillText("WALLET: " + std::to_string(wallet_credits) + " CR",
-               lx, ly);
-    ly += 14.0;
-    g.fillStyle(rgbaCss(190, 214, 230, 0.94));
-    g.fillText(hud_state.ammo_type_label + " | ZERO " +
-                   std::to_string(static_cast<int>(std::lround(hud_state.zeroing_m))) + "M | " +
-                   (hud_state.flashlight_on ? "LIGHT" : "DARK") + " | " +
-                   (hud_state.nvg_enabled ? "NVG" : "DAY"),
-               lx, ly);
-    ly += 14.0;
-    g.fillStyle(rgbaCss(156, 174, 146, 0.92));
-    g.fillText("TIME: " + hud_state.time_of_day_label + " | SPK " +
-                   std::to_string(static_cast<int>(std::lround(hud_state.weapon_condition * 100.0))) +
-                   "%",
-               lx, ly);
-
-    // Carry weight bar (kg / max kg)
-    const double wy = my + mh - 46.0;
-    g.fillStyle("rgba(220, 228, 210, 0.92)");
-    g.font("700 10px ui-monospace, monospace");
-    g.fillText("LOAD", lx, wy - 4.0);
-    char wt_buf[64];
-    std::snprintf(wt_buf,
-                  sizeof(wt_buf),
-                  "%.1f / %.1f kg",
-                  hud_state.carry_weight_kg,
-                  hud_state.max_carry_weight_kg);
-    g.textAlign("right");
-    g.fillStyle("rgba(232, 204, 128, 0.96)");
-    g.fillText(wt_buf, lx + left_w - 6.0, wy - 4.0);
-    g.textAlign("left");
-
-    const double wfrac =
-        hud_state.max_carry_weight_kg > 0.01
-            ? std::clamp(hud_state.carry_weight_kg / hud_state.max_carry_weight_kg, 0.0, 1.0)
-            : 0.0;
-    g.fillStyle("rgba(255, 255, 255, 0.12)");
-    g.beginPath();
-    g.roundRect(lx, wy + 4.0, left_w - 6.0, 8.0, 3.0);
-    g.fill();
-    if (wfrac > 0.0) {
-      g.fillStyle(wfrac > 0.85 ? "rgba(240, 76, 72, 0.95)" : "rgba(216, 169, 72, 0.95)");
-      g.beginPath();
-      g.roundRect(lx, wy + 4.0, std::max(2.0, (left_w - 6.0) * wfrac), 8.0, 3.0);
-      g.fill();
-    }
-
-    // Step 8 clickable action buttons in the left summary column.
+    // Step 8 clickable action buttons in the bottom modal bar.
     auto drawModalBtn = [&](const shooter::render::HudRect& r,
                             const std::string& label,
                             bool enabled) {
@@ -5499,6 +5433,12 @@ struct WebShooterApp {
       fs::plat::error("[shooter_web] Renderer::init() failed");
       return false;
     }
+
+    // Match DriveSim's ACES Filmic exposure and shadow map cadence for DayNightSky.
+    renderer.toneMapping = true;
+    renderer.toneMappingExposure = 0.85;
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.every = 2;
 
     renderer.setPixelRatio(std::clamp(fs::plat::devicePixelRatio(), 1.0, 2.0));
     resizeRenderer();
