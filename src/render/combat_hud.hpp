@@ -390,6 +390,18 @@ struct CombatHudState {
   std::vector<HudTraderOffer> hideout_offers;
   std::vector<HudTraderOffer> craft_market_offers;
 
+  // Step 14: Tactical Cover, Window Aperture Auto-Peek, Height-over-Bore & Blind-Fire.
+  bool cover_active = false;
+  bool cover_auto_peeking = false;
+  bool cover_braced = false;
+  bool blind_fire_active = false;
+  std::string cover_badge;
+  std::string cover_prompt;
+  bool bore_blocked = false;
+  double bore_block_screen_x = 0.0;
+  double bore_block_screen_y = 0.0;
+  double weapon_tuck_alpha = 0.0;
+
   HitMarkerKind hit_marker = HitMarkerKind::None;
   double hit_marker_timer_s = 0.0;
   std::vector<DamageIndicator> damage_indicators;

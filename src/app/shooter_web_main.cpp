@@ -38,6 +38,7 @@
 #include "engine/renderer.h"
 #include "engine/surface_fx.h"
 #include "engine/weather.h"
+#include "gameplay/cover_and_aperture.hpp"
 #include "gameplay/dev_sandbox_and_anim.hpp"
 #include "gameplay/economy_and_gunsmith.hpp"
 #include "gameplay/hideout_craft_market.hpp"
@@ -97,6 +98,14 @@ bool isEditorFenceObjectId(shooter::EntityId id) noexcept {
 bool isVaultFenceObjectId(shooter::EntityId id) noexcept {
   return id == kDevFenceObjectIdA || id == kDevFenceObjectIdB ||
          isEditorFenceObjectId(id);
+}
+
+// Step-14 tactical concrete window frames occupy object id band 9400..9999.
+constexpr shooter::EntityId kTacticalWindowBaseObjectId = 9400ULL;
+constexpr shooter::EntityId kTacticalWindowMaxObjectId = 9999ULL;
+
+bool isTacticalWindowObjectId(shooter::EntityId id) noexcept {
+  return id >= kTacticalWindowBaseObjectId && id <= kTacticalWindowMaxObjectId;
 }
 
 /** Split the Scenario Editor footer row into EXPORT JSON / IMPORT JSON halves. */
@@ -705,6 +714,12 @@ struct WebShooterApp {
   std::pair<double, double> tick_look_delta_{0.0, 0.0};
   double replay_look_dx = 0.0;
   double replay_look_dy = 0.0;
+
+  // Step 14 state: tactical cover detection, auto-peek, bore clearance & blind-fire.
+  shooter::gameplay::CoverApertureController cover_ctrl;
+  bool alt_key_down = false;
+  bool alt_blind_fire_used = false;
+  double blind_fire_kick_rad_ = 0.0;
 
   // Step 6 tactical survival state: snapshot interpolation, squad pings, utility, mod pack.
   shooter::net::SnapshotInterpolator interpolator;
@@ -1689,6 +1704,8 @@ struct WebShooterApp {
     setupStep12Systems(spawn_pos);
     // Step 13: respawn ceiling lights, ALPHA-2, contract anchors and LOD chunks.
     setupStep13Systems(spawn_pos);
+    // Step 14: spawn fortified tactical concrete window frames and sync BVH + scene.
+    setupStep14CoverWindows(spawn_pos);
 
     squadmate_state = shooter::CharacterProxyState{};
     squadmate_state.entity_id = squadmate_entity_id;
@@ -1804,6 +1821,8 @@ struct WebShooterApp {
     setupStep12Systems(spawn_pos);
     // Step 13: respawn ceiling lights, ALPHA-2, contract anchors and LOD chunks.
     setupStep13Systems(spawn_pos);
+    // Step 14: spawn fortified tactical concrete window frames and sync BVH + scene.
+    setupStep14CoverWindows(spawn_pos);
 
     squadmate_state = shooter::CharacterProxyState{};
     squadmate_state.entity_id = squadmate_entity_id;
@@ -1970,6 +1989,25 @@ struct WebShooterApp {
       case ScenarioPropKind::AirdropPad: {
         airdrop_pad_pos = placed.position;
         pushRaidBanner("[RAID] AIRDROP PAD MARKED - PRESS F8");
+        break;
+      }
+      case ScenarioPropKind::TacticalWindow: {
+        shooter::gameplay::TacticalWindowProp win{};
+        win.center = placed.position;
+        win.yaw_rad = placed.yaw_rad;
+        win.width_m = 2.6;
+        win.aperture_width_m = 1.25;
+        win.sill_height_m = 1.05;
+        win.aperture_height_m = 1.05;
+        win.wall_height_m = 2.65;
+        win.thickness_m = 0.24;
+        win.has_glass = true;
+        win.glass_broken = false;
+        std::vector<shooter::spatial::Triangle> tris = bvh.triangles();
+        tris.reserve(tris.size() + 96u);
+        (void)cover_ctrl.addTacticalWindow(win, &tris, &director);
+        bvh.build(std::move(tris));
+        pe_scene.syncTacticalWindows(cover_ctrl.windows());
         break;
       }
       default:
@@ -2966,7 +3004,7 @@ struct WebShooterApp {
       map_editor.cycleBrush();
     } else {
       const int cur = static_cast<int>(map_editor.activeBrush());
-      const int next = ((cur + delta) % 11 + 11) % 11;
+      const int next = ((cur + delta) % 12 + 12) % 12;
       map_editor.setBrush(static_cast<shooter::gameplay::ScenarioPropKind>(next));
     }
     hud_state.pushKillFeed(std::string("[EDITOR] BRUSH: ") +
@@ -3354,6 +3392,9 @@ struct WebShooterApp {
     ctrl_tap_time_s = -10.0;
     footstep_travel_m = 0.0;
     mag_check_hold_s = 0.0;
+    alt_key_down = false;
+    alt_blind_fire_used = false;
+    blind_fire_kick_rad_ = 0.0;
 
     // PBR rain-wetness registration for every opaque concrete/metal world surface.
     const std::size_t wet_surfaces = pe_scene.initWetnessSurfaces(true);
@@ -3562,6 +3603,63 @@ struct WebShooterApp {
                   std::to_string(gadgets.lights().size()) + " lod_chunks=" +
                   std::to_string(lod_chunks) + " servers=" +
                   std::to_string(squad_contracts.serverBrowser().size()));
+  }
+
+  /** Builds the Step-14 fortified concrete window frames into BVH and 3D scene. */
+  void setupStep14CoverWindows(const shooter::Vec3& spawn_pos) {
+    std::vector<shooter::spatial::Triangle> tris;
+    tris.reserve(bvh.triangles().size() + 256u);
+    for (const auto& tri : bvh.triangles()) {
+      if (!isTacticalWindowObjectId(tri.object_id)) {
+        tris.push_back(tri);
+      }
+    }
+    cover_ctrl.reset();
+    std::vector<double> floor_ys;
+    floor_ys.push_back(spawn_pos.y);
+    for (double fy : arena_floor_ys) {
+      if (std::abs(fy - spawn_pos.y) > 0.5) {
+        floor_ys.push_back(fy);
+      }
+    }
+    std::sort(floor_ys.begin(), floor_ys.end());
+    cover_ctrl.spawnDefaultTacticalWindows(spawn_pos, floor_ys, tris, &director);
+    bvh.build(std::move(tris));
+    pe_scene.syncTacticalWindows(cover_ctrl.windows());
+    fs::plat::log("[shooter_web] step14 cover windows=" +
+                  std::to_string(cover_ctrl.windows().size()));
+  }
+
+  /** Advances Step-14 cover probing, context auto-peek, bore clearance & blind-fire. */
+  void stepStep14Cover(double dt_s, bool ws_live) {
+    (void)ws_live;
+    shooter::CharacterProxyState ch = currentCharacterCopy();
+    const shooter::weapons::WeaponState ws = activeLocalWeaponState();
+    const double stance_eye_h =
+        (ch.stance == shooter::Stance::Crouching)
+            ? 1.15
+            : ((ch.stance == shooter::Stance::Prone) ? 0.45 : 1.62);
+    const shooter::Vec3 base_eye_pos{
+        ch.position.x, ch.position.y + stance_eye_h, ch.position.z};
+    const shooter::Vec3 aim_dir = shooter::lookDirection(
+        static_cast<double>(yaw_rad),
+        static_cast<double>(pitch_rad) + zeroing_pitch_offset_rad);
+    const bool ads_held = action_map.isDown("ads");
+    const bool lmb_down = action_map.isDown("fire");
+    const bool blind_fire_held =
+        alt_key_down && lmb_down && cover_ctrl.state().in_cover;
+    cover_ctrl.step(dt_s,
+                    ch,
+                    base_eye_pos,
+                    aim_dir,
+                    ws.weapon_id,
+                    ads_held,
+                    blind_fire_held,
+                    bvh);
+    if (cover_ctrl.state().blind_fire_active) {
+      alt_blind_fire_used = true;
+    }
+    cover_ctrl.syncWindowGlassState(director);
   }
 
   /** Pushes the live hideout / craft / market rows into the 7-tab modal grid. */
@@ -5431,8 +5529,9 @@ struct WebShooterApp {
           }
           ctrl_tap_time_s = sim_time_s;
         }
-        // Step 12: Alt / semicolon braces the weapon on a ledge or bipod (-65% recoil).
-        if (ev.code == "AltLeft" || ev.code == "AltRight" || ev.code == "Semicolon") {
+        // Step 14 + Step 12: AltLeft tracks blind-fire hold; short release toggles bipod mount.
+        // AltRight / Semicolon still toggle weapon mount immediately.
+        if (ev.code == "AltRight" || ev.code == "Semicolon") {
           const shooter::CharacterProxyState ch = currentCharacterCopy();
           if (tactical_move.toggleWeaponMount(ch, bvh)) {
             hud_state.pushKillFeed(tactical_move.state().weapon_mounted
@@ -5442,6 +5541,12 @@ struct WebShooterApp {
           } else {
             hud_state.pushKillFeed("[MOUNT] NO LEDGE OR PARAPET IN REACH");
           }
+          ev.preventDefault();
+          return;
+        }
+        if (ev.code == "AltLeft") {
+          alt_key_down = true;
+          alt_blind_fire_used = false;
           ev.preventDefault();
           return;
         }
@@ -5625,9 +5730,25 @@ struct WebShooterApp {
       if (isTextInputFocused()) {
         e_key_down = false;
         e_lean_hold_s = 0.0;
+        alt_key_down = false;
+        alt_blind_fire_used = false;
         return;
       }
-      if (ev.code == "Space") {
+      if (ev.code == "AltLeft") {
+        alt_key_down = false;
+        if (!alt_blind_fire_used) {
+          const shooter::CharacterProxyState ch = currentCharacterCopy();
+          if (tactical_move.toggleWeaponMount(ch, bvh)) {
+            hud_state.pushKillFeed(tactical_move.state().weapon_mounted
+                                       ? "[MOUNT] WEAPON BRACED - RECOIL -65%"
+                                       : "[MOUNT] WEAPON LOWERED");
+            playSfxTone("ui_click");
+          } else {
+            hud_state.pushKillFeed("[MOUNT] NO LEDGE OR PARAPET IN REACH");
+          }
+        }
+        alt_blind_fire_used = false;
+      } else if (ev.code == "Space") {
         space_vault_suppress = false;
       } else if (ev.code == "ArrowLeft") {
         orbit_key_left = false;
@@ -5821,6 +5942,8 @@ struct WebShooterApp {
       lean_left_key = false;
       e_key_down = false;
       e_lean_hold_s = 0.0;
+      alt_key_down = false;
+      alt_blind_fire_used = false;
       tactical_move.setLeanTarget(0.0);
     });
     fs::dom::document().on("pointerlockchange", [this](fs::dom::Event&) {
@@ -5829,6 +5952,8 @@ struct WebShooterApp {
         lean_left_key = false;
         e_key_down = false;
         e_lean_hold_s = 0.0;
+        alt_key_down = false;
+        alt_blind_fire_used = false;
         tactical_move.setLeanTarget(0.0);
       }
     });
@@ -6517,6 +6642,7 @@ struct WebShooterApp {
       e_lean_hold_s += dt_s;
     }
     stepTacticalMovement(dt_s, ws_live);
+    stepStep14Cover(dt_s, ws_live);
     if (mag_check_hold_s > 0.0) {
       mag_check_hold_s = std::max(0.0, mag_check_hold_s - dt_s);
     }
@@ -7102,24 +7228,53 @@ struct WebShooterApp {
           local_pos.z};
       const shooter::Vec3 fwd = shooter::lookDirection(
           static_cast<double>(yaw_rad), static_cast<double>(pitch_rad));
+      const shooter::Vec3 aim_dir = shooter::lookDirection(
+          static_cast<double>(yaw_rad),
+          static_cast<double>(pitch_rad) + zeroing_pitch_offset_rad);
+      const shooter::Vec3 right_dir{std::cos(static_cast<double>(yaw_rad)),
+                                    0.0,
+                                    -std::sin(static_cast<double>(yaw_rad))};
+      const shooter::gameplay::CoverApertureCombatState& cst = cover_ctrl.state();
+      const double eff_recoil = std::min(tactical_move.state().mount_recoil_mult,
+                                         cst.recoil_mult);
       std::vector<shooter::net::ShotFiredNetEvent> local_shots;
       local_shots.reserve(server.lastTickShots().size());
+      std::vector<shooter::combat::TracerSegment> local_tracers = server.lastTickTracers();
       for (const auto& s : server.lastTickShots()) {
+        shooter::Vec3 muzzle_vis = s.muzzle_pos;
         if (s.shooter_id == local_player_id) {
+          const bool is_blind = cst.blind_fire_active;
           weapon_viewmodel.triggerShot(true);
+          if (is_blind) {
+            muzzle_vis = cover_ctrl.effectiveMuzzleOrigin(eye_pos, aim_dir, right_dir);
+            blind_fire_kick_rad_ =
+                std::min(0.13, blind_fire_kick_rad_ + 0.048);
+          } else {
+            blind_fire_kick_rad_ =
+                std::min(0.09, blind_fire_kick_rad_ + 0.014 * eff_recoil);
+          }
           // Step 13: every operator round sweeps the ceiling lights, armed
           // tripwire mines and the Killhouse plate course.
-          forwardLocalShotToStep13(s.muzzle_pos, s.dir);
+          forwardLocalShotToStep13(muzzle_vis, s.dir);
         }
         local_shots.push_back(shooter::net::ShotFiredNetEvent{
             .shooter_id = s.shooter_id,
             .weapon_id = s.weapon_id,
-            .muzzle_pos = s.muzzle_pos,
+            .muzzle_pos = muzzle_vis,
             .dir = s.dir,
         });
       }
+      if (cst.blind_fire_active) {
+        const shooter::Vec3 blind_muzzle =
+            cover_ctrl.effectiveMuzzleOrigin(eye_pos, aim_dir, right_dir);
+        for (auto& tr : local_tracers) {
+          if (shooter::distance(tr.start, eye_pos) < 1.6) {
+            tr.start = blind_muzzle;
+          }
+        }
+      }
       dispatchCombatEvents(local_shots,
-                           server.lastTickTracers(),
+                           local_tracers,
                            server.lastTickImpacts(),
                            server.lastTickDetonations(),
                            eye_pos,
@@ -10907,11 +11062,191 @@ struct WebShooterApp {
     }
   }
 
+  /**
+   * Step-14 HUD pass: Height-over-Bore "X BORE" obstruction marker,
+   * context cover indicator (directional chevron + status chips), and
+   * clean contextual bottom cover prompt yielding to interact/airdrop prompts.
+   */
+  void drawStep14Hud(fs::Ctx2D& g, int w, int h) {
+    const double fw = static_cast<double>(w);
+    const double fh = static_cast<double>(h);
+    const double cx = fw * 0.5;
+    const double cy = fh * 0.5;
+    const bool hide_gameplay =
+        gadgets.drone().active || gadgets.binoculars().active || replay_open ||
+        gunsmith_inspect.active || map_editor.isEnabled() ||
+        hud_state.inventory_open || hud_state.player_dead;
+    if (hide_gameplay) {
+      return;
+    }
+    const shooter::gameplay::CoverApertureCombatState& cst = cover_ctrl.state();
+
+    auto drawCoverChip = [&](double x,
+                             double y,
+                             const std::string& label,
+                             int r,
+                             int gr,
+                             int b,
+                             bool filled) {
+      g.font("700 8.5px ui-monospace, monospace");
+      const double tw = g.measureText(label).width;
+      const double chip_w = tw + 14.0;
+      const double chip_h = 16.0;
+      g.fillStyle(filled ? rgbaCss(r, gr, b, 0.30) : "rgba(12, 17, 14, 0.86)");
+      g.beginPath();
+      g.roundRect(x, y, chip_w, chip_h, 3.5);
+      g.fill();
+      g.strokeStyle(rgbaCss(r, gr, b, 0.90));
+      g.lineWidth(1.0);
+      g.beginPath();
+      g.roundRect(x, y, chip_w, chip_h, 3.5);
+      g.stroke();
+      g.textAlign("left");
+      g.textBaseline("middle");
+      g.fillStyle(rgbaCss(r, gr, b, 0.98));
+      g.fillText(label, x + 7.0, y + chip_h * 0.5 + 0.5);
+      return chip_w;
+    };
+
+    // 1) Height-over-Bore "X BORE BLOCKED" marker projected onto the sill/jamb.
+    if (cst.bore_blocked) {
+      double bx = 0.0;
+      double by = 0.0;
+      if (projectWorldToHud(cst.bore_block_point, bx, by)) {
+        const double pulse = 0.82 + 0.18 * std::sin(sim_time_s * 12.0);
+        const double r = 9.0;
+        g.fillStyle(rgbaCss(248, 140, 24, 0.24 * pulse));
+        g.beginPath();
+        g.moveTo(bx, by - r);
+        g.lineTo(bx + r, by);
+        g.lineTo(bx, by + r);
+        g.lineTo(bx - r, by);
+        g.closePath();
+        g.fill();
+        g.strokeStyle(rgbaCss(255, 168, 44, 0.98 * pulse));
+        g.lineWidth(1.8);
+        g.beginPath();
+        g.moveTo(bx, by - r);
+        g.lineTo(bx + r, by);
+        g.lineTo(bx, by + r);
+        g.lineTo(bx - r, by);
+        g.closePath();
+        g.stroke();
+
+        const double xr = 4.2;
+        g.strokeStyle(rgbaCss(255, 232, 170, 0.99));
+        g.lineWidth(1.9);
+        g.beginPath();
+        g.moveTo(bx - xr, by - xr);
+        g.lineTo(bx + xr, by + xr);
+        g.moveTo(bx + xr, by - xr);
+        g.lineTo(bx - xr, by + xr);
+        g.stroke();
+
+        g.font("700 8px ui-monospace, monospace");
+        g.textAlign("center");
+        g.textBaseline("bottom");
+        g.fillStyle(rgbaCss(255, 190, 86, 0.98));
+        g.fillText("BORE", bx, by - r - 2.0);
+        g.textAlign("left");
+      }
+    }
+
+    // 2) Context Cover Indicator around the reticle when in cover or blind-firing.
+    if (cst.in_cover || cst.blind_fire_active) {
+      // Directional arrow glyph near the reticle (^ / < / > / []).
+      const char* arrow = "";
+      std::string cover_chip;
+      switch (cst.cover_type) {
+        case shooter::gameplay::CoverApertureType::WindowSill:
+          arrow = "^";
+          cover_chip = "[WINDOW SILL]";
+          break;
+        case shooter::gameplay::CoverApertureType::LowCover:
+          arrow = "^";
+          cover_chip = "[LOW COVER]";
+          break;
+        case shooter::gameplay::CoverApertureType::CornerLeft:
+          arrow = "<";
+          cover_chip = "[CORNER L]";
+          break;
+        case shooter::gameplay::CoverApertureType::CornerRight:
+          arrow = ">";
+          cover_chip = "[CORNER R]";
+          break;
+        case shooter::gameplay::CoverApertureType::NarrowSlit:
+          arrow = "[]";
+          cover_chip = "[NARROW SLIT]";
+          break;
+        case shooter::gameplay::CoverApertureType::None:
+        default:
+          break;
+      }
+      if (arrow[0] != '\0') {
+        g.font("700 12px ui-monospace, monospace");
+        g.textAlign("center");
+        g.textBaseline("middle");
+        g.fillStyle("rgba(8, 12, 10, 0.72)");
+        g.fillText(arrow, cx + 42.0, cy - 22.0 + 1.0);
+        g.fillStyle(cst.blind_fire_active ? rgbaCss(248, 184, 72, 0.98)
+                                          : rgbaCss(112, 224, 246, 0.96));
+        g.fillText(arrow, cx + 42.0, cy - 22.0);
+        g.textAlign("left");
+      }
+
+      // Status chips row below the crosshair.
+      double bx = cx - 112.0;
+      const double by = cy + 30.0;
+      if (!cover_chip.empty()) {
+        bx += drawCoverChip(bx, by, cover_chip, 126, 214, 244, false) + 5.0;
+      }
+      if (cst.auto_peeking) {
+        bx += drawCoverChip(bx, by, "[AUTO-PEEK]", 96, 224, 244, true) + 5.0;
+      }
+      if (cst.cover_braced) {
+        bx += drawCoverChip(bx, by, "[BRACED -60%]", 86, 228, 148, true) + 5.0;
+      }
+      if (cst.blind_fire_active) {
+        bx += drawCoverChip(bx, by, "[BLIND-FIRE]", 248, 184, 72, true) + 5.0;
+      }
+      if (cst.weapon_tuck_alpha > 0.45) {
+        bx += drawCoverChip(bx, by, "[WALL TUCK]", 244, 146, 64, true) + 5.0;
+      }
+
+      // 3) Clean contextual bottom prompt yielding to interact / airdrop prompts.
+      if (hud_state.interact_prompt.empty() && !cst.auto_peeking &&
+          !cst.blind_fire_active && !cst.cover_prompt.empty()) {
+        const std::string prompt = cst.cover_prompt;
+        g.font("700 9px ui-monospace, monospace");
+        const double tw = g.measureText(prompt).width;
+        const double pw = std::min(fw - 24.0, tw + 20.0);
+        const double ph = 19.0;
+        const double px = (fw - pw) * 0.5;
+        const double py = cy + 96.0;
+        g.fillStyle("rgba(12, 18, 16, 0.86)");
+        g.beginPath();
+        g.roundRect(px, py, pw, ph, 4.0);
+        g.fill();
+        g.strokeStyle(rgbaCss(96, 212, 236, 0.88));
+        g.lineWidth(1.1);
+        g.beginPath();
+        g.roundRect(px, py, pw, ph, 4.0);
+        g.stroke();
+        g.textAlign("center");
+        g.textBaseline("middle");
+        g.fillStyle(rgbaCss(208, 242, 250, 0.98));
+        g.fillText(fitTextLabel(prompt, 52u), px + pw * 0.5, py + ph * 0.5 + 0.5);
+        g.textAlign("left");
+      }
+    }
+  }
+
   void drawCustomHud(fs::Ctx2D& g, int w, int h) {
     drawDevEspMarkers(g, w, h);
     drawStep11Hud(g, w, h);
     drawStep12Hud(g, w, h);
     drawStep13Hud(g, w, h);
+    drawStep14Hud(g, w, h);
     drawDevSandboxOverlay(g, w, h);
   }
 
@@ -11021,7 +11356,8 @@ struct WebShooterApp {
     const double base_spread =
         spec.spread_hip_base_rad * (1.0 - ws.ads_alpha) +
         spec.spread_ads_base_rad * ws.ads_alpha;
-    hud_state.effective_spread_rad = base_spread + ws.spread_bloom_rad;
+    hud_state.effective_spread_rad =
+        (base_spread + ws.spread_bloom_rad) * cover_ctrl.state().blind_fire_spread_mult;
     hud_state.is_networked_udp = ws_live;
     hud_state.rtt_ms = ws_live
                            ? std::clamp(ws_client->measuredRttMs(), 0.0, 9999.0)
@@ -11485,6 +11821,19 @@ struct WebShooterApp {
       hud_state.lod_visible_chunks = lod_visible_chunks;
     }
 
+    // Step 14: tactical cover, auto-peek, bore clearance and blind-fire telemetry.
+    {
+      const auto& cst = cover_ctrl.state();
+      hud_state.cover_active = cst.in_cover;
+      hud_state.cover_auto_peeking = cst.auto_peeking;
+      hud_state.cover_braced = cst.cover_braced;
+      hud_state.blind_fire_active = cst.blind_fire_active;
+      hud_state.cover_badge = cst.cover_badge;
+      hud_state.cover_prompt = cst.cover_prompt;
+      hud_state.bore_blocked = cst.bore_blocked;
+      hud_state.weapon_tuck_alpha = cst.weapon_tuck_alpha;
+    }
+
     hud_state.step(dt_s);
     paintHud();
   }
@@ -11709,12 +12058,21 @@ struct WebShooterApp {
         vm.laser_beam_length_m = lhit.hit ? std::clamp(lhit.t, 0.3, 80.0) : 60.0;
       }
       // Step 12: leaning off a parapet or bracing on it visibly steadies the gun.
+      // Step 14: cover bracing (-65% sway / -60% recoil) and blind-fire/tuck drive the weapon rig.
+      const double eff_recoil_mult = std::min(
+          tactical_move.state().mount_recoil_mult, cover_ctrl.state().recoil_mult);
       {
         const shooter::gameplay::TacticalMovementState& tst = tactical_move.state();
-        vm.sway_yaw_rad *= tst.mount_sway_mult;
-        vm.sway_pitch_rad *= tst.mount_sway_mult;
-        vm.look_lag_x *= tst.mount_sway_mult;
-        vm.look_lag_y *= tst.mount_sway_mult;
+        const shooter::gameplay::CoverApertureCombatState& cst = cover_ctrl.state();
+        const double eff_sway_mult = std::min(tst.mount_sway_mult, cst.sway_mult);
+        vm.sway_yaw_rad *= eff_sway_mult;
+        vm.sway_pitch_rad *= eff_sway_mult;
+        vm.look_lag_x *= eff_sway_mult;
+        vm.look_lag_y *= eff_sway_mult;
+        vm.wall_tuck_alpha = cst.weapon_tuck_alpha;
+        vm.blind_fire_active = cst.blind_fire_active;
+        vm.blind_fire_side = cst.blind_fire_side;
+        vm.cover_braced = cst.cover_braced;
         if (tst.sliding) {
           vm.move_speed_norm = std::max(vm.move_speed_norm, 0.85);
         }
@@ -11774,9 +12132,14 @@ struct WebShooterApp {
           tp.visible = true;
           tp.action_anim = action_anim.state();
           // Step 12: lean, slide and bipod flags drive the articulated rig pose.
+          // Step 14: cover blind-fire and sill peek feed the 3P pose.
+          const shooter::gameplay::CoverApertureCombatState& cst = cover_ctrl.state();
           tp.lean_amount = tactical_move.state().lean_amount;
           tp.sliding = tactical_move.state().sliding;
           tp.weapon_mounted = tactical_move.state().weapon_mounted;
+          tp.blind_fire_active = cst.blind_fire_active;
+          tp.blind_fire_side = cst.blind_fire_side;
+          tp.cover_peek_y_m = cst.peek_eye_offset.y;
           tp.carried_weapons = mount_loadout.entries();
           third_person_rig.update(tp, dt_s);
           third_person_sync_timer_s -= dt_s;
@@ -11786,13 +12149,15 @@ struct WebShooterApp {
           }
         } else {
           // Step 12: lean adds a lateral eye offset plus a camera Dutch roll.
+          // Step 14: cover auto-peek adds sill lift / corner shift and lean roll.
           const shooter::gameplay::TacticalMovementState& tst = tactical_move.state();
+          const shooter::gameplay::CoverApertureCombatState& cst = cover_ctrl.state();
           pe_scene.camera->rotation.order(fs::Euler::YXZ);
           pe_scene.camera->rotation.set(
               static_cast<double>(active_pred.localPredictedState().pitch_rad) +
-                  zeroing_pitch_offset_rad,
+                  zeroing_pitch_offset_rad + blind_fire_kick_rad_,
               static_cast<double>(active_pred.localPredictedState().yaw_rad),
-              fp_cam_roll_rad + tst.lean_roll_rad);
+              fp_cam_roll_rad + tst.lean_roll_rad + cst.peek_lean_roll_rad);
           if (fp_cam_dip_m != 0.0) {
             pe_scene.camera->position.y += fp_cam_dip_m;
           }
@@ -11803,17 +12168,31 @@ struct WebShooterApp {
             pe_scene.camera->position.y += static_cast<double>(tst.lean_eye_offset.y);
             pe_scene.camera->position.z += static_cast<double>(tst.lean_eye_offset.z);
           }
+          if (std::abs(cst.peek_eye_offset.x) > 1e-5 ||
+              std::abs(cst.peek_eye_offset.y) > 1e-5 ||
+              std::abs(cst.peek_eye_offset.z) > 1e-5) {
+            pe_scene.camera->position.x += static_cast<double>(cst.peek_eye_offset.x);
+            pe_scene.camera->position.y += static_cast<double>(cst.peek_eye_offset.y);
+            pe_scene.camera->position.z += static_cast<double>(cst.peek_eye_offset.z);
+          }
           pe_scene.camera->updateMatrixWorld(true);
           weapon_viewmodel.update(*pe_scene.camera, vm, dt_s);
           shooter::render::ThirdPersonPoseInput tp{};
           tp.visible = false;
           tp.position = active_ch.position;
           tp.yaw_rad = static_cast<double>(yaw_rad);
+          tp.blind_fire_active = cst.blind_fire_active;
+          tp.blind_fire_side = cst.blind_fire_side;
+          tp.cover_peek_y_m = cst.peek_eye_offset.y;
           tp.carried_weapons = mount_loadout.entries();
           third_person_rig.update(tp, dt_s);
         }
-        const double punch_p = weapon_viewmodel.cameraPunchPitchRad();
-        const double punch_r = weapon_viewmodel.cameraPunchRollRad();
+        blind_fire_kick_rad_ *= std::exp(-11.0 * dt_s);
+        const double punch_p =
+            weapon_viewmodel.cameraPunchPitchRad() * eff_recoil_mult + blind_fire_kick_rad_;
+        const double punch_r =
+            weapon_viewmodel.cameraPunchRollRad() * eff_recoil_mult +
+            (cover_ctrl.state().blind_fire_active ? -0.06 : 0.0);
         if (!dev_state.third_person &&
             (std::abs(punch_p) > 1e-5 || std::abs(punch_r) > 1e-5)) {
           double rx = pe_scene.camera->rotation.x;
@@ -11859,6 +12238,15 @@ struct WebShooterApp {
     }
 
     // Step 8/11: Day/Night Sky Dome, Dynamic Weather, Portal Culling, Interactive World & Flashlight.
+    {
+      const shooter::gameplay::CoverApertureCombatState& cst = cover_ctrl.state();
+      const shooter::Vec3 active_eye{
+          pe_scene.camera ? pe_scene.camera->position.x : localEyePos().x,
+          pe_scene.camera ? pe_scene.camera->position.y : localEyePos().y,
+          pe_scene.camera ? pe_scene.camera->position.z : localEyePos().z};
+      pe_scene.syncTacticalWindows(cover_ctrl.windows());
+      pe_scene.syncCoverDebugLines(cst, active_eye, show_hitboxes || dev_state.panel_open);
+    }
     if (pe_scene.camera && pe_scene.scene) {
       const shooter::CharacterProxyState& latest_ch = active_pred.localPredictedState();
       const fs::Vector3 player_pos_vec3(
@@ -12216,6 +12604,8 @@ struct WebShooterApp {
     setupStep12Systems(spawn_pos);
     // Step 13: ceiling lights, ALPHA-2, Raid Contract anchors and LOD streaming.
     setupStep13Systems(spawn_pos);
+    // Step 14: fortified concrete window frames, sills, jambs and breakable glass.
+    setupStep14CoverWindows(spawn_pos);
     // Step 13: restore the persistent Fighter Profile (level, XP, kills, stash
     // credits, hideout upgrades and the Killhouse record) after a page refresh.
     restoreFighterProfileFromStorage();

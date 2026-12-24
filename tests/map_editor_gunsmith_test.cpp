@@ -134,16 +134,18 @@ void testScenarioPropNamesAndBrush() {
          "AUTO TURRET");
   assert(std::string(scenarioPropKindName(ScenarioPropKind::AirdropPad)) ==
          "AIRDROP PAD");
+  assert(std::string(scenarioPropKindName(ScenarioPropKind::TacticalWindow)) ==
+         "WINDOW COVER");
 
   ScenarioMapEditor editor;
   assert(editor.activeBrush() == ScenarioPropKind::ExplosiveBarrel);
-  for (int i = 1; i <= 11; ++i) {
+  for (int i = 1; i <= 12; ++i) {
     editor.cycleBrush();
-    assert(static_cast<int>(editor.activeBrush()) == (i % 11));
+    assert(static_cast<int>(editor.activeBrush()) == (i % 12));
   }
   assert(editor.activeBrush() == ScenarioPropKind::ExplosiveBarrel);
 
-  std::printf("[PASS] scenarioPropKindName and cycleBrush wrapping across all 11 prop kinds\n");
+  std::printf("[PASS] scenarioPropKindName and cycleBrush wrapping across all 12 prop kinds\n");
 }
 
 void testScenarioMapEditorRoundtripAndErrors() {

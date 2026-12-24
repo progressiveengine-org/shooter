@@ -696,9 +696,13 @@ void WeaponViewmodelRig::update(const fs::Camera& camera,
   double py = hip_y + (ads_y - hip_y) * smooth_ads_;
   double pz = hip_z + (ads_z - hip_z) * smooth_ads_;
 
-  // Walk bob (figure-8) attenuated during ADS.
+  // Step 14: cover bracing tightens every residual hand tremor, so the walk bob and
+  // idle sway are damped to 0.35x for a rock-solid rested sight picture on the sill.
+  const double brace_damp = st.cover_braced ? 0.35 : 1.0;
+
+  // Walk bob (figure-8) attenuated during ADS and damped further while braced.
   const double speed_norm = std::clamp(st.move_speed_norm, 0.0, 1.0);
-  const double bob_scale = speed_norm * (1.0 - 0.8 * smooth_ads_);
+  const double bob_scale = speed_norm * (1.0 - 0.8 * smooth_ads_) * brace_damp;
   const double bob_x = std::sin(st.walk_bob_phase) * 0.012 * bob_scale;
   const double bob_y = std::sin(st.walk_bob_phase * 2.0) * 0.008 * bob_scale -
                        0.005 * bob_scale;
@@ -706,7 +710,7 @@ void WeaponViewmodelRig::update(const fs::Camera& camera,
   py += bob_y;
 
   // Sway & look lag.
-  const double sway_scale = 1.0 - 0.72 * smooth_ads_;
+  const double sway_scale = (1.0 - 0.72 * smooth_ads_) * brace_damp;
   px += std::clamp(st.sway_yaw_rad, -0.15, 0.15) * 0.09 * sway_scale;
   py -= std::clamp(st.sway_pitch_rad, -0.15, 0.15) * 0.09 * sway_scale;
   px += smooth_lag_x_ * 0.035 * sway_scale;
@@ -747,6 +751,42 @@ void WeaponViewmodelRig::update(const fs::Camera& camera,
     pitch_rad = st.inspect_pitch_rad;
     yaw_rad = st.inspect_yaw_rad;
     roll_rad = 0.0;
+  } else {
+    // Step 14: close-wall collision tuck. Pressed against concrete, a long rifle would
+    // poke its barrel straight through the wall or a window frame, so the whole weapon
+    // slides back toward the chest (+Z) and dips (-Y) while the muzzle cants up-and-in
+    // (+pitch, +yaw, +roll) until it clears the surface cleanly.
+    const double tuck = std::clamp(st.wall_tuck_alpha, 0.0, 1.0);
+    const bool blind_fire = st.blind_fire_active;
+    if (tuck > 0.0) {
+      pz += 0.14 * tuck;
+      py -= 0.06 * tuck;
+      pitch_rad += 0.58 * tuck;
+      yaw_rad += 0.22 * tuck;
+      roll_rad += 0.42 * tuck;
+    }
+
+    // Step 14: blind-fire thrust. The barrel (and only the barrel) is thrown past the
+    // cover edge while the operator keeps the head down behind it.
+    if (blind_fire) {
+      const double side = st.blind_fire_side;
+      const bool over_sill = std::abs(side) < 0.25;
+      if (over_sill) {
+        // Overhead over a window sill / parapet: lift clear of the top edge and use a
+        // tactical overhead cant so the weapon reads as fully extended above the cover.
+        // The muzzle also dips slightly so the burst falls onto targets below the sill.
+        py += 0.22;
+        pz -= 0.14;
+        roll_rad -= 0.65;
+        pitch_rad -= 0.16;
+      } else {
+        // Around a left/right corner jamb: swing the weapon laterally past the corner
+        // and roll it hard into the aperture.
+        px += std::clamp(side, -1.0, 1.0) * 0.28;
+        pz -= 0.14;
+        roll_rad -= std::clamp(side, -1.0, 1.0) * 0.55;
+      }
+    }
   }
 
   weapon_pivot_->position.set(px, py, pz);

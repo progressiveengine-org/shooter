@@ -32,6 +32,7 @@
 #include "engine/renderer.h"
 #include "engine/surface_fx.h"
 #include "engine/weather.h"
+#include "gameplay/cover_and_aperture.hpp"
 #include "gameplay/dev_sandbox_and_anim.hpp"
 #include "gameplay/economy_and_gunsmith.hpp"
 #include "gameplay/gadgets_and_recon.hpp"
@@ -500,6 +501,12 @@ struct SandboxApp {
   /// Mouse look accumulated while the FPV drone owns the aim input.
   double drone_look_dyaw = 0.0;
   double drone_look_dpitch = 0.0;
+
+  // Step 14: tactical cover & window aperture combat (context auto-peek,
+  // height-over-bore clearance, close-wall weapon tuck, and blind-fire).
+  shooter::gameplay::CoverApertureController cover_ctrl;
+  /// Eye origin sampled with the last cover/aperture step (debug ray anchor).
+  shooter::Vec3 cover_active_eye{};
 
   // Step-4/5 gameplay & ecosystem modules.
   fs::input::ActionMap action_map;
@@ -1018,6 +1025,42 @@ struct SandboxApp {
         use_parkhaus ? parkhaus_info.extraction_zone
                      : shooter::Vec3{spawn_pos.x, spawn_pos.y + 6.85,
                                      spawn_pos.z - 18.0};
+
+    // --- Step 14: fortified tactical window frames with sills, jambs, and lintels. ---
+    cover_ctrl.reset();
+    cover_active_eye =
+        shooter::Vec3{spawn_pos.x, spawn_pos.y + 1.62, spawn_pos.z};
+    std::vector<shooter::spatial::Triangle> window_tris;
+    cover_ctrl.spawnDefaultTacticalWindows(spawn_pos, floor_ys, window_tris,
+                                          &director);
+    if (!window_tris.empty()) {
+      // Rebuild the collision BVH with the window geometry appended so bullets,
+      // camera probes, and every cover query see each sill, jamb, and lintel.
+      std::vector<shooter::spatial::Triangle> arena_tris = bvh.triangles();
+      arena_tris.insert(arena_tris.end(), window_tris.begin(), window_tris.end());
+      bvh.build(std::move(arena_tris));
+    }
+    pe_scene.syncTacticalWindows(cover_ctrl.windows());
+    hud_state.cover_active = false;
+    hud_state.cover_auto_peeking = false;
+    hud_state.cover_braced = false;
+    hud_state.blind_fire_active = false;
+    hud_state.cover_badge.clear();
+    hud_state.cover_prompt.clear();
+    hud_state.bore_blocked = false;
+    hud_state.bore_block_screen_x = 0.0;
+    hud_state.bore_block_screen_y = 0.0;
+    hud_state.weapon_tuck_alpha = 0.0;
+
+    char cover_buf[160];
+    std::snprintf(cover_buf, sizeof(cover_buf),
+                  "[STEP 14] COVER/APERTURE | WINDOW FRAMES %zu | SILL/JAMB TRIS %zu | ALT+LMB BLIND-FIRE",
+                  cover_ctrl.windows().size(), window_tris.size());
+    hud_state.pushKillFeed(cover_buf);
+    std::printf("[sh_sandbox] step14 tactical windows: frames=%zu sill_jamb_tris=%zu bvh_tris=%zu\n",
+                cover_ctrl.windows().size(), window_tris.size(),
+                bvh.triangles().size());
+
     security_events.clear();
     security_events.spawnDefaultSecurity(spawn_pos, floor_ys, rooftop_pos);
     pe_scene.syncSecurityAndEvents(security_events, 0.0);
@@ -2482,6 +2525,25 @@ struct SandboxApp {
         security_events.triggerAirdrop(pos, 18.0);
         hud_state.raid_event_banner = "AIRDROP INCOMING - AUTHORED PAD";
         break;
+      case shooter::gameplay::ScenarioPropKind::TacticalWindow: {
+        // Step 14: an authored `TacticalWindow` brush materializes a real solid
+        // frame (sill, jambs, lintel, optional glass) and joins the collision BVH.
+        shooter::gameplay::TacticalWindowProp win{};
+        win.center = pos;
+        win.yaw_rad = obj.yaw_rad;
+        win.has_glass = true;
+        win.glass_broken = false;
+        std::vector<shooter::spatial::Triangle> window_tris;
+        (void)cover_ctrl.addTacticalWindow(win, &window_tris, &director);
+        if (!window_tris.empty()) {
+          std::vector<shooter::spatial::Triangle> arena_tris = bvh.triangles();
+          arena_tris.insert(arena_tris.end(), window_tris.begin(),
+                            window_tris.end());
+          bvh.build(std::move(arena_tris));
+        }
+        pe_scene.syncTacticalWindows(cover_ctrl.windows());
+        break;
+      }
       case shooter::gameplay::ScenarioPropKind::BotSpawn:
       case shooter::gameplay::ScenarioPropKind::SafeZoneAnchor:
       default:
@@ -5455,7 +5517,14 @@ struct SandboxApp {
       toggleProneStance();
     }
     if (action_map.wasPressed("mount_weapon")) {
-      toggleWeaponMountAction();
+      // Step 14: `Alt` + trigger while resting in cover is the blind-fire gesture,
+      // so it must never also flip the bipod mount on the same press edge. A short
+      // `Alt` tap with the trigger released still toggles the brace cleanly.
+      const bool blind_fire_gesture =
+          cover_ctrl.state().in_cover && action_map.isDown("fire");
+      if (!blind_fire_gesture) {
+        toggleWeaponMountAction();
+      }
     }
     if (action_map.wasPressed("check_mag")) {
       checkMagAction();
@@ -5585,7 +5654,10 @@ struct SandboxApp {
         stealth.ambient_darkness = std::clamp(
             day_night.darkness() +
                 interactive_world.floorPowerDarknessBonus(local_ch->position) +
-                weather.visibilityPenalty(),
+                weather.visibilityPenalty() +
+                // Step 14: hugging a window sill or corner jamb hides the
+                // silhouette, so live cover stacks onto the darkness channel.
+                std::clamp(cover_ctrl.state().cover_stealth_bonus, 0.0, 0.72),
             0.0, 1.0);
         stealth.target_flashlight_on = flashlight_on;
         stealth.target_crouching =
@@ -6301,6 +6373,128 @@ struct SandboxApp {
     hud_state.active_turrets = security_events.activeTurretCount();
   }
 
+  /**
+   * Step 14: true when `Alt` (or `[;]`) is held together with the trigger while
+   * the operator is resting in cover, requesting a head-sheltered blind-fire.
+   * A short `Alt` tap with no trigger still falls through to the bipod mount.
+   */
+  [[nodiscard]] bool blindFireHeld() const noexcept {
+    if (!cover_ctrl.state().in_cover) {
+      return false;
+    }
+    return action_map.isDown("fire") && action_map.isDown("mount_weapon");
+  }
+
+  /** Active weapon id used for barrel length / wall-tuck clearance. */
+  [[nodiscard]] std::uint16_t coverWeaponId() const noexcept {
+    if (!(udp_client && udp_client->isSocketOpen())) {
+      if (const auto* slot = server.findPlayer(local_player_id)) {
+        return (slot->active_slot == 0u) ? slot->primary_weapon.weapon_id
+                                         : slot->secondary_weapon.weapon_id;
+      }
+    }
+    return selected_weapon_id;
+  }
+
+  /** Projects a world point into HUD viewport pixels (`false` when off-camera). */
+  [[nodiscard]] bool projectWorldToViewport(const shooter::Vec3& world,
+                                            double& sx,
+                                            double& sy) const {
+    if (!pe_scene.camera) {
+      return false;
+    }
+    const int vw = hud.width();
+    const int vh = hud.height();
+    if (vw <= 0 || vh <= 0) {
+      return false;
+    }
+    const fs::Matrix4& view = pe_scene.camera->matrixWorldInverse;
+    fs::Vector3 cam(world.x, world.y, world.z);
+    cam.applyMatrix4(view);
+    if (cam.z > -pe_scene.camera->near) {
+      return false;
+    }
+    fs::Vector3 ndc(world.x, world.y, world.z);
+    fs::project(ndc, *pe_scene.camera);
+    if (!(ndc.z >= -1.0 && ndc.z <= 1.0)) {
+      return false;
+    }
+    sx = (ndc.x * 0.5 + 0.5) * static_cast<double>(vw);
+    sy = (-ndc.y * 0.5 + 0.5) * static_cast<double>(vh);
+    return true;
+  }
+
+  /**
+   * Step 14: advances cover detection, context auto-peek, cover bracing,
+   * blind-fire, height-over-bore clearance, and close-wall weapon tuck, then
+   * mirrors the 3D window frames / debug rays and the HUD readouts.
+   */
+  void stepCoverAndAperture(double dt_s) {
+    // Base eye origin before lean/peek so the clearance probe is reproducible.
+    const shooter::CharacterProxyState ch = localProxySnapshot();
+    cover_active_eye = shooter::Vec3{ch.position.x, ch.position.y + 1.62,
+                                     ch.position.z};
+    const shooter::Vec3 aim_dir = shooter::lookDirection(
+        static_cast<double>(yaw_rad),
+        std::clamp(static_cast<double>(pitch_rad), -1.45, 1.45));
+    const bool ads_held = action_map.isDown("ads") && !flyingDroneCamera();
+
+    cover_ctrl.step(dt_s, ch, cover_active_eye, aim_dir, coverWeaponId(),
+                    ads_held, blindFireHeld(), bvh);
+    cover_ctrl.syncWindowGlassState(director);
+    publishCoverHudState();
+
+    pe_scene.syncTacticalWindows(cover_ctrl.windows());
+    pe_scene.syncCoverDebugLines(cover_ctrl.state(), cover_active_eye,
+                                 show_hitboxes || dev_state.panel_open);
+  }
+
+  /** Mirrors the cover / aperture controller readouts into the native HUD state. */
+  void publishCoverHudState() {
+    const shooter::gameplay::CoverApertureCombatState& cov = cover_ctrl.state();
+    hud_state.cover_active = cov.in_cover && !flyingDroneCamera();
+    hud_state.cover_auto_peeking = cov.auto_peeking;
+    hud_state.cover_braced = cov.cover_braced;
+    hud_state.blind_fire_active = cov.blind_fire_active;
+    hud_state.cover_badge = cov.cover_badge;
+    hud_state.cover_prompt = cov.cover_prompt;
+    hud_state.weapon_tuck_alpha =
+        std::clamp(cov.weapon_tuck_alpha, 0.0, 1.0);
+
+    // Project the physical intercept point so the reticle can pin it exactly.
+    double sx = 0.0;
+    double sy = 0.0;
+    if (cov.bore_blocked &&
+        projectWorldToViewport(cov.bore_block_point, sx, sy)) {
+      hud_state.bore_blocked = true;
+      hud_state.bore_block_screen_x = sx;
+      hud_state.bore_block_screen_y = sy;
+    } else {
+      hud_state.bore_blocked = false;
+      hud_state.bore_block_screen_x = 0.0;
+      hud_state.bore_block_screen_y = 0.0;
+    }
+  }
+
+  /**
+   * Refreshes the projected Height-over-Bore marker from the finalized camera for
+   * this frame, so the reticle pins the true intercept pixel instead of a stale one.
+   */
+  void refreshBoreBlockProjection() {
+    const shooter::gameplay::CoverApertureCombatState& cov = cover_ctrl.state();
+    if (!cov.bore_blocked) {
+      hud_state.bore_blocked = false;
+      hud_state.bore_block_screen_x = 0.0;
+      hud_state.bore_block_screen_y = 0.0;
+      return;
+    }
+    double sx = 0.0;
+    double sy = 0.0;
+    hud_state.bore_blocked = projectWorldToViewport(cov.bore_block_point, sx, sy);
+    hud_state.bore_block_screen_x = hud_state.bore_blocked ? sx : 0.0;
+    hud_state.bore_block_screen_y = hud_state.bore_blocked ? sy : 0.0;
+  }
+
   void updateHudState(double dt_s) {
     const bool networked = (udp_client != nullptr && udp_client->isSocketOpen());
     const shooter::net::PredictedClient& pred =
@@ -6376,7 +6570,11 @@ struct SandboxApp {
     const double base_spread =
         spec.spread_hip_base_rad * (1.0 - ws.ads_alpha) +
         spec.spread_ads_base_rad * ws.ads_alpha;
-    hud_state.effective_spread_rad = base_spread + ws.spread_bloom_rad;
+    hud_state.effective_spread_rad =
+        (base_spread + ws.spread_bloom_rad) *
+        (cover_ctrl.state().blind_fire_active
+             ? std::max(1.0, cover_ctrl.state().blind_fire_spread_mult)
+             : 1.0);
     hud_state.is_networked_udp = networked;
     hud_state.rtt_ms = networked
                            ? std::clamp(udp_client->measuredRttMs(), 0.0, 9999.0)
@@ -6780,6 +6978,9 @@ struct SandboxApp {
     // Step 10: visual slow-motion ratio reused by the third-person inspection rig.
     const double dev_scaled_dt = dt_s;
     stepDevOrbitCamera(dt_s);
+    // Step 14: cover detection, context auto-peek, and clearance must be settled
+    // before the camera, viewmodel, and HUD sample them this frame.
+    stepCoverAndAperture(dt_s);
 
     // ADS blend drives the third-person aiming pose and the camera FOV zoom.
     const shooter::weapons::WeaponState* active_ws_ptr = nullptr;
@@ -6814,6 +7015,11 @@ struct SandboxApp {
       pose.lean_amount = tactical_move.state().lean_amount;
       pose.sliding = tactical_move.state().sliding;
       pose.weapon_mounted = tactical_move.state().weapon_mounted;
+      // Step 14: the rig physically leans out of the aperture with the weapon
+      // and rises over the sill when the controller auto-peeks for the operator.
+      pose.blind_fire_active = cover_ctrl.state().blind_fire_active;
+      pose.blind_fire_side = cover_ctrl.state().blind_fire_side;
+      pose.cover_peek_y_m = cover_ctrl.state().peek_eye_offset.y;
       pose.visible = true;
       pose.action_anim = action_anim.state();
       pose.carried_weapons = mount_loadout.entries();
@@ -6885,16 +7091,22 @@ struct SandboxApp {
         // Step 12: Q/E lean rolls and laterally offsets the first-person eye so the
         // operator peeks around hard cover without exposing the whole hitbox.
         const shooter::gameplay::TacticalMovementState& tm = tactical_move.state();
+        // Step 14: the context auto-peek adds its own sill rise / corner shift and
+        // lean roll on top of the manual Q/E lean instead of replacing it.
+        const shooter::gameplay::CoverApertureCombatState& cov = cover_ctrl.state();
+        const shooter::Vec3 peek_offset = cov.peek_eye_offset;
         const double sh_roll = 0.025 * shake_sq * std::sin(shake_clock_s * 37.1) +
-                               dev_fp_camera_roll_rad + tm.lean_roll_rad;
+                               dev_fp_camera_roll_rad + tm.lean_roll_rad +
+                               cov.peek_lean_roll_rad;
         const double total_yaw = static_cast<double>(yaw_rad) + recoil_yaw_rad + sh_yaw;
         const double total_pitch = std::clamp(
             static_cast<double>(pitch_rad) + recoil_pitch_rad + sh_pitch, -1.50, 1.50);
         pe_scene.camera->rotation.order(fs::Euler::YXZ);
         pe_scene.camera->rotation.set(total_pitch, total_yaw, sh_roll);
-        pe_scene.camera->position.x += tm.lean_eye_offset.x;
-        pe_scene.camera->position.y += dev_fp_camera_dip_m + tm.lean_eye_offset.y;
-        pe_scene.camera->position.z += tm.lean_eye_offset.z;
+        pe_scene.camera->position.x += tm.lean_eye_offset.x + peek_offset.x;
+        pe_scene.camera->position.y += dev_fp_camera_dip_m + tm.lean_eye_offset.y +
+                                      peek_offset.y;
+        pe_scene.camera->position.z += tm.lean_eye_offset.z + peek_offset.z;
         pe_scene.camera->updateMatrixWorld(true);
       }
     }
@@ -7077,13 +7289,26 @@ struct SandboxApp {
                 ? std::clamp(1.0 - active_ws_ptr->phase_timer_s / 0.85, 0.0, 1.0)
                 : 0.0;
         wm_state.has_round_in_chamber = active_ws_ptr->round_in_chamber;
-        wm_state.sway_yaw_rad = active_ws_ptr->sway_yaw_rad;
-        wm_state.sway_pitch_rad = active_ws_ptr->sway_pitch_rad;
+        // Step 12 + 14: brace sway damping composes with the cover brace, so the
+        // tighter of the bipod and the window-sill stabilizer wins.
+        const double sway_mult = std::clamp(
+            std::min(tactical_move.state().mount_sway_mult,
+                     cover_ctrl.state().sway_mult),
+            0.0, 1.0);
+        wm_state.sway_yaw_rad = active_ws_ptr->sway_yaw_rad * sway_mult;
+        wm_state.sway_pitch_rad = active_ws_ptr->sway_pitch_rad * sway_mult;
         wm_state.trigger_pulled =
             (active_ws_ptr->phase == shooter::weapons::WeaponPhase::Cycling ||
              active_ws_ptr->phase == shooter::weapons::WeaponPhase::BoltCycling);
       }
       wm_state.walk_bob_phase = sim_time_s * 7.5;
+      // Step 14: close-wall barrel tuck, sill/corner bracing, and the blind-fire
+      // thrust are fed straight from the cover controller.
+      wm_state.wall_tuck_alpha =
+          std::clamp(cover_ctrl.state().weapon_tuck_alpha, 0.0, 1.0);
+      wm_state.blind_fire_active = cover_ctrl.state().blind_fire_active;
+      wm_state.blind_fire_side = cover_ctrl.state().blind_fire_side;
+      wm_state.cover_braced = cover_ctrl.state().cover_braced;
       wm_state.move_speed_norm = static_cast<double>(action_map.axis("move_y")) != 0.0 ||
                                          static_cast<double>(action_map.axis("move_x")) != 0.0
                                      ? 0.7
@@ -7091,8 +7316,12 @@ struct SandboxApp {
       viewmodel.update(*pe_scene.camera, wm_state, dt_s);
       if (wm_state.trigger_pulled) {
         // Step 12: a braced weapon/bipod cuts camera recoil kick by ~65%.
-        const double mount_mult =
-            std::clamp(tactical_move.state().mount_recoil_mult, 0.0, 1.0);
+        // Step 14: an auto-stabilized window sill / corner brace cuts it further,
+        // so the two reductions compose through the tighter of the two.
+        const double mount_mult = std::clamp(
+            std::min(tactical_move.state().mount_recoil_mult,
+                     cover_ctrl.state().recoil_mult),
+            0.0, 1.0);
         recoil_pitch_rad += viewmodel.cameraPunchPitchRad() * 0.35 * mount_mult;
         recoil_yaw_rad +=
             viewmodel.cameraPunchRollRad() * 0.18 * mount_mult;
@@ -7142,6 +7371,9 @@ struct SandboxApp {
       }
     }
 
+    // Step 14: the camera is final for this frame now, so the bore marker lands
+    // on the exact sill/jamb pixel the barrel is actually buried in.
+    refreshBoreBlockProjection();
     updateHudState(dt_s);
 
     title_timer_s += dt_s;

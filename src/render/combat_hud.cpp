@@ -274,6 +274,22 @@ void drawTopTacticalTelemetry(fs::Ctx2D& g, const CombatHudState& s, int w) {
     step13_badge += "[C4 ARMED]";
   }
 
+  // Step 14: compact cover / aperture posture flag alongside the recon flags.
+  std::string step14_badge;
+  if (s.blind_fire_active) {
+    step14_badge = "[BLIND-FIRE]";
+  } else if (s.cover_auto_peeking) {
+    step14_badge = "[AUTO-PEEK]";
+  } else if (s.cover_active) {
+    step14_badge = "[COVER]";
+  }
+  if (s.bore_blocked) {
+    if (!step14_badge.empty()) {
+      step14_badge += " ";
+    }
+    step14_badge += "[BORE BLOCKED]";
+  }
+
   // Step 12: compact environment badge (post-FX preset, acoustic zone, wetness
   // sheen, and live powered security hardware) folded into the top status strip.
   std::string env_badge;
@@ -313,6 +329,9 @@ void drawTopTacticalTelemetry(fs::Ctx2D& g, const CombatHudState& s, int w) {
   }
   if (!step13_badge.empty()) {
     line += " | " + step13_badge;
+  }
+  if (!step14_badge.empty()) {
+    line += " | " + step14_badge;
   }
   if (!nvg_badge.empty()) {
     line += " | " + nvg_badge;
@@ -3255,6 +3274,271 @@ double drawTacticalStatusPill(fs::Ctx2D& g, double x, double y,
 }
 
 /**
+ * Step 14: true when a full-screen optics, modal, or spectator layer owns the
+ * view, so reticle-space overlays (bore marker, cover chips) must stay hidden.
+ */
+bool reticleLayersSuppressed(const CombatHudState& s) noexcept {
+  return s.player_dead || s.replay_active || s.drone_active ||
+         s.binoculars_active || s.inventory_open || s.gunsmith_inspect_open;
+}
+
+/**
+ * Step 14: Height-over-Bore clearance marker.
+ *
+ * When the sight picture is clear but the barrel is physically buried in a
+ * window sill, door jamb, or lintel, a crisp bright amber-orange `X` inside a
+ * diamond pins the exact interception point in the viewport, tagged `BORE`, so
+ * the operator instantly understands why the shot is refused instead of
+ * suspecting a broken trigger.
+ */
+void drawBoreBlockMarker(fs::Ctx2D& g, const CombatHudState& s, int w, int h) {
+  if (!s.bore_blocked || reticleLayersSuppressed(s)) {
+    return;
+  }
+  const double fw = static_cast<double>(w);
+  const double fh = static_cast<double>(h);
+  const double bx = s.bore_block_screen_x;
+  const double by = s.bore_block_screen_y;
+  if (!(bx >= -12.0 && bx <= fw + 12.0 && by >= -12.0 && by <= fh + 12.0)) {
+    return;
+  }
+
+  static double bore_clock = 0.0;
+  bore_clock += 0.22;
+  const double pulse = 0.5 + 0.5 * std::sin(bore_clock);
+
+  // Bright amber-orange clearance warning, deliberately hotter than the
+  // tactical amber so it never reads as a routine status pill.
+  constexpr int kBoreR = 252;
+  constexpr int kBoreG = 136;
+  constexpr int kBoreB = 44;
+
+  const double r = 11.0 + 1.3 * pulse;
+
+  // Dark underlay keeps the marker readable over bright sky and concrete.
+  g.strokeStyle("rgba(10, 8, 4, 0.74)");
+  g.lineWidth(4.8);
+  g.beginPath();
+  g.moveTo(bx, by - r);
+  g.lineTo(bx + r, by);
+  g.lineTo(bx, by + r);
+  g.lineTo(bx - r, by);
+  g.closePath();
+  g.stroke();
+
+  g.strokeStyle(rgbaCss(kBoreR, kBoreG, kBoreB, 0.82 + 0.18 * pulse));
+  g.lineWidth(1.9);
+  g.beginPath();
+  g.moveTo(bx, by - r);
+  g.lineTo(bx + r, by);
+  g.lineTo(bx, by + r);
+  g.lineTo(bx - r, by);
+  g.closePath();
+  g.stroke();
+
+  // Crisp X core marking the exact sill / jamb point intercepting the barrel.
+  const double d = 5.4;
+  g.lineCap("round");
+  g.strokeStyle("rgba(12, 8, 4, 0.72)");
+  g.lineWidth(4.4);
+  g.beginPath();
+  g.moveTo(bx - d, by - d);
+  g.lineTo(bx + d, by + d);
+  g.moveTo(bx + d, by - d);
+  g.lineTo(bx - d, by + d);
+  g.stroke();
+
+  g.strokeStyle(rgbaCss(255, 182, 96, 0.96));
+  g.lineWidth(2.1);
+  g.beginPath();
+  g.moveTo(bx - d, by - d);
+  g.lineTo(bx + d, by + d);
+  g.moveTo(bx + d, by - d);
+  g.lineTo(bx - d, by + d);
+  g.stroke();
+
+  g.fillStyle(rgbaCss(kBoreR, kBoreG, kBoreB, 0.96));
+  g.beginPath();
+  g.arc(bx, by, 1.6, 0.0, kPi * 2.0, false);
+  g.fill();
+
+  // Tiny `BORE` tag pinned beside the diamond, flipped inside on the frame edge.
+  g.font("700 7.5px ui-monospace, monospace");
+  const std::string tag = "BORE";
+  const double tw = g.measureText(tag).width;
+  const double pw = tw + 9.0;
+  const double ph = 12.0;
+  double px = bx + r + 4.0;
+  if (px + pw > fw - 4.0) {
+    px = bx - r - pw - 4.0;
+  }
+  px = std::clamp(px, 4.0, std::max(4.0, fw - pw - 4.0));
+  const double py = std::clamp(by - ph - 2.0, 4.0, std::max(4.0, fh - ph - 4.0));
+
+  g.fillStyle("rgba(30, 16, 4, 0.92)");
+  g.beginPath();
+  g.roundRect(px, py, pw, ph, 2.5);
+  g.fill();
+  g.strokeStyle(rgbaCss(kBoreR, kBoreG, kBoreB, 0.92));
+  g.lineWidth(1.0);
+  g.beginPath();
+  g.roundRect(px, py, pw, ph, 2.5);
+  g.stroke();
+
+  g.textAlign("center");
+  g.textBaseline("middle");
+  g.fillStyle(rgbaCss(255, 220, 158, 0.98));
+  g.fillText(tag, px + pw * 0.5, py + ph * 0.5 + 0.5, pw - 3.0);
+  g.textAlign("left");
+}
+
+/**
+ * Step 14: compact tactical cover & aperture chip stack.
+ *
+ * Anchored just below-right of the reticle so the operator reads the live cover
+ * type (`WINDOW SILL`, `CORNER LEFT/RIGHT`, `LOW COVER`, `NARROW SLIT`), the
+ * cyan `AUTO-PEEK`, the emerald `BRACED` recoil cut, the pulsing amber
+ * `BLIND-FIRE`, and the muted amber `WALL TUCK` without losing the sight picture.
+ * The contextual cover prompt only takes the interact slot when nothing else
+ * already needs it.
+ */
+void drawCoverApertureIndicator(fs::Ctx2D& g, const CombatHudState& s, int w,
+                                int h) {
+  if (!(s.cover_active || s.blind_fire_active) || reticleLayersSuppressed(s)) {
+    return;
+  }
+
+  struct CoverChip {
+    std::string label;
+    int r = kAmberR;
+    int gr = kAmberG;
+    int b = kAmberB;
+    bool bright = true;
+    bool pulsing = false;
+  };
+  std::vector<CoverChip> chips;
+
+  std::string type_label = s.cover_badge;
+  if (!type_label.empty()) {
+    if (type_label.front() != '[' || type_label.back() != ']') {
+      type_label = "[" + type_label + "]";
+    }
+    chips.push_back(CoverChip{type_label, kAmberR, kAmberG, kAmberB, true, false});
+  }
+  if (s.cover_auto_peeking) {
+    chips.push_back(CoverChip{"[AUTO-PEEK]", kCyanR, kCyanG, kCyanB, true, false});
+  }
+  if (s.cover_braced) {
+    chips.push_back(
+        CoverChip{"[BRACED -60% REC]", kGreenR, kGreenG, kGreenB, true, false});
+  }
+  if (s.blind_fire_active) {
+    chips.push_back(CoverChip{"[BLIND-FIRE]", kAmberR, kAmberG, kAmberB, true, true});
+  }
+  if (s.weapon_tuck_alpha > 0.45) {
+    chips.push_back(CoverChip{"[WALL TUCK]", 178, 140, 74, false, false});
+  }
+
+  // Contextual cover prompt: only while resting in cover, never while peeking or
+  // blind-firing, and only when no world interact prompt owns the slot.
+  const bool show_prompt = s.cover_active && !s.cover_auto_peeking &&
+                           !s.blind_fire_active && !s.cover_prompt.empty() &&
+                           s.interact_prompt.empty();
+  if (chips.empty() && !show_prompt) {
+    return;
+  }
+
+  static double cover_chip_clock = 0.0;
+  cover_chip_clock += 0.18;
+  const double pulse = 0.5 + 0.5 * std::sin(cover_chip_clock);
+
+  const double fw = static_cast<double>(w);
+  const double fh = static_cast<double>(h);
+  const double cx = fw * 0.5;
+  const double cy = fh * 0.5;
+  const double ads = std::clamp(s.ads_alpha, 0.0, 1.0);
+  const double spread_px =
+      std::max(3.0, s.effective_spread_rad * 700.0 * (1.0 - 0.55 * ads));
+  const double chip_h = 17.0;
+  const double gap = 4.0;
+
+  g.font("700 8.5px ui-monospace, monospace");
+  double widest = 0.0;
+  for (const CoverChip& chip : chips) {
+    widest = std::max(widest, g.measureText(chip.label).width);
+  }
+  const double chip_w = std::min(std::max(74.0, widest + 18.0), 210.0);
+
+  // Slightly below-right of the reticle, pulled back inside narrow viewports.
+  double x = std::min(cx + spread_px + 26.0, fw - chip_w - 12.0);
+  x = std::max(12.0, x);
+  double y = cy + 24.0;
+  const double count = static_cast<double>(chips.size());
+  const double stack_h =
+      count > 0.0 ? count * chip_h + (count - 1.0) * gap : 0.0;
+  if (stack_h > 0.0 && y + stack_h > fh - 96.0) {
+    y = std::max(24.0, fh - 96.0 - stack_h);
+  }
+
+  for (const CoverChip& chip : chips) {
+    const double glow = chip.pulsing ? pulse : 0.0;
+    g.fillStyle(rgbaCss(chip.r, chip.gr, chip.b,
+                        chip.bright ? 0.20 + 0.12 * glow : 0.12));
+    g.beginPath();
+    g.roundRect(x, y, chip_w, chip_h, 3.0);
+    g.fill();
+    g.strokeStyle(rgbaCss(chip.r, chip.gr, chip.b,
+                          chip.bright ? 0.84 + 0.16 * glow : 0.58));
+    g.lineWidth(chip.bright ? 1.4 : 1.0);
+    g.beginPath();
+    g.roundRect(x, y, chip_w, chip_h, 3.0);
+    g.stroke();
+
+    // Left status tick keeps the same visual language as the tactical pills.
+    g.fillStyle(rgbaCss(chip.r, chip.gr, chip.b, 0.88));
+    g.beginPath();
+    g.roundRect(x + 4.0, y + 3.5, 2.6, chip_h - 7.0, 1.2);
+    g.fill();
+
+    g.textAlign("center");
+    g.textBaseline("middle");
+    g.fillStyle(chip.bright ? rgbaCss(240, 250, 236, 0.99)
+                            : rgbaCss(kTextR, kTextG, kTextB, 0.90));
+    g.fillText(chip.label, x + chip_w * 0.5 + 1.5, y + chip_h * 0.5 + 0.5,
+               chip_w - 12.0);
+    g.textAlign("left");
+    y += chip_h + gap;
+  }
+
+  // Contextual cover prompt: only while resting in cover, never while peeking or
+  // blind-firing, and only when no world interact prompt owns the slot.
+  if (show_prompt) {
+    g.font("700 9.5px ui-monospace, monospace");
+    const double tw = g.measureText(s.cover_prompt).width;
+    const double pw = std::min(fw - 24.0, std::max(172.0, tw + 24.0));
+    const double ph = 20.0;
+    const double px = (fw - pw) * 0.5;
+    const double py = std::min(std::max(84.0, cy + 92.0), fh - ph - 12.0);
+
+    g.fillStyle("rgba(14, 22, 18, 0.88)");
+    g.beginPath();
+    g.roundRect(px, py, pw, ph, 4.0);
+    g.fill();
+    g.strokeStyle(rgbaCss(kGreenR, kGreenG, kGreenB, 0.82));
+    g.lineWidth(1.2);
+    g.beginPath();
+    g.roundRect(px, py, pw, ph, 4.0);
+    g.stroke();
+
+    g.textAlign("center");
+    g.textBaseline("middle");
+    g.fillStyle(rgbaCss(214, 244, 226, 0.98));
+    g.fillText(s.cover_prompt, px + pw * 0.5, py + ph * 0.5 + 0.5, pw - 10.0);
+    g.textAlign("left");
+  }
+}
+
+/**
  * Step 12: stance / movement pills anchored beside the bottom-left vitals stack:
  * `[LEAN L]`, `[LEAN R]`, `[PRONE]`, `[SLIDE]`, and the bright
  * `[MOUNTED -65% REC]` brace indicator.
@@ -4698,6 +4982,10 @@ void CombatHudRenderer::paint(const CombatHudState& state) {
   }
   drawHitMarker(g, state, width_, height_);
   drawDamageIndicators(g, state, width_, height_);
+  // Step 14: Height-over-Bore clearance marker and the tactical cover/aperture
+  // chip stack sit directly beside the sight picture, above the lower panels.
+  drawBoreBlockMarker(g, state, width_, height_);
+  drawCoverApertureIndicator(g, state, width_, height_);
   drawConsumableProgressBar(g, state, width_, height_);
   drawHazardWarningPill(g, state, width_, height_);
   drawInteractPrompt(g, state, width_, height_);

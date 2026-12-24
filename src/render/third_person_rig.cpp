@@ -877,6 +877,58 @@ void ThirdPersonCharacterRig::update(const ThirdPersonPoseInput& pose, double dt
   torso_rot_z += -active_lean * 0.28;
   head_rot_z += -active_lean * 0.12;
 
+  // Step 14: auto-peek vertical rise over a window sill. `cover_peek_y_m` is ramped in
+  // and out by the cover solver, so lifting the whole pelvis chain by the clamped amount
+  // raises the operator's eyes clear of the sill while the crouch fold below the waist is
+  // preserved. It never exceeds the 0.45 m authored sill clearance.
+  const double peek_rise_m = std::clamp(pose.cover_peek_y_m, 0.0, 0.45);
+  pelvis_y += peek_rise_m;
+
+  // Step 14: blind-fire (3P). The head stays tucked low behind the concrete and only the
+  // arms plus the weapon reach past the cover edge, so nothing vulnerable is exposed.
+  if (pose.blind_fire_active) {
+    const double side = std::clamp(pose.blind_fire_side, -1.0, 1.0);
+    const bool over_sill = std::abs(side) < 0.25;
+
+    // Duck the helmet down behind the parapet and keep the visor off the skyline.
+    head_rot_x = -0.35;
+    head_rot_z = 0.0;
+
+    if (over_sill) {
+      // Over the top of a window sill / parapet: both arms punch straight overhead and
+      // the weapon is thrown up above the cover line while the head stays down.
+      arm_l_x = 2.15;
+      arm_r_x = 2.15;
+      arm_l_y = 0.0;
+      arm_r_y = 0.0;
+      arm_l_z = 0.12;
+      arm_r_z = -0.12;
+      forearm_l_x = 0.18;
+      forearm_r_x = 0.16;
+      head_rot_y = 0.0;
+
+      // Muzzle dips just past the cover lip with a tactical overhead cant.
+      weapon_pitch_add -= 0.30;
+      weapon_roll += -0.45;
+    } else {
+      // Around a left/right corner jamb: a subtle torso twist carries both arms sideways
+      // past the corner and the weapon is angled around the aperture.
+      torso_rot_y += side * 0.26;
+      arm_l_x = 1.62;
+      arm_r_x = 1.62;
+      arm_l_y = 0.0;
+      arm_r_y = 0.0;
+      arm_l_z = side * 0.85;
+      arm_r_z = side * 0.85;
+      forearm_l_x = 0.44;
+      forearm_r_x = 0.40;
+      head_rot_y = side * 0.12;
+
+      // Cant the receiver hard into the corner so the barrel clears the jamb.
+      weapon_roll += -side * 0.55;
+    }
+  }
+
   // Apply articulated joint transforms.
   torso_->position.set(lean_offset_x, 0.10, 0.0);
   pelvis_->position.set(pelvis_x, pelvis_y, 0.0);

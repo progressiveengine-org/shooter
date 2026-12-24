@@ -24,6 +24,7 @@
 #include "engine/gltf.h"
 #include "engine/skinning.h"
 #include "engine/surface_fx.h"
+#include "gameplay/cover_and_aperture.hpp"
 #include "gameplay/gadgets_and_recon.hpp"
 #include "gameplay/interactive_world.hpp"
 #include "gameplay/inventory_and_modes.hpp"
@@ -147,6 +148,8 @@ struct ShooterPeScene {
   std::vector<fs::LightPtr> destructible_point_lights;
   GroupPtr terminal_group;
   std::vector<GroupPtr> killhouse_groups;
+  std::vector<GroupPtr> window_frame_groups;
+  LineSegmentsPtr cover_debug_lines;
   render::ThirdPersonCharacterRig allied_squadmate_rig;
   fs::env::SurfaceWetnessSystem wetness_system;
   fs::spatial::LodChunkStreamer lod_streamer;
@@ -253,6 +256,14 @@ struct ShooterPeScene {
   void syncSquadAndContracts(const gameplay::SquadAiAndContractsSystem& sc,
                              double elapsed_s,
                              double dt_s = kFixedDt);
+
+  /** Synchronizes 3D concrete window frames (sill, jambs, lintel, and breakable glass pane). */
+  void syncTacticalWindows(const std::vector<gameplay::TacticalWindowProp>& windows);
+
+  /** Renders optional dev-mode cover aperture, brace ledge, and bore-block debug rays. */
+  void syncCoverDebugLines(const gameplay::CoverApertureCombatState& cover,
+                           const Vec3& eye_pos,
+                           bool show_debug);
 
   /** Drives 3D camera, entities, and replay tracers directly from Progressive Engine's `ReplayPlayback`. */
   void syncFromReplayPlayback(const fs::replay::ReplayPlayback& playback, double dt_s = kFixedDt);

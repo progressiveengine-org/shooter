@@ -69,6 +69,7 @@ if(SH_WASM)
     src/gameplay/gadgets_and_recon.cpp
     src/gameplay/hideout_craft_market.cpp
     src/gameplay/squad_ai_and_contracts.cpp
+    src/gameplay/cover_and_aperture.cpp
     src/adapters/ecosystem_bridges.cpp
     src/render/combat_vfx.cpp
     src/render/combat_hud.cpp
@@ -189,6 +190,7 @@ add_library(shooter_core STATIC
   src/gameplay/gadgets_and_recon.cpp
   src/gameplay/hideout_craft_market.cpp
   src/gameplay/squad_ai_and_contracts.cpp
+  src/gameplay/cover_and_aperture.cpp
   src/adapters/ecosystem_bridges.cpp
   src/render/combat_vfx.cpp
   src/render/combat_hud.cpp
@@ -295,6 +297,8 @@ if(SH_TESTS)
       hideout_craft_market_test
       squad_ai_and_contracts_test
       step13_replay_lod_scene_test
+      cover_and_aperture_test
+      step14_cover_render_test
       respawn_navmesh_stealth_test
       cluster_dashboard_test
       mod_pack_test

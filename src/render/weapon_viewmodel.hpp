@@ -56,6 +56,12 @@ struct WeaponViewmodelState {
   double inspect_pitch_rad = 0.12;
   double inspect_zoom = 1.0;
   double floor_y_m = 0.0;
+
+  // Step 14: Close-wall weapon collision tuck, cover bracing & blind-fire thrust.
+  double wall_tuck_alpha = 0.0;      // [0..1] pulls/tilts barrel back when pressed against wall
+  bool blind_fire_active = false;
+  double blind_fire_side = 0.0;      // -1 left, 0 over sill, +1 right
+  bool cover_braced = false;
 };
 
 #if SH_HAS_PROGRESSIVE_ENGINE

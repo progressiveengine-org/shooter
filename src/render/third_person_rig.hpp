@@ -32,6 +32,9 @@ struct ThirdPersonPoseInput {
   double lean_amount = 0.0;      // [-1 left .. +1 right] lateral torso/head lean
   bool sliding = false;
   bool weapon_mounted = false;
+  bool blind_fire_active = false;
+  double blind_fire_side = 0.0;  // -1 left, 0 over cover, +1 right
+  double cover_peek_y_m = 0.0;   // vertical torso rise when auto-peeking over a window sill
   gameplay::CharacterActionAnimState action_anim{};
   std::vector<gameplay::CarriedWeaponEntry> carried_weapons;
 };

@@ -65,6 +65,7 @@ enum class ScenarioPropKind : std::uint8_t {
   SecurityCamera = 8,
   AutoTurret = 9,
   AirdropPad = 10,
+  TacticalWindow = 11,
 };
 
 struct CustomGlbBuildingSummary {

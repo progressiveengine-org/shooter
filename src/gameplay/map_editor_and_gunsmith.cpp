@@ -22,8 +22,8 @@ constexpr double kMaxOrbitPitchRad = 1.05;
 constexpr double kGridSnapXZ = 0.25;
 constexpr double kGridSnapY = 0.05;
 
-// Total number of ScenarioPropKind values (ExplosiveBarrel .. AirdropPad).
-constexpr std::uint8_t kScenarioPropKindCount = 11u;
+// Total number of ScenarioPropKind values (ExplosiveBarrel .. TacticalWindow).
+constexpr std::uint8_t kScenarioPropKindCount = 12u;
 
 [[nodiscard]] bool containsAttachment(const std::vector<AttachmentKind>& attachments,
                                       AttachmentKind kind) {
@@ -65,6 +65,8 @@ void addAttachmentUnique(std::vector<AttachmentKind>& attachments, AttachmentKin
       return "auto_turret";
     case ScenarioPropKind::AirdropPad:
       return "airdrop_pad";
+    case ScenarioPropKind::TacticalWindow:
+      return "tactical_window";
   }
   return "explosive_barrel";
 }
@@ -113,6 +115,10 @@ void addAttachmentUnique(std::vector<AttachmentKind>& attachments, AttachmentKin
   }
   if (text == "airdrop_pad") {
     out = ScenarioPropKind::AirdropPad;
+    return true;
+  }
+  if (text == "tactical_window") {
+    out = ScenarioPropKind::TacticalWindow;
     return true;
   }
   return false;
@@ -585,7 +591,7 @@ class JsonParser {
 
 /**
  * Reads a scenario prop kind: either a symbolic key (for example `auto_turret`) or
- * an integer enum value in the closed range `0..10` (Step-12 brush payloads).
+ * an integer enum value in the closed range `0..11` (Step-12 / Step-14 brush payloads).
  */
 [[nodiscard]] bool readScenarioPropKindField(const JsonValue& obj,
                                              ScenarioPropKind& out,
@@ -610,10 +616,10 @@ class JsonParser {
       out = static_cast<ScenarioPropKind>(static_cast<std::uint8_t>(d));
       return true;
     }
-    why = ctx + ": numeric field 'kind' is out of range [0, 10]";
+    why = ctx + ": numeric field 'kind' is out of range [0, 11]";
     return false;
   }
-  why = ctx + ": field 'kind' must be a prop name string or an integer in [0, 10]";
+  why = ctx + ": field 'kind' must be a prop name string or an integer in [0, 11]";
   return false;
 }
 
@@ -847,6 +853,8 @@ const char* scenarioPropKindName(ScenarioPropKind kind) noexcept {
       return "AUTO TURRET";
     case ScenarioPropKind::AirdropPad:
       return "AIRDROP PAD";
+    case ScenarioPropKind::TacticalWindow:
+      return "WINDOW COVER";
   }
   return "UNKNOWN PROP";
 }

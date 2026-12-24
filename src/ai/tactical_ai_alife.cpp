@@ -10,6 +10,8 @@
 #include <utility>
 #include <vector>
 
+#include "gameplay/cover_and_aperture.hpp"
+
 namespace shooter::ai {
 
 namespace {
@@ -33,6 +35,29 @@ constexpr double kSelfCrouchChestY = 1.0;
 constexpr double kThreatAimY = 1.25;
 constexpr double kThreatCoverEyeY = 1.5;
 constexpr double kPeekLateralOffsetM = 1.1;
+
+// Step-14 cover-aperture leaning: how far a bot commits its shoulder past a corner
+// jamb while firing, and how firmly it pulls back in behind cover to reload.
+constexpr double kAiPeekLeanOutScale = 0.55;
+constexpr double kAiPeekPullBackScale = 0.65;
+
+/**
+ * True when the agent stands behind a waist-high obstacle (`LowCover`) or a
+ * fortified window sill, so it must rise above the sill line to shoot cleanly.
+ */
+[[nodiscard]] bool aiPeekWantsSillStand(const gameplay::AiCoverPeekSuggestion& peek) noexcept {
+  return peek.has_cover && (peek.type == gameplay::CoverApertureType::WindowSill ||
+                            peek.type == gameplay::CoverApertureType::LowCover);
+}
+
+/**
+ * True when the agent hugs a corner jamb and must lean sideways (`lean_direction`)
+ * to expose the target instead of firing into the wall.
+ */
+[[nodiscard]] bool aiPeekWantsCornerLean(const gameplay::AiCoverPeekSuggestion& peek) noexcept {
+  return peek.has_cover && (peek.type == gameplay::CoverApertureType::CornerLeft ||
+                            peek.type == gameplay::CoverApertureType::CornerRight);
+}
 
 constexpr double kSkirmishContactRangeM = 12.0;
 constexpr double kSkirmishBaseDamage = 18.0;
@@ -468,6 +493,13 @@ InputCmd TacticalCombatBrain::thinkTick(TacticalAgentMemory& mem,
     }
   };
 
+  // Samples the cover aperture directly ahead of the bot with its current look yaw
+  // so every state can lean out around a jamb or duck under a sill deliberately.
+  auto evaluatePeek = [&]() {
+    return gameplay::evaluateAiCoverPeek(
+        self.position, static_cast<double>(cmd.yaw_rad), self.stance, world);
+  };
+
   // 1) Patrol when no known threat or threat memory expired.
   if (!mem.has_threat || mem.threat_age_s > kThreatMemoryS) {
     if (mem.state != TacticalState::Patrol) {
@@ -522,6 +554,19 @@ InputCmd TacticalCombatBrain::thinkTick(TacticalAgentMemory& mem,
         cmd.buttons |= InputButton::kCrouch | InputButton::kReload;
       }
     }
+    // Step-14: reload visibly below a window sill or low wall, and pull the
+    // shoulder back in behind a corner jamb instead of hanging out in the open.
+    const gameplay::AiCoverPeekSuggestion reload_peek = evaluatePeek();
+    if (aiPeekWantsSillStand(reload_peek)) {
+      if (in_cover) {
+        cmd.move_forward = 0.0f;
+        cmd.move_right = 0.0f;
+        cmd.buttons |= InputButton::kCrouch;
+      }
+    } else if (aiPeekWantsCornerLean(reload_peek)) {
+      cmd.move_right = static_cast<float>(-reload_peek.lean_direction *
+                                          kAiPeekPullBackScale);
+    }
     maybeThrowGrenade();
     return cmd;
   }
@@ -554,6 +599,11 @@ InputCmd TacticalCombatBrain::thinkTick(TacticalAgentMemory& mem,
       mem.state_timer_s = 0.0;
     } else {
       faceAndMoveToward(mem.active_cover.position);
+      const gameplay::AiCoverPeekSuggestion seek_peek = evaluatePeek();
+      if (aiPeekWantsCornerLean(seek_peek)) {
+        cmd.move_right =
+            static_cast<float>(-seek_peek.lean_direction * kAiPeekPullBackScale);
+      }
       cmd.buttons |= InputButton::kSprint;
       maybeThrowGrenade();
       return cmd;
@@ -655,6 +705,17 @@ InputCmd TacticalCombatBrain::thinkTick(TacticalAgentMemory& mem,
     case TacticalState::Patrol: {
       aimAt(mem.last_known_threat_pos);
       break;
+    }
+  }
+
+  // Step-14 cover-aperture leaning during the firing states: rise above a window
+  // sill or low wall to shoot cleanly, or commit a shoulder past a corner jamb.
+  if (mem.state == TacticalState::PeekAndFire || mem.state == TacticalState::Suppress) {
+    const gameplay::AiCoverPeekSuggestion peek = evaluatePeek();
+    if (aiPeekWantsSillStand(peek)) {
+      cmd.buttons &= static_cast<std::uint16_t>(~InputButton::kCrouch);
+    } else if (aiPeekWantsCornerLean(peek)) {
+      cmd.move_right = static_cast<float>(peek.lean_direction * kAiPeekLeanOutScale);
     }
   }
 

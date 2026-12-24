@@ -3676,6 +3676,349 @@ void ShooterPeScene::syncSquadAndContracts(
   dynamic_group->updateMatrixWorld(true);
 }
 
+namespace {
+
+/**
+ * Concrete box helper for the fortified tactical window structure: keeps UVs in
+ * step with the real box size so the `concrete_wall` texture tiles at a stable
+ * density instead of stretching across the sill, jambs, and lintel.
+ */
+std::shared_ptr<fs::Mesh> makeWindowConcreteBox(const fs::Vector3& center,
+                                                const fs::Vector3& half_extents,
+                                                const fs::MaterialPtr& material,
+                                                const std::string& name) {
+  auto mesh = makeSceneBoxMesh(center, half_extents, material, name, true);
+  mesh->receiveShadow = true;
+  mesh->userData["surface_id"] =
+      static_cast<double>(static_cast<int>(MaterialSurfaceId::Concrete));
+  mesh->userData["is_window_concrete"] = 1.0;
+  if (mesh->geometry) {
+    if (auto uv_attr = mesh->geometry->uv()) {
+      const double span_u =
+          std::max(1.0, std::round((half_extents.x * 2.0 + half_extents.z * 2.0) / 1.6));
+      const double span_v =
+          std::max(1.0, std::round((half_extents.z * 2.0 + half_extents.y * 2.0) / 1.6));
+      for (std::size_t k = 0; k < uv_attr->count(); ++k) {
+        uv_attr->setXY(k, uv_attr->getX(k) * span_u, uv_attr->getY(k) * span_v);
+      }
+    }
+  }
+  return mesh;
+}
+
+/**
+ * Builds a detailed fortified concrete window frame in local space (origin at the
+ * base floor center of the wall, aperture looking down local -Z/+Z, width along X):
+ * lower sill wall + bevelled weapon-rest ledge cap, left/right jamb pillars, top
+ * lintel header, dark steel aperture trim bars, and a translucent breakable pane.
+ *
+ * The solid parts match `gameplay::TacticalWindowProp` BVH dimensions exactly so the
+ * visual frame never disagrees with the bullet-collision triangles.
+ */
+std::shared_ptr<fs::Group> buildTacticalWindowGroup(const gameplay::TacticalWindowProp& win,
+                                                    const fs::TexturePtr& concrete_map) {
+  const double width = std::max(0.40, win.width_m);
+  const double thickness = std::clamp(win.thickness_m, 0.06, 1.20);
+  const double wall_h = std::max(0.60, win.wall_height_m);
+  const double aperture_w =
+      std::clamp(win.aperture_width_m, 0.20, std::max(0.22, width - 0.10));
+  const double sill_h = std::clamp(win.sill_height_m, 0.05, std::max(0.06, wall_h - 0.30));
+  const double aperture_h = std::clamp(win.aperture_height_m,
+                                       0.20,
+                                       std::max(0.21, wall_h - sill_h - 0.10));
+  const double lintel_h = std::max(0.10, wall_h - sill_h - aperture_h);
+  const double jamb_w = std::max(0.05, 0.5 * (width - aperture_w));
+  const double aperture_top = sill_h + aperture_h;
+
+  auto group = fs::make<fs::Group>();
+  group->name = "tactical_window_frame";
+
+  // Weathered structural concrete (Poly Haven `concrete_wall` when it is loaded).
+  auto mat_concrete = fs::lambert({
+      .color = fs::Color(concrete_map ? 0xffffffu : 0x8b8477u),
+      .map = concrete_map,
+      .name = "window_weathered_concrete",
+  });
+  // Contrasting bevelled sill ledge: cold cast concrete with a steel sheen so the
+  // weapon rest reads instantly in the scene.
+  auto mat_ledge = fs::phong({
+      .color = fs::Color(0x7d838cu),
+      .specular = fs::Color(0xd2dae6),
+      .shininess = 72.0,
+      .name = "window_sill_ledge_cap",
+  });
+  auto mat_ledge_top = fs::phong({
+      .color = fs::Color(0x565c66u),
+      .specular = fs::Color(0x9fb0c6),
+      .shininess = 46.0,
+      .name = "window_sill_ledge_inset",
+  });
+  // Dark steel aperture trim lining the inside of the opening.
+  auto mat_steel = fs::phong({
+      .color = fs::Color(0x262b33u),
+      .specular = fs::Color(0x9aa6b8),
+      .shininess = 58.0,
+      .name = "window_steel_trim",
+  });
+  // Translucent light-blue breakable pane.
+  auto mat_glass = fs::lambert({
+      .color = fs::Color(0x9fd8ffu),
+      .transparent = true,
+      .opacity = 0.28,
+      .side = fs::Side::Double,
+      .depthWrite = false,
+      .name = "glass_pane",
+  });
+
+  const double half_t = thickness * 0.5;
+
+  // 0) Lower concrete sill wall: the solid breast of the window the player rests on.
+  group->add(makeWindowConcreteBox({0.0, sill_h * 0.5, 0.0},
+                                   {width * 0.5, sill_h * 0.5, half_t},
+                                   mat_concrete, "window_concrete_sill"));
+  // 1) Contrasting bevelled ledge cap: a real raised weapon-rest lip standing proud
+  //    of the sill on every side, so the shooting rest reads instantly in the scene.
+  const double ledge_top = sill_h + 0.060;
+  group->add(makeSceneBoxMesh({0.0, sill_h + 0.030, 0.0},
+                              {width * 0.515, 0.030, half_t * 1.18},
+                              mat_ledge, "window_sill_ledge_cap", true));
+  // Dark inset rest strip inlaid in the top of the cap (the exact lip the gun rides).
+  group->add(makeSceneBoxMesh({0.0, ledge_top + 0.004, 0.0},
+                              {aperture_w * 0.5, 0.007, half_t * 0.52},
+                              mat_ledge_top, "window_sill_ledge_inset", true));
+
+  // 2) Left and right vertical concrete jamb pillars framing the aperture.
+  const double jamb_cx = 0.5 * (aperture_w + jamb_w);
+  group->add(makeWindowConcreteBox({-jamb_cx, sill_h + aperture_h * 0.5, 0.0},
+                                   {jamb_w * 0.5, aperture_h * 0.5, half_t},
+                                   mat_concrete, "window_jamb_left"),
+             makeWindowConcreteBox({jamb_cx, sill_h + aperture_h * 0.5, 0.0},
+                                   {jamb_w * 0.5, aperture_h * 0.5, half_t},
+                                   mat_concrete, "window_jamb_right"));
+
+  // 3) Top concrete lintel header closing the frame above the opening.
+  group->add(makeWindowConcreteBox({0.0, aperture_top + lintel_h * 0.5, 0.0},
+                                   {width * 0.5, lintel_h * 0.5, half_t},
+                                   mat_concrete, "window_lintel_header"));
+
+  // 4) Dark steel window frame trim lining the inside of the aperture. The vertical
+  //    bars start above the ledge cap and the sill bar is the cap inlay, so no bar
+  //    is ever buried inside the concrete.
+  const double trim_r = std::max(0.012, 0.024 * std::min(1.0, thickness / 0.24));
+  const double trim_z = half_t * 0.66;
+  const double trim_bottom = ledge_top + 0.012;
+  const double trim_height = std::max(0.02, aperture_top - trim_bottom);
+  group->add(makeSceneBoxMesh({0.0, aperture_top - trim_r, 0.0},
+                              {aperture_w * 0.5, trim_r, trim_z},
+                              mat_steel, "window_trim_lintel_bar", true),
+             makeSceneBoxMesh({-(aperture_w * 0.5 - trim_r),
+                               trim_bottom + trim_height * 0.5, 0.0},
+                              {trim_r, trim_height * 0.5, trim_z},
+                              mat_steel, "window_trim_jamb_left_bar", true),
+             makeSceneBoxMesh({aperture_w * 0.5 - trim_r,
+                               trim_bottom + trim_height * 0.5, 0.0},
+                              {trim_r, trim_height * 0.5, trim_z},
+                              mat_steel, "window_trim_jamb_right_bar", true));
+
+  // 5) Central translucent light-blue glass pane (hidden once it is shot out).
+  const double glass_w = std::max(0.05, aperture_w - 2.0 * trim_r);
+  const double glass_bottom = trim_bottom + trim_r;
+  const double glass_h = std::max(0.05, aperture_top - trim_r - glass_bottom);
+  auto glass_geo = fs::boxGeometry(glass_w, glass_h, 0.012);
+  auto glass = fs::make<fs::Mesh>(glass_geo, mat_glass);
+  glass->name = "glass_pane";
+  glass->position.set(0.0, glass_bottom + glass_h * 0.5, 0.0);
+  glass->castShadow = false;
+  glass->receiveShadow = false;
+  glass->userData["is_glass_pane"] = 1.0;
+  group->add(glass);
+
+  group->userData["wall_width_m"] = width;
+  group->userData["sill_height_m"] = sill_h;
+  group->userData["aperture_top_m"] = aperture_top;
+  group->userData["aperture_width_m"] = aperture_w;
+  return group;
+}
+
+}  // namespace
+
+void ShooterPeScene::syncTacticalWindows(const std::vector<gameplay::TacticalWindowProp>& windows) {
+  if (!scene || !dynamic_group) {
+    return;
+  }
+
+  fs::TexturePtr concrete_map;
+  const auto tex_it = world_textures.find("concrete_wall");
+  if (tex_it != world_textures.end()) {
+    concrete_map = tex_it->second;
+  }
+
+  // Rebuild the whole pool when the prop count changes so stale frames never linger.
+  if (window_frame_groups.size() != windows.size()) {
+    for (auto& existing : window_frame_groups) {
+      if (existing) {
+        existing->removeFromParent();
+      }
+    }
+    window_frame_groups.clear();
+    window_frame_groups.reserve(windows.size());
+    for (std::size_t i = 0; i < windows.size(); ++i) {
+      auto grp = buildTacticalWindowGroup(windows[i], concrete_map);
+      grp->name = "tactical_window_frame_" + std::to_string(i);
+      dynamic_group->add(grp);
+      window_frame_groups.push_back(std::move(grp));
+    }
+  }
+
+  for (std::size_t i = 0; i < windows.size(); ++i) {
+    const gameplay::TacticalWindowProp& win = windows[i];
+    auto& grp = window_frame_groups[i];
+    if (!grp) {
+      continue;
+    }
+    grp->visible = true;
+    grp->position.set(win.center.x, win.center.y, win.center.z);
+    grp->rotation.order(fs::Euler::YXZ);
+    grp->rotation.set(0.0, win.yaw_rad, 0.0);
+    grp->scale.set(1.0, 1.0, 1.0);
+    grp->userData["prop_id"] = static_cast<double>(win.prop_id);
+    grp->userData["glass_broken"] = win.glass_broken ? 1.0 : 0.0;
+    grp->userData["has_glass"] = win.has_glass ? 1.0 : 0.0;
+    grp->userData["linked_glass_id"] = static_cast<double>(win.linked_glass_id);
+    grp->userData["yaw_rad"] = win.yaw_rad;
+
+    // Late-loaded `concrete_wall` texture: the frames may have been built before the
+    // Poly Haven atlas finished decoding, so paint the structural concrete on demand.
+    if (concrete_map && grp->userData["concrete_map_applied"] != 1.0) {
+      for (auto& child : grp->children) {
+        if (!child || child->userData.find("is_window_concrete") == child->userData.end()) {
+          continue;
+        }
+        if (auto concrete_mesh = std::dynamic_pointer_cast<fs::Mesh>(child);
+            concrete_mesh && concrete_mesh->material) {
+          concrete_mesh->material->map = concrete_map;
+          concrete_mesh->material->color.setHex(0xffffffu);
+          concrete_mesh->material->needsUpdate();
+        }
+      }
+      grp->userData["concrete_map_applied"] = 1.0;
+    }
+
+    // Hide the pane once the glass has been shot out (or when the frame was
+    // authored as an open, glass-less aperture).
+    const bool glass_visible = win.has_glass && !win.glass_broken;
+    for (auto& child : grp->children) {
+      if (!child || child->name != "glass_pane") {
+        continue;
+      }
+      child->visible = glass_visible;
+      if (auto glass_mesh = std::dynamic_pointer_cast<fs::Mesh>(child);
+          glass_mesh && glass_mesh->material) {
+        glass_mesh->material->opacity = glass_visible ? 0.28 : 0.0;
+        glass_mesh->material->transparent = true;
+      }
+    }
+  }
+
+  dynamic_group->updateMatrixWorld(true);
+}
+
+void ShooterPeScene::syncCoverDebugLines(const gameplay::CoverApertureCombatState& cover,
+                                         const Vec3& eye_pos,
+                                         bool show_debug) {
+  if (!scene || !dynamic_group) {
+    return;
+  }
+
+  // Lazily create the cover/aperture debug overlay once.
+  if (!cover_debug_lines) {
+    auto geo = fs::make<fs::BufferGeometry>();
+    auto pos_attr = fs::attr(std::vector<float>{}, 3);
+    pos_attr->setDynamic();
+    geo->setAttribute("position", std::move(pos_attr));
+
+    auto mat = fs::lineBasic({
+        .color = fs::Color(0x55e8ffu),
+        .fog = false,
+        .name = "cover_aperture_debug",
+    });
+    cover_debug_lines = fs::make<fs::LineSegments>(geo, mat);
+    cover_debug_lines->name = "cover_aperture_debug";
+    cover_debug_lines->frustumCulled = false;
+    cover_debug_lines->visible = false;
+    dynamic_group->add(cover_debug_lines);
+  }
+
+  if (!show_debug || (!cover.in_cover && !cover.bore_blocked)) {
+    cover_debug_lines->visible = false;
+    return;
+  }
+
+  std::vector<float> segments;
+  segments.reserve(6u * 12u);
+
+  auto appendSegment = [&segments](const Vec3& a, const Vec3& b) {
+    if (!std::isfinite(a.x) || !std::isfinite(a.y) || !std::isfinite(a.z) ||
+        !std::isfinite(b.x) || !std::isfinite(b.y) || !std::isfinite(b.z)) {
+      return;
+    }
+    segments.push_back(static_cast<float>(a.x));
+    segments.push_back(static_cast<float>(a.y));
+    segments.push_back(static_cast<float>(a.z));
+    segments.push_back(static_cast<float>(b.x));
+    segments.push_back(static_cast<float>(b.y));
+    segments.push_back(static_cast<float>(b.z));
+  };
+
+  // Small 3-axis cross marking an exact world anchor (cover lip / corner jamb).
+  auto appendCross = [&appendSegment](const Vec3& c, double radius) {
+    appendSegment(c + Vec3{-radius, 0.0, 0.0}, c + Vec3{radius, 0.0, 0.0});
+    appendSegment(c + Vec3{0.0, -radius, 0.0}, c + Vec3{0.0, radius, 0.0});
+    appendSegment(c + Vec3{0.0, 0.0, -radius}, c + Vec3{0.0, 0.0, radius});
+  };
+
+  // Crisp 3D X star so Height-over-Bore collisions are readable from any angle.
+  auto appendStar = [&appendSegment](const Vec3& c, double radius) {
+    const double d = radius * 0.70710678118654752;
+    appendSegment(c + Vec3{-d, -d, 0.0}, c + Vec3{d, d, 0.0});
+    appendSegment(c + Vec3{-d, d, 0.0}, c + Vec3{d, -d, 0.0});
+    appendSegment(c + Vec3{-d, 0.0, -d}, c + Vec3{d, 0.0, d});
+    appendSegment(c + Vec3{-d, 0.0, d}, c + Vec3{d, 0.0, -d});
+    appendSegment(c + Vec3{0.0, -d, -d}, c + Vec3{0.0, d, d});
+    appendSegment(c + Vec3{0.0, -d, d}, c + Vec3{0.0, d, -d});
+  };
+
+  const bool has_cover_point = distance(eye_pos, cover.cover_hit_point) > 1e-4;
+  const bool has_brace_point = distance(eye_pos, cover.brace_point) > 1e-4;
+
+  // 1) Eye -> cover lip ray: the exact sightline the aperture lets through.
+  if (has_cover_point) {
+    appendSegment(eye_pos, cover.cover_hit_point);
+    appendCross(cover.cover_hit_point, 0.07);
+  }
+  // 2) Brace anchor cross: where the weapon physically rests on the sill or jamb.
+  if (has_brace_point) {
+    appendCross(cover.brace_point, 0.085);
+  }
+  // 3) Auto-peek vector: from the sheltered eye to the peeked-out eye position.
+  const double peek_len = length(cover.peek_eye_offset);
+  if (cover.auto_peeking && peek_len > 1e-4) {
+    const Vec3 peek_eye = eye_pos + cover.peek_eye_offset;
+    appendSegment(eye_pos, peek_eye);
+    appendCross(peek_eye, 0.05);
+  }
+  // 4) Height-over-Bore block: a 3D X star on the sill/jamb the barrel hits.
+  if (cover.bore_blocked) {
+    appendStar(cover.bore_block_point, 0.11);
+    if (has_brace_point) {
+      appendSegment(cover.brace_point, cover.bore_block_point);
+    }
+  }
+
+  setDynamicGeometryAttributes(*cover_debug_lines->geometry, std::move(segments), nullptr);
+  cover_debug_lines->visible = true;
+}
+
 void ShooterPeScene::syncFromReplayPlayback(const fs::replay::ReplayPlayback& playback,
                                             double dt_s) {
   if (!playback.active() || !camera || !scene) {

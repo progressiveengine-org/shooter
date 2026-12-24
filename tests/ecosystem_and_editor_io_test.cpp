@@ -58,18 +58,19 @@ void testAllElevenPropKindsAndBrushCycle() {
          "SECURITY CAMERA");
   assert(std::string(scenarioPropKindName(ScenarioPropKind::AutoTurret)) == "AUTO TURRET");
   assert(std::string(scenarioPropKindName(ScenarioPropKind::AirdropPad)) == "AIRDROP PAD");
+  assert(std::string(scenarioPropKindName(ScenarioPropKind::TacticalWindow)) == "WINDOW COVER");
 
-  // cycleBrush() must walk 0..10 and wrap back to ExplosiveBarrel after 11 steps.
+  // cycleBrush() must walk 0..11 and wrap back to ExplosiveBarrel after 12 steps.
   ScenarioMapEditor editor;
   assert(editor.activeBrush() == ScenarioPropKind::ExplosiveBarrel);
-  for (int step = 1; step <= 11; ++step) {
+  for (int step = 1; step <= 12; ++step) {
     editor.cycleBrush();
-    assert(static_cast<int>(editor.activeBrush()) == (step % 11));
+    assert(static_cast<int>(editor.activeBrush()) == (step % 12));
   }
   assert(editor.activeBrush() == ScenarioPropKind::ExplosiveBarrel);
 
   // Every brush kind can be selected explicitly and placed.
-  for (int raw_kind = 0; raw_kind <= 10; ++raw_kind) {
+  for (int raw_kind = 0; raw_kind <= 11; ++raw_kind) {
     const auto kind = static_cast<ScenarioPropKind>(static_cast<std::uint8_t>(raw_kind));
     editor.setBrush(kind);
     assert(editor.activeBrush() == kind);
@@ -82,7 +83,7 @@ void testAllElevenPropKindsAndBrushCycle() {
     assert(placed.kind == kind);
     assert(placed.subtype == static_cast<std::uint16_t>(raw_kind));
   }
-  assert(editor.objectCount() == 11u);
+  assert(editor.objectCount() == 12u);
 
   // Step-12 brushes are individually addressable and keep their own labels.
   const PlacedScenarioObject cam =
@@ -101,9 +102,9 @@ void testAllElevenPropKindsAndBrushCycle() {
   assert(turret.label == "turret_roof");
   assert(pad.position.z == -18.0);
   assert(pad.label == "pad_alpha");
-  assert(editor.objectCount() == 14u);
+  assert(editor.objectCount() == 15u);
 
-  std::printf("[PASS] 11 scenario prop kinds, brush cycling, and Step-12 brush placement\n");
+  std::printf("[PASS] 12 scenario prop kinds, brush cycling, and Step-12/14 brush placement\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -241,9 +242,9 @@ void testPrettyAndCompactParsingVariants() {
   assert(from_spaced.objects()[1].yaw_rad == 0.0);
   assert(from_spaced.objects()[1].subtype == 0u);
 
-  // Numeric enum kinds 0..10 are accepted (brush payload index form).
+  // Numeric enum kinds 0..11 are accepted (brush payload index form).
   std::string numeric = "{\"version\":1,\"objects\":[";
-  for (int k = 0; k <= 10; ++k) {
+  for (int k = 0; k <= 11; ++k) {
     if (k != 0) {
       numeric += ",";
     }
@@ -254,8 +255,8 @@ void testPrettyAndCompactParsingVariants() {
   ScenarioMapEditor from_numeric;
   std::size_t numeric_count = 0u;
   assert(from_numeric.importScenarioJson(numeric, &numeric_count));
-  assert(numeric_count == 11u);
-  for (int k = 0; k <= 10; ++k) {
+  assert(numeric_count == 12u);
+  for (int k = 0; k <= 11; ++k) {
     assert(static_cast<int>(from_numeric.objects()[static_cast<std::size_t>(k)].kind) == k);
   }
 
@@ -286,7 +287,7 @@ void testMalformedJsonRejectionKeepsState() {
       "{\"version\":1,\"objects\":{}}",
       "{\"version\":1,\"objects\":[42]}",
       "{\"version\":1,\"objects\":[{\"id\":1,\"kind\":\"not_a_prop\",\"x\":0,\"y\":0,\"z\":0}]}",
-      "{\"version\":1,\"objects\":[{\"id\":1,\"kind\":11,\"x\":0,\"y\":0,\"z\":0}]}",
+      "{\"version\":1,\"objects\":[{\"id\":1,\"kind\":12,\"x\":0,\"y\":0,\"z\":0}]}",
       "{\"version\":1,\"objects\":[{\"id\":1,\"kind\":-1,\"x\":0,\"y\":0,\"z\":0}]}",
       "{\"version\":1,\"objects\":[{\"id\":1,\"kind\":true,\"x\":0,\"y\":0,\"z\":0}]}",
       "{\"version\":1,\"objects\":[{\"id\":1,\"kind\":\"auto_turret\",\"x\":\"bad\",\"y\":0,"
