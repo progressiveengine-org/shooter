@@ -112,6 +112,8 @@ class UdpShooterClient {
                          double now_s);
 
   void sendPing(double now_s);
+  void sendWorldAction(const WorldSyncEvent& ev);
+  [[nodiscard]] std::vector<ServerWorldEventsPacket> takeWorldEvents();
 
   [[nodiscard]] const PredictedClient& predicted() const noexcept { return predicted_; }
   [[nodiscard]] std::uint64_t bytesSent() const noexcept { return bytes_sent_; }
@@ -131,6 +133,7 @@ class UdpShooterClient {
   double rtt_ms_ = 0.0;
   Tick last_received_snap_tick_ = 0;
   std::deque<WorldSnapshotPacket> received_snapshots_;
+  std::vector<ServerWorldEventsPacket> pending_world_events_;
   PredictedClient predicted_{};
   std::uint64_t bytes_sent_ = 0;
   std::uint64_t bytes_received_ = 0;

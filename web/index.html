@@ -357,12 +357,14 @@
       <span><strong>LMB / RMB</strong> Fire / Aim Down Sights</span>
       <span><strong>Shift (ADS)</strong> Hold Breath / Steady Scope</span>
       <span><strong>1 / 2 / 3</strong> Bolt 7.62 / Carbine / Pistol</span>
+      <span><strong>6 / 7 / 8</strong> Shotgun 12G / SMG 9mm / 40mm HE</span>
       <span><strong>Space / Ctrl</strong> Jump / Crouch</span>
       <span><strong>R</strong> Reload / Clear Jam</span>
       <span><strong>G / B</strong> Frag Grenade / Fire Mode</span>
-      <span><strong>4 / 5 / 6</strong> Armor Plate / Medkit / Smoke</span>
-      <span><strong>E / F</strong> Search Crates &amp; Pickup / Cycle Attachments</span>
-      <span><strong>Tab / I</strong> Backpack / Stash / Trader / Mail / Repair</span>
+      <span><strong>4 / 5</strong> Armor Plate / Medkit</span>
+      <span><strong>E / F</strong> Safe-Zone NPC &amp; Crates / Cycle Attachments</span>
+      <span><strong>J</strong> Toggle Laser Target Designator</span>
+      <span><strong>Tab / I</strong> Backpack / Stash / Trader / Mail / Quests</span>
       <span><strong>O / K / N</strong> Day/Night / Flashlight / NVG</span>
       <span><strong>Y / [ / ]</strong> Ammo Type / Optic Zeroing (50-300m)</span>
       <span><strong>V</strong> Deploy Squad Rally Beacon</span>
@@ -385,6 +387,7 @@
         <select id="map-select" class="stage-select" aria-label="Map selector">
           <option value="range">Tactical Range (Multi-Story)</option>
           <option value="parkhaus">Parkhaus 4-Floor GLB</option>
+          <option value="baunatal">Baunatal ZOB (Real GLB)</option>
         </select>
       </div>
       <div class="stage-row">
@@ -426,7 +429,9 @@
       const initialMode = (params.get('mode') || 'domination').toLowerCase();
       const defaultUrl = 'ws://127.0.0.1:27016';
 
-      mapSelect.value = (initialMap === 'parkhaus') ? 'parkhaus' : 'range';
+      mapSelect.value = (initialMap === 'baunatal')
+        ? 'baunatal'
+        : ((initialMap === 'parkhaus') ? 'parkhaus' : 'range');
       modeSelect.value = (initialMode === 'extraction') ? 'extraction' : 'domination';
 
       function buildUrl(connectTarget) {
@@ -440,7 +445,9 @@
       }
 
       function updateMeta() {
-        const mapLabel = (mapSelect.value === 'parkhaus') ? 'Parkhaus 4F' : 'Range';
+        const mapLabel = (mapSelect.value === 'baunatal')
+          ? 'Baunatal ZOB'
+          : ((mapSelect.value === 'parkhaus') ? 'Parkhaus 4F' : 'Range');
         const modeLabel = (modeSelect.value === 'extraction') ? 'Extraction' : 'Domination';
         if (existingConnect) {
           meta.textContent = 'Live: ' + existingConnect + ' | ' + mapLabel + ' / ' + modeLabel;

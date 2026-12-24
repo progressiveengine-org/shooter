@@ -56,6 +56,7 @@ if(SH_WASM)
     src/gameplay/safe_zone_and_world.cpp
     src/gameplay/economy_and_gunsmith.cpp
     src/gameplay/respawn_and_stealth.cpp
+    src/gameplay/quests_and_factions.cpp
     src/adapters/ecosystem_bridges.cpp
     src/render/combat_vfx.cpp
     src/render/combat_hud.cpp
@@ -166,6 +167,7 @@ add_library(shooter_core STATIC
   src/gameplay/safe_zone_and_world.cpp
   src/gameplay/economy_and_gunsmith.cpp
   src/gameplay/respawn_and_stealth.cpp
+  src/gameplay/quests_and_factions.cpp
   src/adapters/ecosystem_bridges.cpp
   src/render/combat_vfx.cpp
   src/render/combat_hud.cpp
@@ -227,16 +229,20 @@ if(SH_TESTS)
       multistory_parkhaus_test
       weapon_combat_test
       step7_weapons_safezone_ai_test
+      step9_weapons_laser_test
+      baunatal_glb_arena_test
       net_lagcomp_test
       net_udp_server_test
       ws_bridge_crossplay_test
       mmo_cell_cluster_test
       mmo_multiprocess_cluster_test
       mmo_ws_2d_stash_replay_test
+      mmo_world_sync_crossplay_test
       interp_squad_tactical_test
       tactical_ai_alife_test
       inventory_modes_test
       economy_gunsmith_mail_test
+      quests_factions_npc_test
       respawn_navmesh_stealth_test
       cluster_dashboard_test
       mod_pack_test

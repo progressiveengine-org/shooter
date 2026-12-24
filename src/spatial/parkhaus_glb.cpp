@@ -20,6 +20,12 @@
 #include "engine/engine.h"
 #include "engine/gltf.h"
 #include "render/pe_shooter_scene.hpp"
+#include "spatial/bvh3d.h"
+#include "spatial/building_probe.h"
+#include "spatial/navmesh3d.h"
+#ifndef __EMSCRIPTEN__
+#include <fstream>
+#endif
 #endif
 
 namespace shooter::spatial {
@@ -890,6 +896,156 @@ void initParkhausScene(ShooterPeScene& pe_scene,
   pe_scene.vfx.attachToScene(*pe_scene.scene);
   pe_scene.scene->updateMatrixWorld(true);
 }
+
+[[nodiscard]] bool isFiniteVec3(const Vec3& v) noexcept {
+  return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+}
+
+[[nodiscard]] Vec3 toShooterVec(const fs::Vector3& v) noexcept {
+  return Vec3{v.x, v.y, v.z};
+}
+
+[[nodiscard]] double dist3D(const Vec3& a, const Vec3& b) noexcept {
+  return distance(a, b);
+}
+
+void initBaunatalParkhausScene(ShooterPeScene& pe_scene,
+                               const ParkhausArenaInfo& info,
+                               const fs::gltf::Model& model,
+                               const std::vector<fs::spatial::FloorBand>& bands) {
+  pe_scene.scene = fs::make<fs::Scene>();
+  pe_scene.scene->name = "shooter_baunatal_parkhaus_arena";
+  pe_scene.scene->background = fs::Color(0x6D8294);
+  pe_scene.scene->fog = std::make_shared<fs::Fog>(fs::Color(0x52616D), 28.0, 120.0);
+
+  auto ambient = fs::ambientLight(fs::Color(0x9aa8ba), 0.45);
+  ambient->name = "parkhaus_ambient_light";
+  auto hemi = fs::hemisphereLight(fs::Color(0xe2efff), fs::Color(0x3a4552), 0.85);
+  hemi->name = "parkhaus_hemisphere_light";
+  auto sun = fs::directionalLight(fs::Color(0xfff5e6), 1.15);
+  sun->position.set(35.0, 55.0, 25.0);
+  sun->castShadow = true;
+  sun->name = "parkhaus_sun_light";
+  pe_scene.scene->add(ambient, hemi, sun);
+
+  // Interior warm PointLights distributed across every discovered Baunatal floor band
+  // so multi-deck corridors remain readable and atmospheric at both Noon and Night.
+  const std::size_t band_count = bands.size();
+  for (std::size_t i = 0; i < band_count; ++i) {
+    const fs::spatial::FloorBand& band = bands[i];
+    const double span_x = std::max(6.0, band.max_pt.x - band.min_pt.x);
+    const double span_z = std::max(6.0, band.max_pt.z - band.min_pt.z);
+    const double ceiling_y = band.elevation_y + 2.45;
+    const double offset_x = std::min(8.0, span_x * 0.24);
+    const double offset_z = std::min(5.0, span_z * 0.18);
+    const double xs[2] = {band.centroid.x - offset_x, band.centroid.x + offset_x};
+    for (int k = 0; k < 2; ++k) {
+      auto lamp = fs::pointLight(fs::Color(0xffdfb2u), 4.0, 22.0, 1.8);
+      lamp->name = "parkhaus_band_lamp_" + std::to_string(i) + "_" + std::to_string(k);
+      lamp->position.set(xs[k], ceiling_y, band.centroid.z + ((k == 0) ? -offset_z : offset_z));
+      pe_scene.scene->add(lamp);
+    }
+  }
+  if (band_count == 0u) {
+    auto fallback_lamp = fs::pointLight(fs::Color(0xffdfb2u), 4.2, 22.0, 1.8);
+    fallback_lamp->name = "parkhaus_warm_lamp_fallback";
+    fallback_lamp->position.set(info.player_spawn.x, info.player_spawn.y + 2.5, info.player_spawn.z);
+    pe_scene.scene->add(fallback_lamp);
+  }
+
+  // Build untouched PBR geometry from the real Baunatal GLB (preserving all 20 embedded
+  // materials and 4 embedded textures), and enable shadow reception/casting on all meshes.
+  fs::ObjectPtr glb_obj = fs::gltf::buildObject(model);
+  if (glb_obj) {
+    glb_obj->name = "parkhaus_static_geometry";
+    glb_obj->traverse([&](fs::Object3D& obj) {
+      if (!obj.isMesh()) {
+        return;
+      }
+      auto* mesh = dynamic_cast<fs::Mesh*>(&obj);
+      if (!mesh) {
+        return;
+      }
+      mesh->castShadow = true;
+      mesh->receiveShadow = true;
+    });
+    pe_scene.scene->add(glb_obj);
+  }
+
+  pe_scene.dynamic_group = fs::make<fs::Group>();
+  pe_scene.dynamic_group->name = "dynamic_entities";
+  pe_scene.scene->add(pe_scene.dynamic_group);
+
+  pe_scene.target_meshes.clear();
+  pe_scene.skinned_targets.clear();
+  pe_scene.grenade_meshes.clear();
+  pe_scene.zone_meshes.clear();
+  pe_scene.loot_meshes.clear();
+  pe_scene.smoke_meshes.clear();
+  pe_scene.ping_meshes.clear();
+  pe_scene.safe_zone_meshes.clear();
+  pe_scene.barrel_groups.clear();
+  pe_scene.loot_prop_groups.clear();
+  pe_scene.npc_groups.clear();
+  pe_scene.recent_tracers_.clear();
+  pe_scene.last_synced_tick_ = 0xFFFFFFFFu;
+  pe_scene.target_geometry = nullptr;
+  pe_scene.grenade_geometry = nullptr;
+  pe_scene.zone_ring_geometry = nullptr;
+  pe_scene.loot_crate_geometry = nullptr;
+  pe_scene.smoke_sphere_geometry = nullptr;
+  pe_scene.ping_beam_geometry = nullptr;
+
+  // Ballistic tracer wireframe segments.
+  auto tracer_geo = fs::make<fs::BufferGeometry>();
+  auto empty_pos = fs::attr(std::vector<float>{}, 3);
+  empty_pos->setDynamic();
+  tracer_geo->setAttribute("position", std::move(empty_pos));
+  auto tracer_mat = fs::lineBasic({
+      .color = fs::Color(0xffd866),
+      .fog = false,
+      .name = "ballistic_tracers",
+  });
+  pe_scene.tracer_lines = fs::make<fs::LineSegments>(tracer_geo, tracer_mat);
+  pe_scene.tracer_lines->name = "ballistic_tracers";
+  pe_scene.tracer_lines->frustumCulled = false;
+  pe_scene.tracer_lines->visible = false;
+  pe_scene.dynamic_group->add(pe_scene.tracer_lines);
+
+  // Debug hitbox wireframe segments.
+  auto hit_geo = fs::make<fs::BufferGeometry>();
+  auto hit_pos = fs::attr(std::vector<float>{}, 3);
+  hit_pos->setDynamic();
+  auto hit_col = fs::attr(std::vector<float>{}, 3);
+  hit_col->setDynamic();
+  hit_geo->setAttribute("position", std::move(hit_pos));
+  hit_geo->setAttribute("color", std::move(hit_col));
+  auto hit_mat = fs::lineBasic({
+      .color = fs::Color(0xffffff),
+      .vertexColors = true,
+      .fog = false,
+      .name = "hitbox_debug_wireframe",
+  });
+  pe_scene.hitbox_lines = fs::make<fs::LineSegments>(hit_geo, hit_mat);
+  pe_scene.hitbox_lines->name = "hitbox_debug_wireframe";
+  pe_scene.hitbox_lines->frustumCulled = false;
+  pe_scene.hitbox_lines->visible = false;
+  pe_scene.dynamic_group->add(pe_scene.hitbox_lines);
+
+  pe_scene.camera = fs::perspectiveCamera(75.0, 16.0 / 9.0, 0.08, 220.0);
+  pe_scene.camera->rotation.order(fs::Euler::YXZ);
+  pe_scene.camera->position.set(
+      info.player_spawn.x,
+      info.player_spawn.y + 1.62,
+      info.player_spawn.z);
+  pe_scene.camera->rotation.set(0.0, 0.0, 0.0);
+  pe_scene.camera->updateProjectionMatrix();
+  pe_scene.camera->updateMatrixWorld(true);
+
+  pe_scene.vfx.clear();
+  pe_scene.vfx.attachToScene(*pe_scene.scene);
+  pe_scene.scene->updateMatrixWorld(true);
+}
 #endif
 
 }  // namespace
@@ -926,6 +1082,267 @@ ParkhausArenaInfo buildParkhausArena(Bvh3D& out_bvh,
     initParkhausScene(*out_scene, info, model);
   }
   return info;
+}
+
+ParkhausArenaInfo buildBaunatalParkhausArena(
+    Bvh3D& out_bvh,
+    shooter::ShooterPeScene* out_scene,
+    const std::vector<std::uint8_t>& glb_bytes) {
+  fs::gltf::Model model{};
+  std::string why;
+  if (glb_bytes.empty() || !fs::gltf::parseGlb(glb_bytes, model, &why) ||
+      model.triangles == 0u || model.prims.empty()) {
+    return buildParkhausArena(out_bvh, out_scene);
+  }
+
+  // Ingest BOTH FS_DRIVABLE decks/ramps and INTERIOR_ParkhausKit structural
+  // pillars, walls, stairwells, and railings by disabling tag-only filtering.
+  constexpr EntityId kWorldId = 1001u;
+  std::vector<Triangle> tris;
+  tris.reserve(model.triangles + 16u);
+  appendFromGltfModel(
+      tris, model, kWorldId, MaterialSurfaceId::Concrete, Vec3{}, false);
+  if (tris.empty()) {
+    return buildParkhausArena(out_bvh, out_scene);
+  }
+
+  // Measure the real garage bounds before appending the infinite-fall safety slab.
+  Aabb3 glb_bounds;
+  for (const Triangle& tri : tris) {
+    glb_bounds.expand(tri.v0);
+    glb_bounds.expand(tri.v1);
+    glb_bounds.expand(tri.v2);
+  }
+
+  // Append a large ground safety floor slab just beneath `glb_bounds.min.y - 0.15`
+  // so players and grenades can never fall infinitely outside the garage apron.
+  const double slab_top_y = glb_bounds.min.y - 0.15;
+  const double slab_half_y = 0.30;
+  const double slab_cx = (glb_bounds.min.x + glb_bounds.max.x) * 0.5;
+  const double slab_cz = (glb_bounds.min.z + glb_bounds.max.z) * 0.5;
+  const double slab_half_x =
+      std::max(120.0, (glb_bounds.max.x - glb_bounds.min.x) * 0.5 + 60.0);
+  const double slab_half_z =
+      std::max(120.0, (glb_bounds.max.z - glb_bounds.min.z) * 0.5 + 60.0);
+  appendBoxTriangles(
+      tris,
+      Vec3{slab_cx, slab_top_y - slab_half_y, slab_cz},
+      Vec3{slab_half_x, slab_half_y, slab_half_z},
+      1002u,
+      CollisionLayer::kWorldStatic | CollisionLayer::kDrivable |
+          CollisionLayer::kSoundOcclusion,
+      MaterialSurfaceId::Concrete,
+      0.60);
+
+  ParkhausArenaInfo info{};
+  info.glb_byte_size = glb_bytes.size();
+  info.bvh_triangle_count = tris.size();
+  info.static_mesh_count = model.prims.size();
+
+  // Mirror triangles into Progressive Engine's fs::spatial::Bvh3D for building analysis.
+  std::vector<fs::spatial::Triangle> pe_tris;
+  pe_tris.reserve(tris.size());
+  for (const Triangle& tri : tris) {
+    fs::spatial::Triangle out{};
+    out.v0 = fs::Vector3{tri.v0.x, tri.v0.y, tri.v0.z};
+    out.v1 = fs::Vector3{tri.v1.x, tri.v1.y, tri.v1.z};
+    out.v2 = fs::Vector3{tri.v2.x, tri.v2.y, tri.v2.z};
+    out.objectId = static_cast<std::uint64_t>(tri.object_id);
+    out.layerMask = tri.layer_mask;
+    out.materialTag = static_cast<std::uint16_t>(tri.material);
+    out.thicknessHint = tri.thickness_hint_m;
+    pe_tris.push_back(out);
+  }
+
+  out_bvh.build(std::move(tris));
+
+  fs::spatial::Bvh3D pe_bvh{};
+  pe_bvh.build(std::move(pe_tris));
+
+  fs::spatial::NavMeshConfig nav_cfg{};
+  nav_cfg.cell_size_m = 2.0;
+  fs::spatial::NavMesh3D nav{};
+  const fs::Vector3 nav_min{
+      glb_bounds.min.x,
+      glb_bounds.min.y - 0.10,
+      glb_bounds.min.z};
+  const fs::Vector3 nav_max{
+      glb_bounds.max.x,
+      glb_bounds.max.y + 0.50,
+      glb_bounds.max.z};
+  nav.buildFromBvh(pe_bvh, nav_min, nav_max, nav_cfg);
+
+  fs::spatial::BuildingProbeConfig probe_cfg{};
+  probe_cfg.max_tactical_spots = 24u;
+  const fs::spatial::BuildingProbeResult probe =
+      fs::spatial::analyzeBuildingFloors(pe_bvh, nav, probe_cfg);
+
+  // 1) Discovered floor elevation bands.
+  info.floor_y_m.clear();
+  info.floor_y_m.reserve(probe.floors.size());
+  for (const fs::spatial::FloorBand& band : probe.floors) {
+    info.floor_y_m.push_back(band.elevation_y);
+  }
+
+  // 2) Primary spawn and highest overlook.
+  const Vec3 probe_spawn = toShooterVec(probe.primary_spawn);
+  if (probe.valid && isFiniteVec3(probe_spawn)) {
+    info.player_spawn = probe_spawn;
+  } else {
+    info.player_spawn = Vec3{0.0, 0.0, 10.0};
+  }
+
+  const Vec3 probe_overlook = toShooterVec(probe.highest_overlook);
+  if (probe.valid && isFiniteVec3(probe_overlook)) {
+    info.extraction_zone = probe_overlook;
+  } else if (!probe.floors.empty()) {
+    info.extraction_zone = toShooterVec(probe.floors.back().centroid);
+  } else {
+    info.extraction_zone = info.player_spawn + Vec3{0.0, 6.4, -8.0};
+  }
+
+  // 3) Bot spawns: up to 5 well-spaced tactical spots farthest from player_spawn
+  // (preferring at least 10 m away).
+  std::vector<Vec3> candidates;
+  candidates.reserve(probe.tactical_spots.size());
+  for (const fs::Vector3& spot : probe.tactical_spots) {
+    const Vec3 p = toShooterVec(spot);
+    if (isFiniteVec3(p)) {
+      candidates.push_back(p);
+    }
+  }
+  std::vector<Vec3> sorted_spots = candidates;
+  std::sort(sorted_spots.begin(),
+            sorted_spots.end(),
+            [&](const Vec3& a, const Vec3& b) {
+              return dist3D(a, info.player_spawn) >
+                     dist3D(b, info.player_spawn);
+            });
+
+  info.bot_spawns.clear();
+  for (double min_sep : {10.0, 5.0, 0.0}) {
+    for (const Vec3& spot : sorted_spots) {
+      if (info.bot_spawns.size() >= 5u) {
+        break;
+      }
+      if (dist3D(spot, info.player_spawn) < min_sep) {
+        continue;
+      }
+      bool too_close = false;
+      for (const Vec3& chosen : info.bot_spawns) {
+        if (dist3D(spot, chosen) < 4.0) {
+          too_close = true;
+          break;
+        }
+      }
+      if (!too_close) {
+        info.bot_spawns.push_back(spot);
+      }
+    }
+    if (info.bot_spawns.size() >= 5u) {
+      break;
+    }
+  }
+  // Fill remaining bot spawns from floor band centroids if needed.
+  for (const fs::spatial::FloorBand& band : probe.floors) {
+    if (info.bot_spawns.size() >= 5u) {
+      break;
+    }
+    const Vec3 c = toShooterVec(band.centroid);
+    if (dist3D(c, info.player_spawn) >= 4.0) {
+      bool too_close = false;
+      for (const Vec3& chosen : info.bot_spawns) {
+        if (dist3D(c, chosen) < 4.0) {
+          too_close = true;
+          break;
+        }
+      }
+      if (!too_close) {
+        info.bot_spawns.push_back(c);
+      }
+    }
+  }
+  if (info.bot_spawns.empty()) {
+    info.bot_spawns.push_back(
+        info.player_spawn + Vec3{-10.0, 0.0, -4.0});
+  }
+
+  // 4) Domination zones across lowest, mid, and highest floor bands (up to 3).
+  info.domination_zones.clear();
+  if (!probe.floors.empty()) {
+    const std::size_t n = probe.floors.size();
+    const std::size_t indices[3] = {0u, n / 2u, n - 1u};
+    const std::size_t target_count = std::min<std::size_t>(3u, n);
+    for (std::size_t k = 0; k < target_count; ++k) {
+      info.domination_zones.push_back(
+          toShooterVec(probe.floors[indices[k]].centroid));
+    }
+  }
+
+  // 5) Loot spawns: up to 6 points from probe.tactical_spots.
+  info.loot_spawns.clear();
+  for (const Vec3& spot : candidates) {
+    if (info.loot_spawns.size() >= 6u) {
+      break;
+    }
+    info.loot_spawns.push_back(spot);
+  }
+  for (const fs::spatial::FloorBand& band : probe.floors) {
+    if (info.loot_spawns.size() >= 6u) {
+      break;
+    }
+    info.loot_spawns.push_back(toShooterVec(band.centroid));
+  }
+
+  // 6) Cover pillars: remaining tactical spots plus floor band centroids.
+  info.cover_pillars.clear();
+  for (const Vec3& spot : candidates) {
+    bool used_as_bot = false;
+    for (const Vec3& b : info.bot_spawns) {
+      if (dist3D(spot, b) < 0.25) {
+        used_as_bot = true;
+        break;
+      }
+    }
+    if (!used_as_bot) {
+      info.cover_pillars.push_back(spot);
+    }
+  }
+  for (const fs::spatial::FloorBand& band : probe.floors) {
+    info.cover_pillars.push_back(toShooterVec(band.centroid));
+  }
+
+  if (out_scene != nullptr) {
+    initBaunatalParkhausScene(*out_scene, info, model, probe.floors);
+  }
+  return info;
+}
+
+ParkhausArenaInfo buildBaunatalParkhausArenaFromFile(
+    Bvh3D& out_bvh,
+    shooter::ShooterPeScene* out_scene,
+    const std::string& glb_path) {
+#ifndef __EMSCRIPTEN__
+  if (!glb_path.empty()) {
+    std::ifstream file(glb_path, std::ios::binary);
+    if (file) {
+      file.seekg(0, std::ios::end);
+      const std::streamoff file_size = file.tellg();
+      if (file_size > 0) {
+        file.seekg(0, std::ios::beg);
+        std::vector<std::uint8_t> glb_bytes(
+            static_cast<std::size_t>(file_size));
+        file.read(reinterpret_cast<char*>(glb_bytes.data()), file_size);
+        if (file && static_cast<std::streamsize>(file.gcount()) == file_size) {
+          return buildBaunatalParkhausArena(out_bvh, out_scene, glb_bytes);
+        }
+      }
+    }
+  }
+#else
+  (void)glb_path;
+#endif
+  return buildParkhausArena(out_bvh, out_scene);
 }
 
 #else

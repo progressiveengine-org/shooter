@@ -345,8 +345,7 @@ bool readClusterHeader(BitReader& in, ClusterPacketHeader& out) noexcept {
     return false;
   }
   if (raw_type < static_cast<std::uint8_t>(ClusterPacketType::CellRegister) ||
-      raw_type >
-          static_cast<std::uint8_t>(ClusterPacketType::RouterRemoveEntity)) {
+      raw_type > static_cast<std::uint8_t>(ClusterPacketType::CellWorldEventsSync)) {
     return false;
   }
   out.magic = magic;
@@ -661,6 +660,8 @@ bool CellAppNode::start(CellId cell_id,
   ghosts_by_cell_.clear();
   ghosts_.clear();
   entity_to_client_id_.clear();
+  pending_world_events_.clear();
+  replicated_world_events_.clear();
   metrics_ = ClusterNetMetrics{};
 
   if (!socket_.openAndBind(cluster_port, loopback_only, why)) {
@@ -1049,10 +1050,31 @@ void CellAppNode::pollNetwork(double now_s) {
         break;
       }
 
+      case ClusterPacketType::CellWorldEventsSync: {
+        const CellId from_cell = in.readU32();
+        ServerWorldEventsPacket pkt{};
+        if (!decodeWorldEvents(in, pkt) || in.overflow()) {
+          continue;
+        }
+        if (from_cell != kInvalidCellId && from_cell == cell_id_) {
+          continue;
+        }
+        replicated_world_events_.insert(replicated_world_events_.end(),
+                                        pkt.events.begin(), pkt.events.end());
+        metrics_.world_events_replicated +=
+            static_cast<std::uint64_t>(pkt.events.size());
+        break;
+      }
+
       default:
         break;
     }
   }
+}
+
+void CellAppNode::publishWorldEvent(const WorldSyncEvent& ev) {
+  pending_world_events_.push_back(ev);
+  replicated_world_events_.push_back(ev);
 }
 
 void CellAppNode::stepTick(double now_s) {
@@ -1288,6 +1310,18 @@ void CellAppNode::pushSnapshotsAndEventsToRouter() {
     encodeCombatEvents(combat, body);
     sendClusterPacket(router_ep_, ClusterPacketType::CellCombatEventsPush,
                       body);
+  }
+
+  if (!pending_world_events_.empty()) {
+    ServerWorldEventsPacket world_pkt{};
+    world_pkt.server_tick = world_.currentTick();
+    world_pkt.events = std::move(pending_world_events_);
+    pending_world_events_.clear();
+    BitWriter body;
+    encodeWorldEvents(world_pkt, body);
+    sendClusterPacket(router_ep_, ClusterPacketType::CellWorldEventsPush, body);
+    metrics_.world_events_replicated +=
+        static_cast<std::uint64_t>(world_pkt.events.size());
   }
 }
 
@@ -1553,6 +1587,38 @@ void BaseAppRouter::broadcastTopology() {
   }
 }
 
+void BaseAppRouter::broadcastWorldEventsToClientsAndCells(
+    const ServerWorldEventsPacket& pkt,
+    CellId exclude_cell) {
+  BitWriter ev_body;
+  encodeWorldEvents(pkt, ev_body);
+  for (const auto& entry : clients_) {
+    const ClientProxy& proxy = entry.second;
+    sendClientPacket(proxy.endpoint, proxy.client_id,
+                     PacketType::ServerWorldEvents, ev_body);
+  }
+  for (auto& wc : ws_clients_) {
+    if (wc.fd >= 0 && wc.handshake_done) {
+      sendWsClientPacket(wc, PacketType::ServerWorldEvents, ev_body);
+    }
+  }
+
+  BitWriter cell_body;
+  cell_body.writeU32(exclude_cell);
+  for (std::uint8_t byte : ev_body.bytes()) {
+    cell_body.writeU8(byte);
+  }
+  for (const auto& c : cells_) {
+    if (exclude_cell != kInvalidCellId && c.cell_id == exclude_cell) {
+      continue;
+    }
+    sendClusterPacket(c.cluster_ep, ClusterPacketType::CellWorldEventsSync,
+                      cell_body);
+  }
+  metrics_.world_events_replicated +=
+      static_cast<std::uint64_t>(pkt.events.size());
+}
+
 void BaseAppRouter::pollAndTick(double now_s) {
   pollClusterSocket(now_s);
   pollClientSocket(now_s);
@@ -1717,6 +1783,25 @@ void BaseAppRouter::pollClientSocket(double now_s) {
         BitWriter body;
         encodePingPong(ping, body);
         sendClientPacket(src, hdr.client_id, PacketType::Pong, body);
+        break;
+      }
+
+      case PacketType::ClientWorldAction: {
+        ServerWorldEventsPacket pkt{};
+        if (!decodeWorldEvents(in, pkt) || pkt.events.empty()) {
+          continue;
+        }
+        const auto it = clients_.find(hdr.client_id);
+        if (it == clients_.end() || it->second.endpoint != src) {
+          continue;
+        }
+        ClientProxy& proxy = it->second;
+        proxy.last_heard_s = now_s;
+        for (auto& ev : pkt.events) {
+          ev.actor_id = proxy.entity_id;
+          ev.team_id = proxy.team_id;
+        }
+        broadcastWorldEventsToClientsAndCells(pkt, kInvalidCellId);
         break;
       }
 
@@ -2067,6 +2152,24 @@ void BaseAppRouter::handleWsBinaryPayload(
       break;
     }
 
+    case PacketType::ClientWorldAction: {
+      ServerWorldEventsPacket pkt{};
+      if (!decodeWorldEvents(in, pkt) || pkt.events.empty()) {
+        return;
+      }
+      if (c.client_id == 0u || hdr.client_id != c.client_id ||
+          c.entity_id == kInvalidEntityId) {
+        return;
+      }
+      c.last_heard_s = now_s;
+      for (auto& ev : pkt.events) {
+        ev.actor_id = c.entity_id;
+        ev.team_id = c.team_id;
+      }
+      broadcastWorldEventsToClientsAndCells(pkt, kInvalidCellId);
+      break;
+    }
+
     case PacketType::Disconnect: {
       if (hdr.client_id == c.client_id) {
         if (c.entity_id != kInvalidEntityId) {
@@ -2397,6 +2500,22 @@ void BaseAppRouter::pollClusterSocket(double now_s) {
             sendWsClientPacket(wc, PacketType::ServerCombatEvents, ev_body);
           }
         }
+        break;
+      }
+
+      case ClusterPacketType::CellWorldEventsPush: {
+        ServerWorldEventsPacket pkt{};
+        if (!decodeWorldEvents(in, pkt) || in.overflow()) {
+          continue;
+        }
+        CellId sender_cell = kInvalidCellId;
+        for (const auto& c : cells_) {
+          if (c.cluster_ep == src) {
+            sender_cell = c.cell_id;
+            break;
+          }
+        }
+        broadcastWorldEventsToClientsAndCells(pkt, sender_cell);
         break;
       }
 

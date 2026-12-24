@@ -18,10 +18,12 @@ enum class AttachmentKind : std::uint8_t {
   Scope4x = 3,
   ExtendedMag = 4,
   VerticalGrip = 5,
+  LaserSight = 6,
 };
 
 struct WeaponLoadoutModifiers {
   bool suppressed = false;
+  bool has_laser_sight = false;
   double sound_range_scale = 1.0;
   double recoil_scale = 1.0;
   double spread_scale = 1.0;

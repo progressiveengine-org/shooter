@@ -35,6 +35,8 @@ enum class ClusterPacketType : std::uint8_t {
   CellProjectileTransfer = 10,
   CellLoadReport = 11,
   RouterRemoveEntity = 12,
+  CellWorldEventsPush = 13,
+  CellWorldEventsSync = 14,
 };
 
 struct CellDescriptor {
@@ -58,6 +60,7 @@ struct ClusterNetMetrics {
   std::uint64_t projectiles_received_in = 0;
   std::uint64_t snapshots_pushed = 0;
   std::uint64_t boundary_rebalances = 0;
+  std::uint64_t world_events_replicated = 0;
 };
 
 /**
@@ -117,6 +120,13 @@ class CellAppNode {
   void pollNetwork(double now_s);
   void stepTick(double now_s);
 
+  /** Enqueues an authoritative world-state event (crate search, barrel blast, rally beacon) for cross-cell & client replication. */
+  void publishWorldEvent(const WorldSyncEvent& ev);
+  [[nodiscard]] const std::vector<WorldSyncEvent>& replicatedWorldEvents() const noexcept {
+    return replicated_world_events_;
+  }
+  void clearReplicatedWorldEvents() { replicated_world_events_.clear(); }
+
   [[nodiscard]] const AuthoritativeCellWorld& world() const noexcept { return world_; }
   [[nodiscard]] AuthoritativeCellWorld& worldMut() noexcept { return world_; }
   [[nodiscard]] const std::vector<GhostEntity>& ghosts() const noexcept { return ghosts_; }
@@ -141,6 +151,8 @@ class CellAppNode {
   std::unordered_map<CellId, std::vector<GhostEntity>> ghosts_by_cell_;
   std::vector<GhostEntity> ghosts_;
   std::unordered_map<EntityId, std::uint16_t> entity_to_client_id_;
+  std::vector<WorldSyncEvent> pending_world_events_;
+  std::vector<WorldSyncEvent> replicated_world_events_;
   ClusterNetMetrics metrics_{};
 
   void sendClusterPacket(const UdpEndpoint& dst,
@@ -271,6 +283,8 @@ class BaseAppRouter {
                          ClusterPacketType type,
                          const BitWriter& body);
   void broadcastTopology();
+  void broadcastWorldEventsToClientsAndCells(const ServerWorldEventsPacket& pkt,
+                                             CellId exclude_cell = kInvalidCellId);
   void pollClientSocket(double now_s);
   void pollWsSocket(double now_s);
   void pollClusterSocket(double now_s);

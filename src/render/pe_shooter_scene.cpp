@@ -1599,6 +1599,219 @@ void ShooterPeScene::syncStep7WorldEffects(const gameplay::WorldCombatDirector& 
   dynamic_group->updateMatrixWorld(true);
 }
 
+void ShooterPeScene::syncSafeZoneNpcs(
+    const gameplay::SafeZoneNpcRegistry& npcs, double elapsed_s) {
+  if (!scene || !dynamic_group) {
+    return;
+  }
+
+  const auto& list = npcs.npcs();
+  for (std::size_t i = 0; i < list.size(); ++i) {
+    const gameplay::SafeZoneNpc& npc = list[i];
+
+    std::uint32_t torso_hex = 0x7c5c2b;
+    std::uint32_t vest_hex = 0xd97706;
+    std::uint32_t cap_hex = 0xf59e0b;
+    std::uint32_t beacon_hex = 0xf59e0b;
+    switch (npc.role) {
+      case gameplay::SafeZoneNpcRole::TraderGunsmith:
+        torso_hex = 0x7c5c2b;   // olive / amber jacket
+        vest_hex = 0xd97706;    // amber tactical vest
+        cap_hex = 0xf59e0b;     // amber cap
+        beacon_hex = 0xf59e0b;  // amber beacon
+        break;
+      case gameplay::SafeZoneNpcRole::CourierMail:
+        torso_hex = 0x155e75;   // deep blue-cyan courier jacket
+        vest_hex = 0x06b6d4;    // cyan tactical vest
+        cap_hex = 0x38bdf8;     // sky blue cap
+        beacon_hex = 0x22d3ee;  // cyan beacon
+        break;
+      case gameplay::SafeZoneNpcRole::QuestCommander:
+        torso_hex = 0x991b1b;   // crimson commander coat
+        vest_hex = 0xfacc15;    // gold tactical vest
+        cap_hex = 0xdc2626;     // crimson beret
+        beacon_hex = 0xfacc15;  // gold beacon
+        break;
+      default:
+        break;
+    }
+
+    while (npc_groups.size() <= i) {
+      auto grp = fs::make<fs::Group>();
+      grp->name = "safe_zone_npc_" + std::to_string(npc_groups.size());
+
+      // 0) Grounded base ring around feet.
+      auto ring_geo = fs::torusGeometry(0.54, 0.035, 8, 28);
+      ring_geo->rotateX(kPi * 0.5);
+      auto ring_mat = fs::basic({
+          .color = fs::Color(beacon_hex),
+          .transparent = true,
+          .opacity = 0.80,
+          .fog = false,
+          .name = "npc_base_ring",
+      });
+      auto ring = fs::make<fs::Mesh>(ring_geo, ring_mat);
+      ring->name = "npc_base_ring";
+      ring->position.set(0.0, 0.04, 0.0);
+      ring->castShadow = false;
+      ring->receiveShadow = false;
+      grp->add(ring);
+
+      // 1) Legs.
+      auto legs_grp = fs::make<fs::Group>();
+      legs_grp->name = "npc_legs";
+      legs_grp->position.set(0.0, 0.05, 0.0);
+      auto leg_geo = fs::boxGeometry(0.18, 0.82, 0.20);
+      auto leg_mat = fs::lambert({
+          .color = fs::Color(0x242c38),
+          .name = "npc_leg_material",
+      });
+      auto left_leg = fs::make<fs::Mesh>(leg_geo, leg_mat);
+      left_leg->name = "npc_left_leg";
+      left_leg->position.set(-0.14, 0.41, 0.0);
+      left_leg->castShadow = true;
+      left_leg->receiveShadow = true;
+      legs_grp->add(left_leg);
+
+      auto right_leg = fs::make<fs::Mesh>(leg_geo, leg_mat);
+      right_leg->name = "npc_right_leg";
+      right_leg->position.set(0.14, 0.41, 0.0);
+      right_leg->castShadow = true;
+      right_leg->receiveShadow = true;
+      legs_grp->add(right_leg);
+      grp->add(legs_grp);
+
+      // 2) Torso.
+      auto torso_geo = fs::boxGeometry(0.52, 0.62, 0.28);
+      auto torso_mat = fs::lambert({
+          .color = fs::Color(torso_hex),
+          .name = "npc_torso_material",
+      });
+      auto torso = fs::make<fs::Mesh>(torso_geo, torso_mat);
+      torso->name = "npc_torso";
+      torso->position.set(0.0, 1.19, 0.0);
+      torso->castShadow = true;
+      torso->receiveShadow = true;
+      grp->add(torso);
+
+      // 3) Tactical vest.
+      auto vest_geo = fs::boxGeometry(0.58, 0.44, 0.34);
+      auto vest_mat = fs::phong({
+          .color = fs::Color(vest_hex),
+          .specular = fs::Color(0x666666),
+          .shininess = 32.0,
+          .name = "npc_vest_material",
+      });
+      auto vest = fs::make<fs::Mesh>(vest_geo, vest_mat);
+      vest->name = "npc_tactical_vest";
+      vest->position.set(0.0, 1.24, 0.0);
+      vest->castShadow = true;
+      vest->receiveShadow = true;
+      grp->add(vest);
+
+      // 4) Head + cap/beret.
+      auto head_grp = fs::make<fs::Group>();
+      head_grp->name = "npc_head";
+      head_grp->position.set(0.0, 1.66, 0.0);
+
+      auto head_geo = fs::sphereGeometry(0.155, 14, 10);
+      auto head_mat = fs::lambert({
+          .color = fs::Color(0xd6b096),
+          .name = "npc_head_material",
+      });
+      auto head = fs::make<fs::Mesh>(head_geo, head_mat);
+      head->name = "npc_head_mesh";
+      head->castShadow = true;
+      head->receiveShadow = true;
+      head_grp->add(head);
+
+      auto cap_geo = fs::cylinderGeometry(0.17, 0.175, 0.11, 14, 1, false);
+      auto cap_mat = fs::lambert({
+          .color = fs::Color(cap_hex),
+          .name = "npc_cap_material",
+      });
+      auto cap = fs::make<fs::Mesh>(cap_geo, cap_mat);
+      cap->name = "npc_cap";
+      cap->position.set(0.0, 0.16, 0.0);
+      cap->castShadow = true;
+      cap->receiveShadow = true;
+      head_grp->add(cap);
+      grp->add(head_grp);
+
+      // 5) Floating glowing role diamond beacon above the head (y = 2.15 m).
+      auto beacon_geo = fs::polyhedronGeometry(
+          {0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, -1.0, 0.0, 0.0,
+           0.0, 0.0, -1.0, 0.0, -1.0, 0.0},
+          {0, 1, 2, 0, 2, 3, 0, 3, 4, 0, 4, 1, 5, 2, 1, 5, 3, 2, 5, 4, 3, 5, 1, 4},
+          0.20,
+          0);
+      auto beacon_mat = fs::basic({
+          .color = fs::Color(beacon_hex),
+          .fog = false,
+          .name = "npc_role_beacon",
+      });
+      auto beacon = fs::make<fs::Mesh>(beacon_geo, beacon_mat);
+      beacon->name = "npc_role_beacon";
+      beacon->position.set(0.0, 2.15, 0.0);
+      beacon->castShadow = false;
+      beacon->receiveShadow = false;
+      grp->add(beacon);
+
+      dynamic_group->add(grp);
+      npc_groups.push_back(std::move(grp));
+    }
+
+    auto& grp = npc_groups[i];
+    grp->visible = true;
+    grp->position.set(npc.position.x, npc.position.y, npc.position.z);
+    grp->rotation.set(0.0, npc.yaw_rad, 0.0);
+    grp->scale.set(1.0, 1.0, 1.0);
+    grp->userData["npc_id"] = static_cast<double>(npc.npc_id);
+    grp->userData["npc_role"] =
+        static_cast<double>(static_cast<std::uint8_t>(npc.role));
+
+    const double phase = elapsed_s * 2.6 + static_cast<double>(npc.npc_id) * 1.1;
+    const double breathe = 1.0 + 0.018 * std::sin(phase);
+
+    for (std::size_t c = 0; c < grp->children.size(); ++c) {
+      fs::Object3D* child = grp->children[c].get();
+      if (!child) {
+        continue;
+      }
+      if (c == 0) {
+        // Grounded base ring pulses subtly.
+        const double ring_pulse = 1.0 + 0.04 * std::sin(elapsed_s * 3.0 + static_cast<double>(npc.npc_id));
+        child->scale.set(ring_pulse, 1.0, ring_pulse);
+      } else if (c == 2 || c == 3) {
+        // Torso and vest breathe gently.
+        child->scale.set(1.0, breathe, 1.0);
+      } else if (c == 4) {
+        // Head bobs gently with breathing and looks slightly left/right.
+        child->position.set(
+            0.0,
+            1.66 + 0.012 * std::sin(phase),
+            0.0);
+        child->rotation.set(0.0, 0.10 * std::sin(elapsed_s * 0.9 + static_cast<double>(npc.npc_id)), 0.0);
+      } else if (c == 5) {
+        // Floating role diamond beacon gently bobs and spins at y = 2.15 m.
+        const double bob_y = 2.15 + 0.08 * std::sin(elapsed_s * 2.8 + static_cast<double>(npc.npc_id));
+        child->position.set(0.0, bob_y, 0.0);
+        child->rotation.set(0.0, elapsed_s * 1.8 + static_cast<double>(npc.npc_id) * 0.7, 0.0);
+        const double s = 1.0 + 0.10 * std::sin(elapsed_s * 4.2 + static_cast<double>(npc.npc_id));
+        child->scale.set(s, s, s);
+      }
+    }
+  }
+
+  for (std::size_t i = list.size(); i < npc_groups.size(); ++i) {
+    if (npc_groups[i]) {
+      npc_groups[i]->visible = false;
+    }
+  }
+
+  dynamic_group->updateMatrixWorld(true);
+}
+
 namespace {
 
 double computeIndoorReverbFactor(const spatial::Bvh3D& bvh, const Vec3& listener_pos) noexcept {

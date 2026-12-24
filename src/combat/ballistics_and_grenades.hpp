@@ -224,6 +224,7 @@ struct GrenadeState {
   double blast_radius_m = 8.0;
   double max_damage = 140.0;
   std::uint32_t bounce_count = 0;
+  bool detonate_on_impact = false;
   bool detonated = false;
 };
 
@@ -248,7 +249,10 @@ class GrenadeSim {
                       GrenadeKind kind,
                       const Vec3& origin,
                       const Vec3& initial_velocity,
-                      double fuse_s = 3.5);
+                      double fuse_s = 3.5,
+                      bool detonate_on_impact = false,
+                      double blast_radius_m = 8.0,
+                      double max_damage = 140.0);
   void clear() noexcept;
 
   void step(const spatial::Bvh3D& world,

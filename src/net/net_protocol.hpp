@@ -24,6 +24,8 @@ enum class PacketType : std::uint8_t {
   Ping = 6,
   Pong = 7,
   Disconnect = 8,
+  ServerWorldEvents = 9,
+  ClientWorldAction = 10,
 };
 
 struct PacketHeader {
@@ -70,6 +72,26 @@ struct PingPongPacket {
   std::uint64_t timestamp_us = 0;
 };
 
+enum class WorldSyncEventKind : std::uint8_t {
+  CrateSearched = 1,
+  BarrelDetonated = 2,
+  RallyBeaconDeployed = 3,
+  RespawnRequested = 4,
+};
+
+struct WorldSyncEvent {
+  WorldSyncEventKind kind = WorldSyncEventKind::CrateSearched;
+  std::uint32_t target_id = 0;
+  EntityId actor_id = kInvalidEntityId;
+  Vec3 position{};
+  std::uint8_t team_id = 0;
+};
+
+struct ServerWorldEventsPacket {
+  Tick server_tick = 0;
+  std::vector<WorldSyncEvent> events;
+};
+
 void writePacketHeader(const PacketHeader& hdr, BitWriter& out);
 [[nodiscard]] bool readPacketHeader(BitReader& in, PacketHeader& out) noexcept;
 
@@ -101,5 +123,8 @@ void encodeCombatEvents(const ServerCombatEventsPacket& p, BitWriter& out);
 
 void encodePingPong(const PingPongPacket& p, BitWriter& out);
 [[nodiscard]] bool decodePingPong(BitReader& in, PingPongPacket& out) noexcept;
+
+void encodeWorldEvents(const ServerWorldEventsPacket& p, BitWriter& out);
+[[nodiscard]] bool decodeWorldEvents(BitReader& in, ServerWorldEventsPacket& out);
 
 }  // namespace shooter::net

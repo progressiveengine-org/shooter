@@ -26,7 +26,7 @@ namespace shooter::render {
  * external embodiment rigs can attach via grip sockets later).
  */
 struct WeaponViewmodelState {
-  std::uint16_t weapon_id = 4;  // 4=bolt_rifle_762, 1=carbine_556, 2=pistol_9mm, 3=dmr_762
+  std::uint16_t weapon_id = 4;  // 4=bolt, 1=carbine, 2=pistol, 3=dmr, 5=shotgun, 6=smg, 7=launcher40
   double ads_alpha = 0.0;
   double bolt_cycle_progress = 0.0;  // [0, 1] bolt lift/pull/return animation
   double reload_progress = 0.0;      // [0, 1]
@@ -44,6 +44,9 @@ struct WeaponViewmodelState {
   bool has_suppressor = false;
   bool has_vertical_grip = false;
   bool has_ext_mag = false;
+  bool has_laser_sight = false;
+  bool laser_enabled = false;
+  double laser_beam_length_m = 60.0;
   bool in_safe_zone = false;
   bool hide_for_scope_overlay = false;  // true when full-screen 4x scope lens takes over
 };
@@ -103,6 +106,10 @@ class WeaponViewmodelRig {
   std::shared_ptr<fs::Group> bolt_rifle_glb_wrapper_;
   std::shared_ptr<fs::Group> carbine_group_;
   std::shared_ptr<fs::Group> pistol_group_;
+  std::shared_ptr<fs::Group> shotgun_group_;
+  std::shared_ptr<fs::Mesh> shotgun_pump_mesh_;
+  std::shared_ptr<fs::Group> smg_group_;
+  std::shared_ptr<fs::Group> launcher_group_;
 
   // Real articulated glTF nodes from `bolt_action_rifle_7_62.glb`.
   fs::gltf::BuiltHierarchy bolt_hierarchy_{};
@@ -122,6 +129,9 @@ class WeaponViewmodelRig {
   std::shared_ptr<fs::Group> att_scope_proc_;
   std::shared_ptr<fs::Group> att_grip_;
   std::shared_ptr<fs::Group> att_ext_mag_;
+  std::shared_ptr<fs::Mesh> red_dot_reticle_mesh_;
+  std::shared_ptr<fs::Mesh> laser_beam_mesh_;
+  std::shared_ptr<fs::Mesh> laser_dot_mesh_;
 
   std::shared_ptr<fs::Mesh> muzzle_flash_mesh_;
   std::shared_ptr<fs::Group> brass_group_;

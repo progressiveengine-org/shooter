@@ -22,6 +22,7 @@
 #include "engine/gltf.h"
 #include "engine/skinning.h"
 #include "gameplay/inventory_and_modes.hpp"
+#include "gameplay/quests_and_factions.hpp"
 #include "gameplay/safe_zone_and_world.hpp"
 #include "gameplay/squad_and_tactical.hpp"
 #include "net/net_protocol.hpp"
@@ -121,6 +122,7 @@ struct ShooterPeScene {
   std::vector<MeshPtr> safe_zone_meshes;
   std::vector<GroupPtr> barrel_groups;
   std::vector<GroupPtr> loot_prop_groups;
+  std::vector<GroupPtr> npc_groups;
 
   /// Shared geometries for dynamic target, grenade, objective, smoke, ping, and loot meshes.
   fs::GeometryPtr target_geometry;
@@ -204,6 +206,9 @@ struct ShooterPeScene {
                              const gameplay::SquadCoordinator& squad,
                              const gameplay::TacticalUtilitySystem& tactical,
                              double elapsed_s);
+
+  /** Synchronizes 3D Safe-Zone NPC characters (Trader, Courier, Commander) with role beacons. */
+  void syncSafeZoneNpcs(const gameplay::SafeZoneNpcRegistry& npcs, double elapsed_s);
 
   /**
    * Processes combat events into the 3D VFX system (muzzle flashes, decals,

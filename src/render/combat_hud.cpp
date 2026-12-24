@@ -199,6 +199,7 @@ void drawTopTacticalTelemetry(fs::Ctx2D& g, const CombatHudState& s, int w) {
   std::string time_lbl = s.time_of_day_label.empty() ? "13:30 NOON" : s.time_of_day_label;
   std::string nvg_badge = s.nvg_enabled ? "[NVG]" : "";
   std::string lamp_badge = s.flashlight_on ? "[LAMP]" : "";
+  std::string laser_badge = s.laser_enabled ? "[LASER]" : "";
   std::string grace_badge;
   if (s.spawn_grace_s > 0.0) {
     char gb[48];
@@ -213,13 +214,17 @@ void drawTopTacticalTelemetry(fs::Ctx2D& g, const CombatHudState& s, int w) {
   if (!lamp_badge.empty()) {
     line += " | " + lamp_badge;
   }
+  if (!laser_badge.empty()) {
+    line += " | " + laser_badge;
+  }
   if (!grace_badge.empty()) {
     line += " | " + grace_badge;
   }
 
   g.font("700 9.5px ui-monospace, monospace");
   const double text_w = g.measureText(line).width;
-  const double bw = std::min(fw - 20.0, std::max(160.0, text_w + 22.0));
+  const double pill_reserve = s.laser_enabled ? 10.0 : 0.0;
+  const double bw = std::min(fw - 20.0, std::max(160.0, text_w + 22.0 + pill_reserve));
   const double bh = 16.0;
   const double bx = (fw - bw) * 0.5;
   const double by = 4.0;
@@ -228,19 +233,39 @@ void drawTopTacticalTelemetry(fs::Ctx2D& g, const CombatHudState& s, int w) {
   g.beginPath();
   g.roundRect(bx, by, bw, bh, 3.5);
   g.fill();
-  g.strokeStyle(s.nvg_enabled ? "rgba(72, 224, 118, 0.85)"
-                              : (s.flashlight_on ? rgbaCss(kAmberR, kAmberG, kAmberB, 0.82)
-                                                 : kBorderOliveSoft));
+  g.strokeStyle(s.nvg_enabled
+                    ? "rgba(72, 224, 118, 0.85)"
+                    : (s.laser_enabled
+                           ? "rgba(232, 78, 70, 0.90)"
+                           : (s.flashlight_on
+                                  ? rgbaCss(kAmberR, kAmberG, kAmberB, 0.82)
+                                  : kBorderOliveSoft)));
   g.lineWidth(1.1);
   g.beginPath();
   g.roundRect(bx, by, bw, bh, 3.5);
   g.stroke();
 
+  if (s.laser_enabled) {
+    // Crimson/green glowing indicator pill for active laser designator.
+    const double px = bx + 7.0;
+    const double py = by + 3.0;
+    const double pw = 5.0;
+    const double ph = bh - 6.0;
+    g.fillStyle(s.nvg_enabled ? "rgba(72, 224, 118, 0.98)" : "rgba(236, 74, 68, 0.98)");
+    g.beginPath();
+    g.roundRect(px, py, pw, ph, 2.5);
+    g.fill();
+  }
+
   g.textAlign("center");
   g.textBaseline("middle");
-  g.fillStyle(s.nvg_enabled ? "rgba(168, 250, 192, 0.98)"
-                            : rgbaCss(kTextR, kTextG, kTextB, 0.96));
-  g.fillText(line, bx + bw * 0.5, by + bh * 0.5 + 0.5, bw - 10.0);
+  g.fillStyle(s.nvg_enabled
+                  ? "rgba(168, 250, 192, 0.98)"
+                  : (s.laser_enabled
+                         ? "rgba(252, 184, 172, 0.98)"
+                         : rgbaCss(kTextR, kTextG, kTextB, 0.96)));
+  g.fillText(line, bx + bw * 0.5 + (s.laser_enabled ? 4.0 : 0.0),
+             by + bh * 0.5 + 0.5, bw - 10.0);
   g.textAlign("left");
 }
 
@@ -1977,8 +2002,24 @@ void drawInventoryModal(fs::Ctx2D& g,
   g.textAlign("left");
   g.textBaseline("middle");
   g.fillStyle(rgbaCss(kTextR, kTextG, kTextB, 0.98));
-  g.fillText("TACTICAL INVENTORY / MARKET / MAIL", mx + 20.0,
-             my + header_h * 0.5 + 0.5, mw - 106.0);
+  const std::string modal_title = (mw < 520.0)
+                                      ? "TACTICAL OPS"
+                                      : "TACTICAL INVENTORY / MARKET / MAIL / QUESTS";
+  const double close_x = layout.close_button.x;
+  const double title_max_w = std::max(60.0, (close_x - mx) - 24.0);
+  g.fillText(modal_title, mx + 20.0, my + header_h * 0.5 + 0.5, title_max_w);
+
+  // Show faction reputation summary right in the modal header when non-empty.
+  if (!s.faction_summary.empty()) {
+    g.font(mw < 520.0 ? "600 8px ui-monospace, monospace"
+                      : "700 9px ui-monospace, monospace");
+    g.textAlign("right");
+    g.fillStyle(rgbaCss(228, 198, 114, 0.96));
+    const double fx = close_x - 8.0;
+    g.fillText(s.faction_summary, fx, my + header_h * 0.5 + 0.5,
+               std::max(80.0, fx - (mx + 20.0)));
+    g.textAlign("left");
+  }
 
   // Clickable [CLOSE] button in top-right of header.
   const HudRect& close = layout.close_button;
@@ -1996,8 +2037,8 @@ void drawInventoryModal(fs::Ctx2D& g,
   g.fillStyle(rgbaCss(246, 214, 208, 0.98));
   g.fillText("[CLOSE]", close.x + close.w * 0.5, close.y + close.h * 0.5 + 0.5);
 
-  // Four clickable header tabs side-by-side: BACKPACK / STASH / TRADER / MAIL.
-  const int active_tab = std::clamp(s.inventory_tab, 0, 3);
+  // Five clickable header tabs side-by-side: BACKPACK / STASH / TRADER / MAIL / QUESTS.
+  const int active_tab = std::clamp(s.inventory_tab, 0, 4);
   auto drawHeaderTab = [&](const HudRect& r,
                            const std::string& label,
                            bool active,
@@ -2016,18 +2057,28 @@ void drawInventoryModal(fs::Ctx2D& g,
     g.roundRect(r.x, r.y, r.w, r.h, 4.0);
     g.stroke();
 
-    g.font(active ? "700 10px ui-monospace, monospace"
-                  : "600 10px ui-monospace, monospace");
+    g.font(active ? "700 9.5px ui-monospace, monospace"
+                  : "600 9.5px ui-monospace, monospace");
     g.textAlign("center");
     g.textBaseline("middle");
     g.fillStyle(active ? rgbaCss(248, 228, 164, 0.99)
                        : rgbaCss(kMutedR, kMutedG, kMutedB, 0.94));
     g.fillText(label, r.x + r.w * 0.5, r.y + r.h * 0.5 + 0.5, r.w - 8.0);
   };
+  std::size_t ready_quests = 0u;
+  for (const HudQuestEntry& q : s.quests) {
+    if (q.status == 2) {
+      ++ready_quests;
+    }
+  }
   const std::string mail_tab_label =
       (s.unread_mail_count > 0u)
           ? ("[MAIL " + std::to_string(s.unread_mail_count) + "]")
           : "[MAIL]";
+  const std::string quests_tab_label =
+      (ready_quests > 0u)
+          ? ("[QUESTS " + std::to_string(ready_quests) + "]")
+          : "[QUESTS]";
   drawHeaderTab(layout.tab_backpack, "[BACKPACK]", active_tab == 0,
                 kAmberR, kAmberG, kAmberB);
   drawHeaderTab(layout.tab_stash, "[STASH]", active_tab == 1, 86, 212, 146);
@@ -2035,6 +2086,8 @@ void drawInventoryModal(fs::Ctx2D& g,
                 kAmberR, kAmberG, kAmberB);
   drawHeaderTab(layout.tab_mail, mail_tab_label, active_tab == 3,
                 kBlueR, kBlueG, kBlueB);
+  drawHeaderTab(layout.tab_quests, quests_tab_label, active_tab == 4,
+                86, 212, 146);
 
   if (s.unread_mail_count > 0u) {
     const double bw = 18.0;
@@ -2050,6 +2103,22 @@ void drawInventoryModal(fs::Ctx2D& g,
     g.textBaseline("middle");
     g.fillStyle("rgba(255, 244, 240, 0.99)");
     g.fillText(std::to_string(std::min<std::uint32_t>(s.unread_mail_count, 99u)),
+               bx + bw * 0.5, by + bh * 0.5 + 0.5);
+  }
+  if (ready_quests > 0u) {
+    const double bw = 18.0;
+    const double bh = 14.0;
+    const double bx = layout.tab_quests.x + layout.tab_quests.w - bw - 4.0;
+    const double by = layout.tab_quests.y - 4.0;
+    g.fillStyle(rgbaCss(kAmberR, kAmberG, kAmberB, 0.96));
+    g.beginPath();
+    g.roundRect(bx, by, bw, bh, 4.0);
+    g.fill();
+    g.font("700 8px ui-monospace, monospace");
+    g.textAlign("center");
+    g.textBaseline("middle");
+    g.fillStyle("rgba(20, 16, 6, 0.99)");
+    g.fillText(std::to_string(std::min<std::size_t>(ready_quests, 99u)),
                bx + bw * 0.5, by + bh * 0.5 + 0.5);
   }
 
@@ -2234,6 +2303,122 @@ void drawInventoryModal(fs::Ctx2D& g,
         if (hovered) {
           hovered_idx = idx;
           hovered_tooltip = parcel.subject + " (" + parcel.sender + ") | LMB: CLAIM PARCEL";
+        }
+      }
+    } else if (active_tab == 4) {
+      // QUESTS tab: up to 20 tactical contract cards aligned 1:1 with grid_cells.
+      if (static_cast<std::size_t>(idx) < s.quests.size()) {
+        const HudQuestEntry& quest = s.quests[static_cast<std::size_t>(idx)];
+        const int st = std::clamp(quest.status, 0, 3);
+        int sr = kAmberR;
+        int sg = kAmberG;
+        int sb = kAmberB;
+        const char* status_badge = "AVAILABLE [LMB: ACCEPT]";
+        if (st == 1) {
+          sr = kBlueR;
+          sg = kBlueG;
+          sb = kBlueB;
+          status_badge = "ACTIVE";
+        } else if (st == 2) {
+          sr = 86;
+          sg = 212;
+          sb = 146;
+          status_badge = "COMPLETE [LMB: CLAIM TO MAIL]";
+        } else if (st == 3) {
+          sr = kMutedR;
+          sg = kMutedG;
+          sb = kMutedB;
+          status_badge = "DONE";
+        }
+
+        g.fillStyle(rgbaCss(sr, sg, sb, 0.94));
+        g.beginPath();
+        g.roundRect(cx + 2.0, cy + 2.0, 3.5, cell_h - 4.0, 1.5);
+        g.fill();
+
+        const bool compact = (cell_w < 140.0 || cell_h < 92.0);
+        const std::string issuer_lbl =
+            quest.faction_name.empty() ? "SECTOR" : quest.faction_name;
+
+        g.font(compact ? "700 7.5px ui-monospace, monospace"
+                       : "700 8px ui-monospace, monospace");
+        g.textAlign("left");
+        g.textBaseline("middle");
+        g.fillStyle(rgbaCss(sr, sg, sb, 0.96));
+        g.fillText(issuer_lbl, cx + 8.0, cy + 11.0, cell_w - 12.0);
+
+        char font_buf[64];
+        std::snprintf(font_buf, sizeof(font_buf),
+                      "700 %.1fpx ui-monospace, monospace", cell_font_size);
+        g.font(std::string(font_buf));
+        g.fillStyle(rgbaCss(kTextR, kTextG, kTextB, 0.98));
+        g.fillText(quest.title.empty() ? ("CONTRACT #" + std::to_string(idx + 1))
+                                       : quest.title,
+                   cx + 8.0, cy + 24.0, cell_w - 12.0);
+
+        if (!compact && !quest.description.empty()) {
+          g.font("500 7.5px ui-monospace, monospace");
+          g.fillStyle(rgbaCss(kMutedR, kMutedG, kMutedB, 0.90));
+          g.fillText(quest.description, cx + 8.0, cy + 37.0, cell_w - 12.0);
+        }
+
+        // Progress readout + bar.
+        const std::uint32_t target =
+            std::max<std::uint32_t>(1u, quest.target_count);
+        const std::uint32_t cur = std::min(quest.current_count, target);
+        const std::string prog_txt =
+            std::to_string(cur) + "/" + std::to_string(target);
+        const double prog_y = compact ? (cy + cell_h - 54.0) : (cy + cell_h - 52.0);
+        g.font("700 8px ui-monospace, monospace");
+        g.textAlign("left");
+        g.fillStyle(rgbaCss(kTextR, kTextG, kTextB, 0.92));
+        g.fillText("PROGRESS " + prog_txt, cx + 8.0, prog_y, cell_w - 12.0);
+
+        const double pbar_frac =
+            static_cast<double>(cur) / static_cast<double>(target);
+        drawBar(g, cx + 8.0, prog_y + 7.0, std::max(20.0, cell_w - 16.0), 5.0,
+                pbar_frac, sr, sg, sb, 0.96);
+
+        // Reward credits.
+        g.font("700 8.5px ui-monospace, monospace");
+        g.textAlign("left");
+        g.fillStyle(rgbaCss(245, 212, 96, 0.98));
+        g.fillText("+" + std::to_string(quest.reward_credits) + " CR",
+                   cx + 8.0, cy + cell_h - 28.0, cell_w - 12.0);
+
+        // Color-coded status badge strip at bottom of card.
+        const double badge_h = compact ? 15.0 : 16.0;
+        const double badge_y = cy + cell_h - badge_h - 4.0;
+        g.fillStyle(rgbaCss(sr, sg, sb, 0.22));
+        g.beginPath();
+        g.roundRect(cx + 6.0, badge_y, cell_w - 12.0, badge_h, 2.5);
+        g.fill();
+        g.strokeStyle(rgbaCss(sr, sg, sb, 0.92));
+        g.lineWidth(1.0);
+        g.beginPath();
+        g.roundRect(cx + 6.0, badge_y, cell_w - 12.0, badge_h, 2.5);
+        g.stroke();
+        g.font(compact ? "700 6.5px ui-monospace, monospace"
+                       : "700 7.5px ui-monospace, monospace");
+        g.textAlign("center");
+        g.fillStyle(rgbaCss(sr, sg, sb, 0.98));
+        g.fillText(status_badge, cx + cell_w * 0.5, badge_y + badge_h * 0.5 + 0.5,
+                   cell_w - 14.0);
+        g.textAlign("left");
+
+        if (hovered) {
+          hovered_idx = idx;
+          std::string action_hint = "LMB: ACCEPT CONTRACT";
+          if (st == 1) {
+            action_hint = "IN PROGRESS";
+          } else if (st == 2) {
+            action_hint = "LMB: CLAIM REWARD TO MAIL";
+          } else if (st == 3) {
+            action_hint = "COMPLETED";
+          }
+          hovered_tooltip =
+              quest.title + " [" + issuer_lbl + "] (" + prog_txt + ") | " +
+              std::to_string(quest.reward_credits) + " CR | " + action_hint;
         }
       }
     } else {
@@ -2720,15 +2905,16 @@ InventoryModalLayout computeInventoryModalLayout(int view_w, int view_h) noexcep
   const double pad_x = 12.0;
   const double inner_w = std::max(120.0, mw - pad_x * 2.0);
 
-  // Four header tabs side-by-side: BACKPACK / STASH / TRADER / MAIL.
+  // Five equal-width header tabs side-by-side: BACKPACK / STASH / TRADER / MAIL / QUESTS.
   const double tab_y = my + header_h + 8.0;
   const double tab_h = std::clamp(mh * 0.045, 22.0, 28.0);
-  const double tab_gap = 6.0;
-  const double tab_w = std::max(40.0, (inner_w - tab_gap * 3.0) / 4.0);
+  const double tab_gap = 5.0;
+  const double tab_w = std::max(1.0, (inner_w - tab_gap * 4.0) / 5.0);
   layout.tab_backpack = HudRect{mx + pad_x, tab_y, tab_w, tab_h};
   layout.tab_stash = HudRect{mx + pad_x + (tab_w + tab_gap), tab_y, tab_w, tab_h};
   layout.tab_trader = HudRect{mx + pad_x + (tab_w + tab_gap) * 2.0, tab_y, tab_w, tab_h};
   layout.tab_mail = HudRect{mx + pad_x + (tab_w + tab_gap) * 3.0, tab_y, tab_w, tab_h};
+  layout.tab_quests = HudRect{mx + pad_x + (tab_w + tab_gap) * 4.0, tab_y, tab_w, tab_h};
 
   // Bottom utility action bar: CLEAN / REPAIR / INSURE / SEND MAIL.
   const double footer_h = 22.0;

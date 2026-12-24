@@ -77,11 +77,18 @@ void WeaponViewmodelRig::init(const std::shared_ptr<fs::Scene>& scene) {
   bolt_rifle_glb_wrapper_.reset();
   carbine_group_.reset();
   pistol_group_.reset();
+  shotgun_group_.reset();
+  shotgun_pump_mesh_.reset();
+  smg_group_.reset();
+  launcher_group_.reset();
   att_suppressor_.reset();
   att_red_dot_.reset();
   att_scope_proc_.reset();
   att_grip_.reset();
   att_ext_mag_.reset();
+  red_dot_reticle_mesh_.reset();
+  laser_beam_mesh_.reset();
+  laser_dot_mesh_.reset();
   muzzle_flash_mesh_.reset();
   brass_group_.reset();
   root_group_.reset();
@@ -152,6 +159,16 @@ void WeaponViewmodelRig::buildProceduralWeapons() {
       .color = fs::Color(0x8b6324),
       .name = "wpn_brass_accent",
   });
+  auto mat_od_green = fs::phong({
+      .color = fs::Color(0x3d4a2c),
+      .specular = fs::Color(0x667552),
+      .shininess = 26.0,
+      .name = "wpn_od_green_chassis",
+  });
+  auto mat_rubber = fs::lambert({
+      .color = fs::Color(0x121418),
+      .name = "wpn_rubber_pad",
+  });
 
   // 1) Fallback procedural Bolt-Action Rifle (7.62 mm).
   bolt_rifle_fallback_group_ = fs::make<fs::Group>();
@@ -209,6 +226,79 @@ void WeaponViewmodelRig::buildProceduralWeapons() {
       createBoxMesh({0.0, 0.056, -0.018}, {0.008, 0.004, 0.004}, mat_accent, "pistol_rear_sight"));
   weapon_pivot_->add(pistol_group_);
 
+  // 4b) Tactical Pump Shotgun 12G (weapon_id = 5).
+  shotgun_group_ = fs::make<fs::Group>();
+  shotgun_group_->name = "wpn_shotgun_12g";
+  shotgun_group_->visible = false;
+  shotgun_pump_mesh_ = createBoxMesh(
+      {0.0, -0.018, -0.28}, {0.026, 0.028, 0.085}, mat_wood, "shotgun_pump_forend");
+  shotgun_group_->add(
+      createBoxMesh({0.0, -0.022, 0.20}, {0.022, 0.042, 0.14}, mat_wood, "shotgun_walnut_stock"),
+      createBoxMesh({0.0, -0.042, 0.345}, {0.024, 0.048, 0.016}, mat_rubber, "shotgun_recoil_pad"),
+      createBoxMesh({0.0, 0.018, 0.02}, {0.028, 0.032, 0.12}, mat_dark_steel, "shotgun_thick_receiver"),
+      createBoxMesh({0.038, 0.024, 0.0}, {0.008, 0.010, 0.032}, mat_accent, "shotgun_ejection_port"),
+      createBoxMesh({0.0, -0.056, 0.07}, {0.016, 0.046, 0.024}, mat_wood, "shotgun_grip_wrist"),
+      createBoxMesh({0.0, 0.012, -0.06}, {0.014, 0.008, 0.046}, mat_polymer, "shotgun_trigger_guard"),
+      createBoxMesh({0.0, 0.052, 0.0}, {0.014, 0.005, 0.105}, mat_dark_steel, "shotgun_top_rib"),
+      createBoxMesh({0.0, 0.061, -0.565}, {0.003, 0.004, 0.004}, mat_accent, "shotgun_bead_sight"),
+      createCylinderAlongZ(0.0115, 0.50, {0.0, 0.022, -0.39}, mat_barrel, "shotgun_long_barrel"),
+      createCylinderAlongZ(0.0140, 0.045, {0.0, 0.022, -0.64}, mat_barrel, "shotgun_choke_muzzle"),
+      createCylinderAlongZ(0.0130, 0.44, {0.0, -0.010, -0.36}, mat_dark_steel, "shotgun_mag_tube"),
+      createCylinderAlongZ(0.0155, 0.018, {0.0, -0.010, -0.58}, mat_barrel, "shotgun_mag_cap"),
+      createBoxMesh({0.0, 0.005, -0.52}, {0.022, 0.020, 0.010}, mat_dark_steel, "shotgun_barrel_clamp"),
+      shotgun_pump_mesh_);
+  weapon_pivot_->add(shotgun_group_);
+
+  // 4c) Compact 9mm Tactical SMG (weapon_id = 6).
+  smg_group_ = fs::make<fs::Group>();
+  smg_group_->name = "wpn_smg_9mm";
+  smg_group_->visible = false;
+  smg_group_->add(
+      createBoxMesh({0.0, 0.018, -0.02}, {0.024, 0.028, 0.115}, mat_dark_steel, "smg_upper_receiver"),
+      createBoxMesh({0.0, -0.016, -0.01}, {0.021, 0.022, 0.085}, mat_polymer, "smg_lower_receiver"),
+      createBoxMesh({0.0, 0.049, -0.01}, {0.018, 0.005, 0.105}, mat_dark_steel, "smg_top_rail"),
+      createCylinderAlongZ(0.018, 0.16, {0.0, 0.022, -0.20}, mat_polymer, "smg_vented_shroud", 10),
+      createBoxMesh({0.019, 0.022, -0.14}, {0.004, 0.008, 0.014}, mat_rubber, "smg_shroud_vent_a"),
+      createBoxMesh({0.019, 0.022, -0.19}, {0.004, 0.008, 0.014}, mat_rubber, "smg_shroud_vent_b"),
+      createBoxMesh({-0.019, 0.022, -0.14}, {0.004, 0.008, 0.014}, mat_rubber, "smg_shroud_vent_c"),
+      createBoxMesh({-0.019, 0.022, -0.19}, {0.004, 0.008, 0.014}, mat_rubber, "smg_shroud_vent_d"),
+      createCylinderAlongZ(0.009, 0.075, {0.0, 0.022, -0.295}, mat_barrel, "smg_compact_barrel"),
+      createCylinderAlongZ(0.012, 0.032, {0.0, 0.022, -0.335}, mat_barrel, "smg_muzzle_thread"),
+      createBoxMesh({0.0, -0.052, -0.17}, {0.013, 0.036, 0.015}, mat_polymer, "smg_angled_foregrip"),
+      createBoxMesh({0.0, -0.086, -0.162}, {0.015, 0.008, 0.018}, mat_dark_steel, "smg_foregrip_cap"),
+      createBoxMesh({0.0, -0.082, -0.044}, {0.014, 0.058, 0.022}, mat_dark_steel, "smg_curved_mag_upper"),
+      createBoxMesh({0.0, -0.142, -0.056}, {0.014, 0.024, 0.022}, mat_dark_steel, "smg_curved_mag_lower"),
+      createBoxMesh({0.0, -0.166, -0.064}, {0.016, 0.007, 0.024}, mat_polymer, "smg_mag_base"),
+      createBoxMesh({0.0, -0.060, 0.018}, {0.015, 0.050, 0.020}, mat_polymer, "smg_pistol_grip"),
+      createBoxMesh({0.020, 0.022, 0.16}, {0.004, 0.005, 0.095}, mat_barrel, "smg_fold_stock_arm_l"),
+      createBoxMesh({-0.020, 0.022, 0.16}, {0.004, 0.005, 0.095}, mat_barrel, "smg_fold_stock_arm_r"),
+      createBoxMesh({0.0, 0.004, 0.252}, {0.024, 0.036, 0.012}, mat_rubber, "smg_fold_stock_butt"),
+      createBoxMesh({0.0, 0.060, -0.075}, {0.009, 0.012, 0.007}, mat_dark_steel, "smg_rear_sight"),
+      createBoxMesh({0.0, 0.058, -0.265}, {0.006, 0.013, 0.006}, mat_dark_steel, "smg_front_sight"));
+  weapon_pivot_->add(smg_group_);
+
+  // 4d) 40mm Grenade Launcher (weapon_id = 7).
+  launcher_group_ = fs::make<fs::Group>();
+  launcher_group_->name = "wpn_launcher_40mm";
+  launcher_group_->visible = false;
+  launcher_group_->add(
+      createCylinderAlongZ(0.026, 0.34, {0.0, 0.030, -0.26}, mat_barrel, "launcher_40mm_tube", 14),
+      createCylinderAlongZ(0.030, 0.045, {0.0, 0.030, -0.435}, mat_dark_steel, "launcher_muzzle_ring", 14),
+      createCylinderAlongZ(0.028, 0.035, {0.0, 0.030, -0.10}, mat_dark_steel, "launcher_breech_collar", 14),
+      createBoxMesh({0.0, 0.028, 0.02}, {0.032, 0.036, 0.095}, mat_od_green, "launcher_od_chassis"),
+      createBoxMesh({0.0, -0.018, -0.12}, {0.026, 0.018, 0.16}, mat_od_green, "launcher_forend_chassis"),
+      createBoxMesh({0.0, -0.050, -0.14}, {0.018, 0.030, 0.022}, mat_polymer, "launcher_fore_grip"),
+      createBoxMesh({0.0, -0.062, 0.055}, {0.017, 0.055, 0.024}, mat_polymer, "launcher_pistol_grip"),
+      createBoxMesh({0.0, -0.026, 0.032}, {0.014, 0.008, 0.038}, mat_dark_steel, "launcher_trigger_guard"),
+      createBoxMesh({0.0, 0.024, 0.175}, {0.018, 0.022, 0.070}, mat_dark_steel, "launcher_stock_tube"),
+      createBoxMesh({0.0, 0.006, 0.245}, {0.024, 0.040, 0.016}, mat_od_green, "launcher_stock_butt"),
+      createBoxMesh({0.0, 0.082, -0.04}, {0.016, 0.004, 0.034}, mat_dark_steel, "launcher_ladder_base"),
+      createBoxMesh({0.0, 0.112, -0.04}, {0.022, 0.004, 0.006}, mat_dark_steel, "launcher_ladder_leaf"),
+      createBoxMesh({0.0, 0.098, -0.04}, {0.016, 0.003, 0.004}, mat_accent, "launcher_ladder_rung_a"),
+      createBoxMesh({0.0, 0.086, -0.04}, {0.016, 0.003, 0.004}, mat_accent, "launcher_ladder_rung_b"),
+      createBoxMesh({0.0, 0.078, -0.415}, {0.006, 0.018, 0.008}, mat_dark_steel, "launcher_front_post_sight"));
+  weapon_pivot_->add(launcher_group_);
+
   // 5) Modular attachment nodes.
   att_suppressor_ = fs::make<fs::Group>();
   att_suppressor_->name = "attachment_suppressor";
@@ -223,6 +313,20 @@ void WeaponViewmodelRig::buildProceduralWeapons() {
   att_red_dot_->add(
       createBoxMesh({0.0, 0.018, 0.0}, {0.017, 0.016, 0.024}, mat_dark_steel, "red_dot_housing"),
       createBoxMesh({0.0, 0.021, -0.024}, {0.012, 0.010, 0.0015}, fs::basic({.color = fs::Color(0xff3b30), .name = "red_dot_lens"}), "red_dot_lens"));
+  auto reticle_geo = fs::sphereGeometry(0.0028, 10, 8);
+  red_dot_reticle_mesh_ = fs::make<fs::Mesh>(
+      reticle_geo,
+      fs::basic({
+          .color = fs::Color(0xff1f18),
+          .fog = false,
+          .name = "red_dot_reticle_emitter",
+      }));
+  red_dot_reticle_mesh_->name = "red_dot_reticle_emitter";
+  red_dot_reticle_mesh_->position.set(0.0, 0.021, -0.0255);
+  red_dot_reticle_mesh_->castShadow = false;
+  red_dot_reticle_mesh_->receiveShadow = false;
+  red_dot_reticle_mesh_->visible = false;
+  att_red_dot_->add(red_dot_reticle_mesh_);
   att_red_dot_->visible = false;
   weapon_pivot_->add(att_red_dot_);
 
@@ -252,6 +356,38 @@ void WeaponViewmodelRig::buildProceduralWeapons() {
       createBoxMesh({0.0, -0.148, 0.0}, {0.017, 0.008, 0.034}, mat_dark_steel, "ext_mag_base"));
   att_ext_mag_->visible = false;
   weapon_pivot_->add(att_ext_mag_);
+
+  // 5b) 3D Laser Target Designator beam and impact dot.
+  auto laser_beam_mat = fs::basic({
+      .color = fs::Color(0xff2822),
+      .transparent = true,
+      .opacity = 0.78,
+      .depthWrite = false,
+      .fog = false,
+      .blending = fs::Blending::Additive,
+      .name = "laser_beam_red",
+  });
+  auto laser_beam_geo = fs::cylinderGeometry(0.0026, 0.0026, 1.0, 8, 1, false);
+  laser_beam_mesh_ = fs::make<fs::Mesh>(laser_beam_geo, laser_beam_mat);
+  laser_beam_mesh_->name = "weapon_laser_beam";
+  laser_beam_mesh_->rotation.set(kHalfPi, 0.0, 0.0);
+  laser_beam_mesh_->castShadow = false;
+  laser_beam_mesh_->receiveShadow = false;
+  laser_beam_mesh_->visible = false;
+  weapon_pivot_->add(laser_beam_mesh_);
+
+  auto laser_dot_mat = fs::basic({
+      .color = fs::Color(0xff342c),
+      .fog = false,
+      .name = "laser_impact_dot",
+  });
+  auto laser_dot_geo = fs::sphereGeometry(0.016, 10, 8);
+  laser_dot_mesh_ = fs::make<fs::Mesh>(laser_dot_geo, laser_dot_mat);
+  laser_dot_mesh_->name = "weapon_laser_dot";
+  laser_dot_mesh_->castShadow = false;
+  laser_dot_mesh_->receiveShadow = false;
+  laser_dot_mesh_->visible = false;
+  weapon_pivot_->add(laser_dot_mesh_);
 
   // 6) Muzzle flash mesh.
   auto flash_mat = fs::basic({
@@ -507,7 +643,11 @@ void WeaponViewmodelRig::update(const fs::Camera& camera,
   const bool use_glb_bolt =
       (st.weapon_id == 4 && bolt_glb_loaded_ && bolt_rifle_glb_wrapper_ != nullptr);
   const bool is_pistol = (st.weapon_id == 2);
-  const bool is_carbine = (st.weapon_id != 4 && st.weapon_id != 2);
+  const bool is_shotgun = (st.weapon_id == 5);
+  const bool is_smg = (st.weapon_id == 6);
+  const bool is_launcher = (st.weapon_id == 7);
+  const bool is_carbine =
+      (st.weapon_id != 4 && !is_pistol && !is_shotgun && !is_smg && !is_launcher);
 
   if (bolt_rifle_glb_wrapper_) {
     bolt_rifle_glb_wrapper_->visible = use_glb_bolt;
@@ -520,6 +660,22 @@ void WeaponViewmodelRig::update(const fs::Camera& camera,
   }
   if (pistol_group_) {
     pistol_group_->visible = is_pistol;
+  }
+  if (shotgun_group_) {
+    shotgun_group_->visible = is_shotgun;
+  }
+  if (smg_group_) {
+    smg_group_->visible = is_smg;
+  }
+  if (launcher_group_) {
+    launcher_group_->visible = is_launcher;
+  }
+
+  // Buckled pump forend animation for 12G Shotgun during pump cycle.
+  const double bp = std::clamp(st.bolt_cycle_progress, 0.0, 1.0);
+  if (shotgun_pump_mesh_) {
+    const double pump_u = std::sin(kPi * bp);
+    shotgun_pump_mesh_->position.set(0.0, -0.018, -0.28 + 0.085 * pump_u);
   }
 
   // Tactical low-ready and reload / jam-clear offsets.
@@ -587,32 +743,76 @@ void WeaponViewmodelRig::update(const fs::Camera& camera,
   weapon_pivot_->rotation.set(pitch_rad, yaw_rad, roll_rad);
 
   // Modular attachments.
+  const double muzzle_y =
+      is_pistol ? 0.033 : (is_launcher ? 0.030 : 0.022);
+  const double muzzle_z =
+      is_pistol ? -0.235 : (is_shotgun ? -0.65 : (is_smg ? -0.335 : (is_launcher ? -0.455 : 0.0)));
+
   if (att_suppressor_) {
-    att_suppressor_->visible = st.has_suppressor;
-    const double sz = is_pistol ? -0.225 : (use_glb_bolt ? -0.82 : -0.565);
-    att_suppressor_->position.set(0.0, is_pistol ? 0.033 : 0.022, sz);
+    att_suppressor_->visible = st.has_suppressor && !is_launcher;
+    const double sz =
+        is_pistol ? -0.225 : (is_shotgun ? -0.64 : (is_smg ? -0.335 : (use_glb_bolt ? -0.82 : -0.565)));
+    att_suppressor_->position.set(0.0, muzzle_y, sz);
   }
   if (att_red_dot_) {
     att_red_dot_->visible = st.has_red_dot && !(st.has_scope_4x && use_glb_bolt);
     if (is_pistol) {
       att_red_dot_->position.set(0.0, 0.056, -0.11);
+    } else if (is_shotgun) {
+      att_red_dot_->position.set(0.0, 0.056, -0.08);
+    } else if (is_smg) {
+      att_red_dot_->position.set(0.0, 0.050, -0.08);
+    } else if (is_launcher) {
+      att_red_dot_->position.set(0.0, 0.060, -0.06);
     } else if (use_glb_bolt) {
       att_red_dot_->position.set(0.0, 0.062, -0.16);
     } else {
       att_red_dot_->position.set(0.0, 0.060, -0.07);
     }
   }
+  if (red_dot_reticle_mesh_) {
+    red_dot_reticle_mesh_->visible = st.has_red_dot && st.ads_alpha > 0.35;
+  }
   if (att_scope_proc_) {
     att_scope_proc_->visible = st.has_scope_4x && !use_glb_bolt;
-    att_scope_proc_->position.set(0.0, 0.050, is_pistol ? -0.06 : -0.09);
+    att_scope_proc_->position.set(0.0, 0.050, is_pistol ? -0.06 : (is_launcher ? -0.05 : -0.09));
   }
   if (att_grip_) {
     att_grip_->visible = st.has_vertical_grip && !is_pistol;
-    att_grip_->position.set(0.0, -0.005, use_glb_bolt ? -0.45 : -0.26);
+    const double gz =
+        use_glb_bolt ? -0.45 : (is_shotgun ? -0.28 : (is_launcher ? -0.26 : -0.26));
+    att_grip_->position.set(0.0, -0.005, gz);
   }
   if (att_ext_mag_) {
-    att_ext_mag_->visible = st.has_ext_mag;
-    att_ext_mag_->position.set(0.0, is_pistol ? -0.015 : -0.012, is_pistol ? -0.04 : -0.052);
+    att_ext_mag_->visible = st.has_ext_mag && !is_shotgun && !is_launcher;
+    att_ext_mag_->position.set(0.0, is_pistol ? -0.015 : -0.012,
+                               is_pistol ? -0.04 : (is_smg ? -0.044 : -0.052));
+  }
+
+  // 3D Laser Target Designator beam and impact dot.
+  {
+    const bool laser_visible =
+        st.laser_enabled && !st.hide_for_scope_overlay && !st.in_safe_zone;
+    const double beam_len = std::clamp(st.laser_beam_length_m, 0.3, 80.0);
+    const double laser_x = -0.018;
+    const double laser_y = muzzle_y;
+    const double laser_muzzle_z =
+        is_pistol ? -0.235 : (is_shotgun ? -0.64 : (is_smg ? -0.335 : (is_launcher ? -0.455 : (use_glb_bolt ? -0.82 : -0.565))));
+    if (laser_beam_mesh_) {
+      laser_beam_mesh_->visible = laser_visible;
+      if (laser_visible) {
+        laser_beam_mesh_->position.set(laser_x, laser_y, laser_muzzle_z - beam_len * 0.5);
+        laser_beam_mesh_->scale.set(1.0, 1.0, beam_len);
+      }
+    }
+    if (laser_dot_mesh_) {
+      laser_dot_mesh_->visible = laser_visible;
+      if (laser_visible) {
+        laser_dot_mesh_->position.set(laser_x, laser_y, laser_muzzle_z - beam_len);
+        const double dot_scale = std::clamp(1.0 + 0.012 * beam_len, 1.0, 2.4);
+        laser_dot_mesh_->scale.set(dot_scale, dot_scale, dot_scale);
+      }
+    }
   }
 
   // Real glTF scope visibility on `bolt_action_rifle_7_62.glb`.
@@ -625,7 +825,6 @@ void WeaponViewmodelRig::update(const fs::Camera& camera,
   // - [0.25, 0.55]: pull bolt back (-0.085 m along local -X)
   // - [0.55, 0.80]: push bolt forward
   // - [0.80, 1.00]: lock bolt handle down
-  const double bp = std::clamp(st.bolt_cycle_progress, 0.0, 1.0);
   double lift_u = 0.0;
   double pull_u = 0.0;
   if (bp > 0.0 && bp < 0.25) {
@@ -679,12 +878,16 @@ void WeaponViewmodelRig::update(const fs::Camera& camera,
     muzzle_flash_mesh_->visible = flash_visible;
     if (flash_visible) {
       const double frac = std::clamp(muzzle_flash_timer_s_ / 0.052, 0.0, 1.0);
-      const double fscale = 0.75 + 0.55 * frac;
-      muzzle_flash_mesh_->position.set(
-          0.0,
-          is_pistol ? 0.033 : (use_glb_bolt ? 0.03 : 0.022),
-          is_pistol ? -0.235 : (use_glb_bolt ? (st.has_suppressor ? -0.90 : -0.83)
-                                             : (st.has_suppressor ? -0.67 : -0.58)));
+      const double fscale = (is_launcher ? 1.35 : (is_shotgun ? 1.20 : 0.75)) + 0.55 * frac;
+      const double flash_z =
+          is_pistol ? -0.235
+                    : (is_shotgun ? muzzle_z
+                                  : (is_smg ? muzzle_z
+                                            : (is_launcher ? muzzle_z
+                                                           : (use_glb_bolt
+                                                                  ? (st.has_suppressor ? -0.90 : -0.83)
+                                                                  : (st.has_suppressor ? -0.67 : -0.58)))));
+      muzzle_flash_mesh_->position.set(0.0, muzzle_y, flash_z);
       muzzle_flash_mesh_->scale.set(fscale, fscale, fscale * 1.45);
       muzzle_flash_mesh_->rotation.set(
           0.0, 0.0, st.walk_bob_phase * 5.0 + muzzle_flash_timer_s_ * 45.0);

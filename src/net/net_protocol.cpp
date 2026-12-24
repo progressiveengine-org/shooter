@@ -69,6 +69,9 @@ constexpr std::size_t kMinTracerBits = 166u;
 constexpr std::size_t kMinImpactBits = 239u;
 constexpr std::size_t kMinDetonationBits = 151u;
 
+constexpr std::size_t kMaxWorldEvents = 64u;
+constexpr std::size_t kMinWorldEventBits = 208u;
+
 [[nodiscard]] bool exceedsThreshold(double a, double b, double eps) noexcept {
   return !(std::abs(a - b) <= eps);
 }
@@ -206,7 +209,7 @@ bool readPacketHeader(BitReader& in, PacketHeader& out) noexcept {
     return false;
   }
   if (raw_type < static_cast<std::uint8_t>(PacketType::ClientHello) ||
-      raw_type > static_cast<std::uint8_t>(PacketType::Disconnect)) {
+      raw_type > static_cast<std::uint8_t>(PacketType::ClientWorldAction)) {
     return false;
   }
   out.magic = magic;
@@ -647,6 +650,65 @@ bool decodePingPong(BitReader& in, PingPongPacket& out) noexcept {
   out = PingPongPacket{};
   out.token = in.readU32();
   out.timestamp_us = in.readU64();
+  return !in.overflow();
+}
+
+void encodeWorldEvents(const ServerWorldEventsPacket& p, BitWriter& out) {
+  out.writeU32(p.server_tick);
+  const std::size_t count =
+      std::min<std::size_t>(p.events.size(), kMaxWorldEvents);
+  out.writeU16(static_cast<std::uint16_t>(count));
+  for (std::size_t i = 0; i < count; ++i) {
+    const WorldSyncEvent& ev = p.events[i];
+    out.writeU8(static_cast<std::uint8_t>(ev.kind));
+    out.writeU32(ev.target_id);
+    out.writeU64(ev.actor_id);
+    out.writeU32(std::bit_cast<std::uint32_t>(static_cast<float>(ev.position.x)));
+    out.writeU32(std::bit_cast<std::uint32_t>(static_cast<float>(ev.position.y)));
+    out.writeU32(std::bit_cast<std::uint32_t>(static_cast<float>(ev.position.z)));
+    out.writeU8(ev.team_id);
+  }
+}
+
+bool decodeWorldEvents(BitReader& in, ServerWorldEventsPacket& out) {
+  out = ServerWorldEventsPacket{};
+  out.server_tick = in.readU32();
+  const std::uint16_t count = in.readU16();
+  if (in.overflow()) {
+    return false;
+  }
+  if (static_cast<std::size_t>(count) > kMaxWorldEvents ||
+      static_cast<std::size_t>(count) >
+          in.bitsRemaining() / kMinWorldEventBits) {
+    return false;
+  }
+
+  out.events.reserve(count);
+  for (std::uint16_t i = 0; i < count; ++i) {
+    const std::uint8_t raw_kind = in.readU8();
+    if (in.overflow()) {
+      return false;
+    }
+    if (raw_kind < static_cast<std::uint8_t>(WorldSyncEventKind::CrateSearched) ||
+        raw_kind > static_cast<std::uint8_t>(WorldSyncEventKind::RespawnRequested)) {
+      return false;
+    }
+    WorldSyncEvent ev{};
+    ev.kind = static_cast<WorldSyncEventKind>(raw_kind);
+    ev.target_id = in.readU32();
+    ev.actor_id = in.readU64();
+    ev.position.x =
+        static_cast<double>(std::bit_cast<float>(in.readU32()));
+    ev.position.y =
+        static_cast<double>(std::bit_cast<float>(in.readU32()));
+    ev.position.z =
+        static_cast<double>(std::bit_cast<float>(in.readU32()));
+    ev.team_id = in.readU8();
+    if (in.overflow()) {
+      return false;
+    }
+    out.events.push_back(ev);
+  }
   return !in.overflow();
 }
 

@@ -315,7 +315,10 @@ std::uint32_t GrenadeSim::spawn(EntityId owner_id,
                                 GrenadeKind kind,
                                 const Vec3& origin,
                                 const Vec3& initial_velocity,
-                                double fuse_s) {
+                                double fuse_s,
+                                bool detonate_on_impact,
+                                double blast_radius_m,
+                                double max_damage) {
   GrenadeState g{};
   g.id = next_id_++;
   g.owner_id = owner_id;
@@ -326,9 +329,10 @@ std::uint32_t GrenadeSim::spawn(EntityId owner_id,
   g.fuse_remaining_s = fuse_s;
   g.restitution = 0.42;
   g.friction = 0.72;
-  g.blast_radius_m = 8.0;
-  g.max_damage = 140.0;
+  g.blast_radius_m = blast_radius_m;
+  g.max_damage = max_damage;
   g.bounce_count = 0;
+  g.detonate_on_impact = detonate_on_impact;
   g.detonated = false;
   active_.push_back(g);
   return g.id;
@@ -356,6 +360,7 @@ void GrenadeSim::step(const spatial::Bvh3D& world,
     g.velocity *= drag;
     g.velocity.y -= kGravityMps2 * dt;
 
+    bool detonated_on_impact = false;
     Vec3 disp = g.velocity * dt;
     if (world.empty()) {
       g.position += disp;
@@ -370,8 +375,24 @@ void GrenadeSim::step(const spatial::Bvh3D& world,
           break;
         }
 
-        g.position = hit.center;
         const Vec3 n = normalized(hit.normal, {0.0, 1.0, 0.0});
+        if (g.detonate_on_impact) {
+          g.position = hit.point + n * 0.05;
+          g.detonated = true;
+          GrenadeDetonationEvent det{};
+          det.grenade_id = g.id;
+          det.owner_id = g.owner_id;
+          det.kind = g.kind;
+          det.position = g.position;
+          det.blast_radius_m = g.blast_radius_m;
+          det.max_damage = g.max_damage;
+          out_detonations.push_back(det);
+          active_.erase(active_.begin() + static_cast<std::ptrdiff_t>(i));
+          detonated_on_impact = true;
+          break;
+        }
+
+        g.position = hit.center;
         const double vn = dot(g.velocity, n);
         const double rem_dt = dt * std::clamp(1.0 - hit.t, 0.0, 1.0);
 
@@ -394,7 +415,12 @@ void GrenadeSim::step(const spatial::Bvh3D& world,
       }
     }
 
+    if (detonated_on_impact) {
+      continue;
+    }
+
     if (g.fuse_remaining_s <= 0.0) {
+      g.detonated = true;
       GrenadeDetonationEvent det{};
       det.grenade_id = g.id;
       det.owner_id = g.owner_id;

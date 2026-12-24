@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #include "core/shooter_types.hpp"
@@ -67,6 +68,24 @@ struct ParkhausArenaInfo {
     Bvh3D& out_bvh,
     shooter::ShooterPeScene* out_scene = nullptr,
     const ParkhausSpec& spec = {});
+
+/**
+ * Loads the real DriveSim Baunatal ZOB interior parking garage `.glb` bytes
+ * (`assets/models/bz_zob_parkhaus_interior.glb`), ingests both drivable decks/ramps
+ * and interior structural pillars into `out_bvh`, runs Progressive Engine's
+ * `analyzeBuildingFloors(...)` to auto-discover walkable floor bands, clear spawn,
+ * rooftop overlook, and tactical cover positions, and populates `out_scene`.
+ */
+[[nodiscard]] ParkhausArenaInfo buildBaunatalParkhausArena(
+    Bvh3D& out_bvh,
+    shooter::ShooterPeScene* out_scene,
+    const std::vector<std::uint8_t>& glb_bytes);
+
+/** Native convenience helper loading Baunatal ZOB `.glb` from disk (falls back cleanly to procedural Parkhaus if missing). */
+[[nodiscard]] ParkhausArenaInfo buildBaunatalParkhausArenaFromFile(
+    Bvh3D& out_bvh,
+    shooter::ShooterPeScene* out_scene,
+    const std::string& glb_path);
 #else
 [[nodiscard]] ParkhausArenaInfo buildParkhausArena(
     Bvh3D& out_bvh,

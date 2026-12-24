@@ -65,6 +65,13 @@ struct WeaponSpec {
   double wear_per_shot = 0.0008;
   double jam_clear_time_s = 0.75;
   double sway_amplitude_rad = 0.0024;
+
+  // Step 9: multi-pellet buckshot spread and impact-detonating 40mm HE launchers.
+  std::uint8_t pellet_count = 1;
+  double pellet_spread_rad = 0.0;
+  bool fires_impact_grenade = false;
+  double grenade_blast_radius_m = 6.5;
+  double grenade_max_damage = 135.0;
 };
 
 struct WeaponState {
@@ -125,6 +132,9 @@ struct WeaponStepEvent {
 [[nodiscard]] const WeaponSpec& presetPistol9mm() noexcept;
 [[nodiscard]] const WeaponSpec& presetDmr762() noexcept;
 [[nodiscard]] const WeaponSpec& presetBoltRifle762() noexcept;
+[[nodiscard]] const WeaponSpec& presetShotgun12g() noexcept;
+[[nodiscard]] const WeaponSpec& presetSmg9mm() noexcept;
+[[nodiscard]] const WeaponSpec& presetGrenadeLauncher40mm() noexcept;
 [[nodiscard]] const WeaponSpec& findWeaponPreset(std::uint16_t weapon_id) noexcept;
 
 [[nodiscard]] WeaponState makeInitialWeaponState(const WeaponSpec& spec,

@@ -39,6 +39,7 @@ bool isKnownAttachmentSubtype(std::uint16_t subtype, AttachmentKind& out_kind) n
     case AttachmentKind::Scope4x:
     case AttachmentKind::ExtendedMag:
     case AttachmentKind::VerticalGrip:
+    case AttachmentKind::LaserSight:
       out_kind = static_cast<AttachmentKind>(subtype);
       return true;
     case AttachmentKind::None:
@@ -83,6 +84,13 @@ weapons::WeaponSpec applyAttachments(const weapons::WeaponSpec& base,
         mods.recoil_scale *= 0.78;
         mods.spread_scale *= 0.90;
         break;
+      case AttachmentKind::LaserSight:
+        if (!mods.has_laser_sight) {
+          mods.has_laser_sight = true;
+          spec.spread_hip_base_rad *= 0.62;
+          spec.spread_move_penalty_rad *= 0.80;
+        }
+        break;
       case AttachmentKind::None:
       default:
         break;
@@ -112,6 +120,8 @@ void PlayerInventory::grantDefaultKit() {
   ammo_by_caliber[1] = 120;
   ammo_by_caliber[2] = 60;
   ammo_by_caliber[3] = 40;
+  ammo_by_caliber[4] = 32;
+  ammo_by_caliber[5] = 6;
   armor_plates = 2;
   medkits = 1;
 }

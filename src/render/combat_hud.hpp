@@ -128,12 +128,24 @@ struct HudRespawnOption {
   bool ready = true;
 };
 
+struct HudQuestEntry {
+  std::uint32_t quest_id = 0;
+  std::string title;
+  std::string description;
+  std::string faction_name;
+  std::uint32_t current_count = 0;
+  std::uint32_t target_count = 1;
+  std::uint32_t reward_credits = 200;
+  int status = 0;  // 0=Available, 1=Active, 2=Completed, 3=Rewarded
+};
+
 struct InventoryModalLayout {
   HudRect modal{};
   HudRect tab_backpack{};
   HudRect tab_stash{};
   HudRect tab_trader{};
   HudRect tab_mail{};
+  HudRect tab_quests{};
   HudRect close_button{};
   HudRect btn_clean_weapon{};
   HudRect btn_repair_weapon{};
@@ -209,7 +221,7 @@ struct CombatHudState {
   std::uint32_t kills = 0;
   std::uint32_t deaths = 0;
   std::uint32_t headshots = 0;
-  int inventory_tab = 0;             // 0=BACKPACK, 1=STASH, 2=TRADER, 3=MAIL
+  int inventory_tab = 0;             // 0=BACKPACK, 1=STASH, 2=TRADER, 3=MAIL, 4=QUESTS
   int hovered_grid_slot = -1;        // 0..19 or -1
   std::vector<HudInventoryCell> stash_cells;
 
@@ -231,6 +243,11 @@ struct CombatHudState {
   std::vector<HudTraderOffer> trader_offers;
   std::vector<HudMailParcel> mail_parcels;
   std::vector<HudRespawnOption> respawn_options;
+
+  // Step 9: Laser sight, Faction Reputation, Quests & Safe-Zone NPCs.
+  bool laser_enabled = false;
+  std::string faction_summary;
+  std::vector<HudQuestEntry> quests;
 
   HitMarkerKind hit_marker = HitMarkerKind::None;
   double hit_marker_timer_s = 0.0;

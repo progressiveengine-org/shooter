@@ -701,23 +701,81 @@ void AuthoritativeCellWorld::stepTick() {
 
     if (wev.fired) {
       const Vec3 eye = active_proxy->eyePosition(ch);
-      combat::ProjectileSpawnParams psp{};
-      psp.owner_id = ch.entity_id;
-      psp.weapon_id = wspec.weapon_id;
-      psp.caliber_id = wspec.caliber_id;
-      psp.origin = eye;
-      psp.velocity = wev.shot_dir * wspec.muzzle_velocity_mps;
-      psp.mass_kg = wspec.projectile_mass_kg;
-      psp.drag_coeff = wspec.drag_coeff;
-      psp.base_damage = wspec.base_damage;
-      psp.spawn_tick = tick_;
-      psp.shooter_rtt_ms = cmd.client_rtt_ms;
-      projectiles_.spawn(psp);
+      const Vec3 launch_dir = normalized(wev.shot_dir, {0.0, 0.0, -1.0});
+
+      if (wspec.fires_impact_grenade) {
+        const Vec3 grenade_origin = eye + launch_dir * 0.25;
+        grenades_.spawn(ch.entity_id,
+                        combat::GrenadeKind::Frag,
+                        grenade_origin,
+                        launch_dir * wspec.muzzle_velocity_mps,
+                        4.5,
+                        true,
+                        wspec.grenade_blast_radius_m,
+                        wspec.grenade_max_damage);
+      } else if (wspec.pellet_count > 1u) {
+        // Deterministic golden-angle buckshot cone around the shot direction.
+        const std::uint8_t pellets = wspec.pellet_count;
+        const double spread_cone_rad = std::max(0.0, wspec.pellet_spread_rad);
+        const Vec3 ref_up =
+            (std::abs(launch_dir.y) < 0.95) ? Vec3{0.0, 1.0, 0.0} : Vec3{1.0, 0.0, 0.0};
+        const Vec3 right = normalized(cross(launch_dir, ref_up), {1.0, 0.0, 0.0});
+        const Vec3 up = normalized(cross(right, launch_dir), {0.0, 1.0, 0.0});
+        const double golden_angle = kPi * (3.0 - 2.2360679774997896964);
+        const double shot_phase =
+            static_cast<double>(wstate.shot_counter) * 0.7731263;
+        const std::uint64_t pellet_seed =
+            seed ^ (static_cast<std::uint64_t>(wstate.shot_counter) * 0x9E3779B97F4A7C15ULL);
+
+        for (std::uint32_t pi = 0; pi < static_cast<std::uint32_t>(pellets); ++pi) {
+          const double radial_frac =
+              std::sqrt((static_cast<double>(pi) + 0.5) / static_cast<double>(pellets));
+          std::uint64_t s = pellet_seed +
+                            static_cast<std::uint64_t>(pi) * 0xBF58476D1CE4E5B9ULL;
+          s = (s ^ (s >> 30)) * 0xBF58476D1CE4E5B9ULL;
+          s = (s ^ (s >> 27)) * 0x94D049BB133111EBULL;
+          s ^= (s >> 31);
+          const double r_jitter = 0.85 + 0.15 * (static_cast<double>(s >> 11) * (1.0 / 9007199254740992.0));
+          const double theta = spread_cone_rad * radial_frac * r_jitter;
+          const double phi = static_cast<double>(pi) * golden_angle + shot_phase;
+          const Vec3 radial_dir = right * std::cos(phi) + up * std::sin(phi);
+          const Vec3 pellet_dir = normalized(
+              launch_dir * std::cos(theta) + radial_dir * std::sin(theta),
+              launch_dir);
+
+          combat::ProjectileSpawnParams psp{};
+          psp.owner_id = ch.entity_id;
+          psp.weapon_id = wspec.weapon_id;
+          psp.caliber_id = wspec.caliber_id;
+          psp.origin = eye;
+          psp.velocity = pellet_dir * wspec.muzzle_velocity_mps;
+          psp.mass_kg = wspec.projectile_mass_kg;
+          psp.drag_coeff = wspec.drag_coeff;
+          psp.base_damage = wspec.base_damage;
+          psp.spawn_tick = tick_;
+          psp.shooter_rtt_ms = cmd.client_rtt_ms;
+          projectiles_.spawn(psp);
+        }
+      } else {
+        combat::ProjectileSpawnParams psp{};
+        psp.owner_id = ch.entity_id;
+        psp.weapon_id = wspec.weapon_id;
+        psp.caliber_id = wspec.caliber_id;
+        psp.origin = eye;
+        psp.velocity = launch_dir * wspec.muzzle_velocity_mps;
+        psp.mass_kg = wspec.projectile_mass_kg;
+        psp.drag_coeff = wspec.drag_coeff;
+        psp.base_damage = wspec.base_damage;
+        psp.spawn_tick = tick_;
+        psp.shooter_rtt_ms = cmd.client_rtt_ms;
+        projectiles_.spawn(psp);
+      }
+
       last_shots_.push_back(ShotFiredRecord{
           .shooter_id = ch.entity_id,
           .weapon_id = wspec.weapon_id,
           .muzzle_pos = eye,
-          .dir = wev.shot_dir,
+          .dir = launch_dir,
       });
     }
 

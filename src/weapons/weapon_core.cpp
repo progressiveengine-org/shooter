@@ -200,6 +200,125 @@ const WeaponSpec& presetBoltRifle762() noexcept {
   return kSpec;
 }
 
+const WeaponSpec& presetShotgun12g() noexcept {
+  static const WeaponSpec kSpec{
+      .weapon_id = 5,
+      .name = "shotgun_12g",
+      .caliber_id = 4,
+      .muzzle_velocity_mps = 410.0,
+      .projectile_mass_kg = 0.0038,
+      .drag_coeff = 0.45,
+      .base_damage = 19.0,
+      .rpm = 75.0,
+      .mag_capacity = 8,
+      .supports_chamber_round = true,
+      .fire_modes_mask = static_cast<std::uint8_t>(1u << 0),
+      .burst_count = 1,
+      .equip_time_s = 0.42,
+      .reload_tactical_s = 1.8,
+      .reload_empty_s = 2.4,
+      .ads_in_time_s = 0.24,
+      .ads_out_time_s = 0.18,
+      .ads_fov_scale = 0.72,
+      .recoil_pitch_rad = 0.036,
+      .recoil_yaw_std_rad = 0.008,
+      .recoil_recovery_rate = 7.0,
+      .spread_hip_base_rad = 0.022,
+      .spread_ads_base_rad = 0.0035,
+      .spread_move_penalty_rad = 0.020,
+      .spread_air_penalty_rad = 0.038,
+      .spread_crouch_factor = 0.70,
+      .spread_per_shot_rad = 0.0045,
+      .spread_max_bloom_rad = 0.040,
+      .spread_decay_rate = 6.0,
+      .bolt_action = true,
+      .bolt_cycle_time_s = 0.58,
+      .wear_per_shot = 0.0014,
+      .jam_clear_time_s = 0.80,
+      .sway_amplitude_rad = 0.0032,
+      .pellet_count = 8,
+      .pellet_spread_rad = 0.042,
+  };
+  return kSpec;
+}
+
+const WeaponSpec& presetSmg9mm() noexcept {
+  static const WeaponSpec kSpec{
+      .weapon_id = 6,
+      .name = "smg_9mm",
+      .caliber_id = 2,
+      .muzzle_velocity_mps = 420.0,
+      .projectile_mass_kg = 0.0075,
+      .drag_coeff = 0.33,
+      .base_damage = 24.0,
+      .rpm = 900.0,
+      .mag_capacity = 32,
+      .supports_chamber_round = true,
+      .fire_modes_mask = static_cast<std::uint8_t>((1u << 0) | (1u << 1) | (1u << 2)),
+      .burst_count = 3,
+      .equip_time_s = 0.26,
+      .reload_tactical_s = 1.35,
+      .reload_empty_s = 1.75,
+      .ads_in_time_s = 0.14,
+      .ads_out_time_s = 0.12,
+      .ads_fov_scale = 0.76,
+      .recoil_pitch_rad = 0.0075,
+      .recoil_yaw_std_rad = 0.0045,
+      .recoil_recovery_rate = 12.5,
+      .spread_hip_base_rad = 0.010,
+      .spread_ads_base_rad = 0.0024,
+      .spread_move_penalty_rad = 0.008,
+      .spread_air_penalty_rad = 0.028,
+      .spread_crouch_factor = 0.72,
+      .spread_per_shot_rad = 0.0024,
+      .spread_max_bloom_rad = 0.036,
+      .spread_decay_rate = 10.5,
+      .wear_per_shot = 0.0006,
+      .sway_amplitude_rad = 0.0022,
+  };
+  return kSpec;
+}
+
+const WeaponSpec& presetGrenadeLauncher40mm() noexcept {
+  static const WeaponSpec kSpec{
+      .weapon_id = 7,
+      .name = "launcher_40mm",
+      .caliber_id = 5,
+      .muzzle_velocity_mps = 68.0,
+      .projectile_mass_kg = 0.22,
+      .drag_coeff = 0.30,
+      .base_damage = 135.0,
+      .rpm = 32.0,
+      .mag_capacity = 1,
+      .supports_chamber_round = false,
+      .fire_modes_mask = static_cast<std::uint8_t>(1u << 0),
+      .burst_count = 1,
+      .equip_time_s = 0.45,
+      .reload_tactical_s = 2.1,
+      .reload_empty_s = 2.1,
+      .ads_in_time_s = 0.26,
+      .ads_out_time_s = 0.20,
+      .ads_fov_scale = 0.68,
+      .recoil_pitch_rad = 0.044,
+      .recoil_yaw_std_rad = 0.007,
+      .recoil_recovery_rate = 6.0,
+      .spread_hip_base_rad = 0.012,
+      .spread_ads_base_rad = 0.0020,
+      .spread_move_penalty_rad = 0.012,
+      .spread_air_penalty_rad = 0.030,
+      .spread_crouch_factor = 0.75,
+      .spread_per_shot_rad = 0.006,
+      .spread_max_bloom_rad = 0.035,
+      .spread_decay_rate = 5.0,
+      .wear_per_shot = 0.0005,
+      .sway_amplitude_rad = 0.0030,
+      .fires_impact_grenade = true,
+      .grenade_blast_radius_m = 6.5,
+      .grenade_max_damage = 135.0,
+  };
+  return kSpec;
+}
+
 const WeaponSpec& findWeaponPreset(std::uint16_t weapon_id) noexcept {
   switch (weapon_id) {
     case 2:
@@ -208,6 +327,12 @@ const WeaponSpec& findWeaponPreset(std::uint16_t weapon_id) noexcept {
       return presetDmr762();
     case 4:
       return presetBoltRifle762();
+    case 5:
+      return presetShotgun12g();
+    case 6:
+      return presetSmg9mm();
+    case 7:
+      return presetGrenadeLauncher40mm();
     case 1:
     default:
       return presetCarbine556();

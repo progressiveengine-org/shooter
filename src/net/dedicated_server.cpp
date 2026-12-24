@@ -228,6 +228,25 @@ void DedicatedShooterServer::pollNetwork(double now_s) {
         break;
       }
 
+      case PacketType::ClientWorldAction: {
+        ServerWorldEventsPacket pkt{};
+        if (!decodeWorldEvents(in, pkt) || pkt.events.empty()) {
+          continue;
+        }
+        const auto it = clients_.find(hdr.client_id);
+        if (it == clients_.end() || it->second.endpoint != src) {
+          continue;
+        }
+        it->second.last_heard_s = now_s;
+        BitWriter world_body;
+        encodeWorldEvents(pkt, world_body);
+        for (const auto& entry : clients_) {
+          sendPacket(entry.second.endpoint, PacketType::ServerWorldEvents,
+                     entry.second.client_id, world_body);
+        }
+        break;
+      }
+
       case PacketType::Disconnect: {
         const auto it = clients_.find(hdr.client_id);
         if (it != clients_.end() && it->second.endpoint == src) {
@@ -348,6 +367,7 @@ bool UdpShooterClient::connect(const UdpEndpoint& server_ep,
   rtt_ms_ = 0.0;
   last_received_snap_tick_ = 0u;
   received_snapshots_.clear();
+  pending_world_events_.clear();
   bytes_sent_ = 0u;
   bytes_received_ = 0u;
 
@@ -369,6 +389,7 @@ void UdpShooterClient::disconnect() {
   local_entity_id_ = kInvalidEntityId;
   last_received_snap_tick_ = 0u;
   received_snapshots_.clear();
+  pending_world_events_.clear();
 }
 
 void UdpShooterClient::sendHello(double now_s) {
@@ -489,6 +510,14 @@ void UdpShooterClient::poll(double now_s,
         break;
       }
 
+      case PacketType::ServerWorldEvents: {
+        ServerWorldEventsPacket ev{};
+        if (decodeWorldEvents(in, ev)) {
+          pending_world_events_.push_back(std::move(ev));
+        }
+        break;
+      }
+
       case PacketType::Pong: {
         PingPongPacket pong{};
         if (!decodePingPong(in, pong)) {
@@ -558,6 +587,33 @@ void UdpShooterClient::sendPing(double now_s) {
     bytes_sent_ += static_cast<std::uint64_t>(out.bytes().size());
   }
   last_ping_s_ = now_s;
+}
+
+void UdpShooterClient::sendWorldAction(const WorldSyncEvent& ev) {
+  if (!socket_.isOpen()) {
+    return;
+  }
+  ServerWorldEventsPacket pkt{};
+  pkt.server_tick = last_received_snap_tick_;
+  pkt.events.push_back(ev);
+  BitWriter body;
+  encodeWorldEvents(pkt, body);
+
+  BitWriter out;
+  writePacket(PacketType::ClientWorldAction, client_id_, body, out);
+  if (socket_.sendTo(server_ep_, out.bytes().data(), out.bytes().size())) {
+    bytes_sent_ += static_cast<std::uint64_t>(out.bytes().size());
+  }
+}
+
+std::vector<ServerWorldEventsPacket> UdpShooterClient::takeWorldEvents() {
+  std::vector<ServerWorldEventsPacket> out;
+  out.reserve(pending_world_events_.size());
+  for (auto& pkt : pending_world_events_) {
+    out.push_back(std::move(pkt));
+  }
+  pending_world_events_.clear();
+  return out;
 }
 
 }  // namespace shooter::net

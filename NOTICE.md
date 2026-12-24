@@ -8,7 +8,7 @@ Shooter is licensed under **GNU Affero General Public License v3.0 only** (`AGPL
 
 ## Sibling Projects in the Progressive Engine Ecosystem
 
-- **DriveSim** (`https://github.com/drivesim-org/driving-simulator.cpp`), `AGPL-3.0-only`
+- **DriveSim** (`https://github.com/drivesim-org/driving-simulator.cpp`) & **DriveSim Asset Library** (`https://github.com/drivesim-org/driving-simulator.blend`, source of `assets/models/bz_zob_parkhaus_interior.glb`), `AGPL-3.0-only`
 - **Body Simulator** (`https://github.com/progressiveengine-org/body-simulator`), `AGPL-3.0-only`
 - **Material Simulator** (`https://github.com/progressiveengine-org/material-simulator`), `AGPL-3.0-only`
 

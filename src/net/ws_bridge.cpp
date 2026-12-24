@@ -1002,6 +1002,7 @@ bool WsShooterClient::connect(const std::string& ws_url, std::uint8_t team_id) {
   last_received_snap_tick_ = 0u;
   rx_queue_.clear();
   received_snapshots_.clear();
+  pending_world_events_.clear();
   predicted_ = PredictedClient{};
   bytes_sent_ = 0u;
   bytes_received_ = 0u;
@@ -1033,6 +1034,7 @@ void WsShooterClient::disconnect() {
   last_received_snap_tick_ = 0u;
   rx_queue_.clear();
   received_snapshots_.clear();
+  pending_world_events_.clear();
 }
 
 void WsShooterClient::sendPacket(PacketType type, const BitWriter& body) {
@@ -1166,6 +1168,14 @@ void WsShooterClient::poll(double now_s,
         break;
       }
 
+      case PacketType::ServerWorldEvents: {
+        ServerWorldEventsPacket ev{};
+        if (decodeWorldEvents(in, ev)) {
+          pending_world_events_.push_back(std::move(ev));
+        }
+        break;
+      }
+
       case PacketType::Pong: {
         PingPongPacket pong{};
         if (!decodePingPong(in, pong)) {
@@ -1225,6 +1235,28 @@ void WsShooterClient::sendPing(double now_s) {
   BitWriter body;
   encodePingPong(ping, body);
   sendPacket(PacketType::Ping, body);
+}
+
+void WsShooterClient::sendWorldAction(const WorldSyncEvent& ev) {
+  if (!isSocketOpen()) {
+    return;
+  }
+  ServerWorldEventsPacket pkt{};
+  pkt.server_tick = last_received_snap_tick_;
+  pkt.events.push_back(ev);
+  BitWriter body;
+  encodeWorldEvents(pkt, body);
+  sendPacket(PacketType::ClientWorldAction, body);
+}
+
+std::vector<ServerWorldEventsPacket> WsShooterClient::takeWorldEvents() {
+  std::vector<ServerWorldEventsPacket> out;
+  out.reserve(pending_world_events_.size());
+  for (auto& pkt : pending_world_events_) {
+    out.push_back(std::move(pkt));
+  }
+  pending_world_events_.clear();
+  return out;
 }
 
 #endif  // SH_HAS_PROGRESSIVE_ENGINE
