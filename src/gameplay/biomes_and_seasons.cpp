@@ -798,10 +798,22 @@ BiomeSample BiomeWorldSystem::sampleAt(const Vec3& pos) const {
     return sample;
   }
 
-  // Implicit Natural baseline so open terrain defaults to Natural.
-  sample.weights[biomeIndex(BiomeKind::Natural)] = 0.15;
+  // Implicit Natural baseline; higher-priority biome zones smoothly override
+  // lower-priority layers via priority-ordered alpha compositing.
+  sample.weights[biomeIndex(BiomeKind::Natural)] = 1.0;
 
+  std::vector<const BiomeRegionDef*> ordered;
+  ordered.reserve(regions_.size());
   for (const BiomeRegionDef& region : regions_) {
+    ordered.push_back(&region);
+  }
+  std::stable_sort(ordered.begin(), ordered.end(),
+                   [](const BiomeRegionDef* a, const BiomeRegionDef* b) {
+                     return a->priority < b->priority;
+                   });
+
+  for (const BiomeRegionDef* region_ptr : ordered) {
+    const BiomeRegionDef& region = *region_ptr;
     if (pos.y < region.min_y || pos.y > region.max_y) {
       continue;
     }
@@ -816,9 +828,11 @@ BiomeSample BiomeWorldSystem::sampleAt(const Vec3& pos) const {
     if (w <= 0.0) {
       continue;
     }
-    const double prio_mult =
-        std::pow(1.8, static_cast<double>(std::max(0, region.priority)));
-    sample.weights[biomeIndex(region.kind)] += w * prio_mult;
+    const double rem = std::clamp(1.0 - w, 0.0, 1.0);
+    for (double& pw : sample.weights) {
+      pw *= rem;
+    }
+    sample.weights[biomeIndex(region.kind)] += w;
   }
 
   double total = 0.0;
