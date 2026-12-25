@@ -4842,6 +4842,16 @@ void ShooterPeScene::syncOptiwandAndRadioPings(
   dynamic_group->updateMatrixWorld(true);
 }
 
+bool ShooterPeScene::registerMobGlbBytes(gameplay::MobKind kind,
+                                         const fs::Bytes& glb_bytes,
+                                         std::string* why) {
+  return mob_renderer.registerMobGlbBytes(kind, glb_bytes, why);
+}
+
+std::size_t ShooterPeScene::loadMobModelsFromDir(const std::string& mobs_dir) {
+  return mob_renderer.loadMobModelsFromDir(mobs_dir);
+}
+
 void ShooterPeScene::syncMobsAndLairs(const gameplay::MobsAndLairsSystem& mobs,
                                      bool thermal_active,
                                      double elapsed_s,

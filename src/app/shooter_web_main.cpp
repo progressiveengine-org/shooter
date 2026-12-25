@@ -1627,6 +1627,14 @@ struct WebShooterApp {
       } else {
         fs::plat::warn("[shooter_web] bolt rifle GLB parse failed: " + why);
       }
+    } else if (target_kind == 2) {
+      std::string why;
+      if (pe_scene.registerMobGlbBytes(shooter::gameplay::MobKind::AcidHusk, resp.body, &why)) {
+        fs::plat::log("[shooter_web] loaded sculpted mob GLB " + key +
+                      " bytes=" + std::to_string(resp.body.size()));
+      } else {
+        fs::plat::warn("[shooter_web] mob GLB parse failed (" + key + "): " + why);
+      }
     } else {
       if (pe_scene.registerPropGlbBytes(key, resp.body)) {
         fs::plat::log("[shooter_web] loaded prop GLB " + key +
@@ -2173,6 +2181,7 @@ struct WebShooterApp {
     loadGlbAssetCoroutine("assets/models/medical_box.glb", 1, "medical_box").detach();
     loadGlbAssetCoroutine("assets/models/old_gas_mask.glb", 1, "old_gas_mask").detach();
     loadGlbAssetCoroutine("assets/models/binoculars.glb", 1, "binoculars").detach();
+    loadGlbAssetCoroutine("assets/models/mobs/acid_husk.glb", 2, "acid_husk").detach();
 
     // 3. Poly Haven CC0 world surface textures.
     loadTextureAssetCoroutine("assets/textures/concrete_floor.jpg", "concrete_floor", 6.0, 6.0).detach();

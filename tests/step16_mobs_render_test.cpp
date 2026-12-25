@@ -508,6 +508,35 @@ void testBossCoresAndLairDestruction() {
               collapsed, intact);
 }
 
+void testSculptedAcidHuskGlbHotSwap() {
+  Step16Fixture fx;
+  fx.build();
+  const std::string mobs_dir = std::string(SH_SOURCE_DIR) + "/assets/models/mobs";
+  const std::size_t loaded = fx.pe_scene.loadMobModelsFromDir(mobs_dir);
+  assert(loaded >= 1u);
+  assert(fx.pe_scene.mob_renderer.hasMobGlb(MobKind::AcidHusk));
+
+  const auto lights_before = collectLights(*fx.pe_scene.scene);
+  MobsAndLairsSystem mobs;
+  mobs.clear();
+  mobs.spawnMob(MobKind::AcidHusk, {4.0, 0.0, -8.0}, 0u);
+  fx.pe_scene.syncMobsAndLairs(mobs, false, 1.0, kFixedDt);
+  fx.pe_scene.syncMobsAndLairs(mobs, true, 1.25, kFixedDt);
+
+  assert(fx.pe_scene.mob_renderer.activeMobRigCount() == 1u);
+  assert(collectLights(*fx.pe_scene.scene) == lights_before);
+  const fs::Object3D* mob_root = fx.mobRoot();
+  assert(mob_root != nullptr);
+  const fs::Object3D* husk_rig = findChildNamed(*mob_root, "mob_rig_acid_husk");
+  assert(husk_rig != nullptr);
+  const auto glb_flag = husk_rig->userData.find("uses_glb");
+  assert(glb_flag != husk_rig->userData.end() && glb_flag->second > 0.5);
+  assert(countMeshes(*husk_rig) >= 5u);
+  assert(finiteTransforms(*husk_rig));
+
+  std::printf("[PASS] Test 6: sculpted acid_husk.glb loaded, articulated, and hot-swapped cleanly (0 lights added)\n");
+}
+
 #else
 
 void testHeadlessFallback() {
@@ -535,6 +564,7 @@ int main() {
   testThermalRevealsPhantom();
   testDeathCollapseAndPrune();
   testBossCoresAndLairDestruction();
+  testSculptedAcidHuskGlbHotSwap();
 #else
   testHeadlessFallback();
 #endif

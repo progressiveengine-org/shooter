@@ -15,6 +15,8 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <string>
 #include <utility>
@@ -23,6 +25,7 @@
 #if SH_HAS_PROGRESSIVE_ENGINE
 #include "engine/engine.h"
 #include "engine/geometries.h"
+#include "engine/gltf.h"
 #endif
 
 namespace shooter::render {
@@ -937,7 +940,142 @@ void Mob3DRenderer::spawnShockwaveRing(const Vec3& center,
   shockwave_pool_.spawn(desc);
 }
 
+bool Mob3DRenderer::registerMobGlbBytes(gameplay::MobKind kind,
+                                        const fs::Bytes& glb_bytes,
+                                        std::string* why) {
+  if (glb_bytes.empty()) {
+    if (why != nullptr) {
+      *why = "empty mob GLB payload";
+    }
+    return false;
+  }
+  fs::gltf::HierarchyModel model;
+  if (!fs::gltf::parseGlbHierarchy(glb_bytes, model, why)) {
+    return false;
+  }
+  auto maker = [](const fs::MaterialParams& plain,
+                  const fs::gltf::Material& gm) -> fs::MaterialPtr {
+    fs::MaterialParams p = plain;
+    p.shininess = std::clamp((1.0 - gm.roughness) * 110.0, 10.0, 120.0);
+    return fs::phong(p);
+  };
+  fs::gltf::BuiltHierarchy built = fs::gltf::buildHierarchy(model, maker);
+  if (!built.root) {
+    if (why != nullptr) {
+      *why = "buildHierarchy returned null root for mob GLB";
+    }
+    return false;
+  }
+  glb_templates_[static_cast<std::uint8_t>(kind)] = std::move(built);
+  return true;
+}
+
+std::size_t Mob3DRenderer::loadMobModelsFromDir(const std::string& mobs_dir) {
+  if (mobs_dir.empty()) {
+    return 0u;
+  }
+  namespace fs_path = std::filesystem;
+  std::error_code ec;
+  if (!fs_path::exists(mobs_dir, ec)) {
+    return 0u;
+  }
+  struct MobFileSpec {
+    gameplay::MobKind kind;
+    const char* filename;
+  };
+  static constexpr MobFileSpec kMobFiles[] = {
+      {gameplay::MobKind::Phantom, "phantom.glb"},
+      {gameplay::MobKind::Kinetic, "kinetic.glb"},
+      {gameplay::MobKind::PsyWeaver, "psy_weaver.glb"},
+      {gameplay::MobKind::VoltPack, "volt_pack.glb"},
+      {gameplay::MobKind::AcidHusk, "acid_husk.glb"},
+      {gameplay::MobKind::AegisBreacher, "aegis_breacher.glb"},
+      {gameplay::MobKind::GravBehemoth, "grav_behemoth.glb"},
+  };
+  std::size_t loaded = 0u;
+  for (const auto& spec : kMobFiles) {
+    const fs_path::path p = fs_path::path(mobs_dir) / spec.filename;
+    if (!fs_path::is_regular_file(p, ec)) {
+      continue;
+    }
+    std::ifstream in(p, std::ios::binary | std::ios::ate);
+    if (!in) {
+      continue;
+    }
+    const auto sz = in.tellg();
+    if (sz <= 0) {
+      continue;
+    }
+    fs::Bytes bytes(static_cast<std::size_t>(sz));
+    in.seekg(0, std::ios::beg);
+    if (!in.read(reinterpret_cast<char*>(bytes.data()), sz)) {
+      continue;
+    }
+    if (registerMobGlbBytes(spec.kind, bytes, nullptr)) {
+      ++loaded;
+    }
+  }
+  return loaded;
+}
+
+bool Mob3DRenderer::hasMobGlb(gameplay::MobKind kind) const noexcept {
+  return glb_templates_.find(static_cast<std::uint8_t>(kind)) != glb_templates_.end();
+}
+
 Mob3DRenderer::MobVisualRig Mob3DRenderer::buildMobRig(gameplay::MobKind kind) {
+  const auto glb_it = glb_templates_.find(static_cast<std::uint8_t>(kind));
+  if (glb_it != glb_templates_.end() && glb_it->second.root) {
+    fs::gltf::BuiltHierarchy cloned = fs::gltf::cloneHierarchy(
+        glb_it->second, [](const std::string&) { return true; });
+    if (cloned.root) {
+      MobVisualRig rig{};
+      rig.kind = kind;
+      rig.uses_glb = true;
+      rig.root = fs::make<fs::Group>();
+      rig.root->name = std::string("mob_rig_") + rigTag(kind);
+      rig.root->rotation.order(fs::Euler::YXZ);
+      rig.root->frustumCulled = false;
+      rig.root->userData["kind"] = static_cast<double>(static_cast<int>(kind));
+      rig.root->userData["base_height_m"] = rigBaseHeight(kind);
+      rig.root->userData["uses_glb"] = 1.0;
+
+      rig.body = fs::make<fs::Group>();
+      rig.body->name = "mob_body";
+      rig.body->rotation.order(fs::Euler::YXZ);
+      rig.body->add(cloned.root);
+      rig.root->add(rig.body);
+
+      if (auto it = cloned.nodes.find("limb_l"); it != cloned.nodes.end() && it->second) {
+        rig.limb_l = it->second;
+      } else {
+        rig.limb_l = fs::make<fs::Group>();
+        rig.limb_l->name = "mob_limb_l";
+        rig.body->add(rig.limb_l);
+      }
+      if (auto it = cloned.nodes.find("limb_r"); it != cloned.nodes.end() && it->second) {
+        rig.limb_r = it->second;
+      } else {
+        rig.limb_r = fs::make<fs::Group>();
+        rig.limb_r->name = "mob_limb_r";
+        rig.body->add(rig.limb_r);
+      }
+      if (auto it = cloned.nodes.find("weakpoint_glow"); it != cloned.nodes.end() && it->second) {
+        rig.glb_weakpoint_group = it->second;
+      }
+
+      // Keep subtle toxic mist ring beneath GLB AcidHusk for crisp ground readability.
+      if (kind == gameplay::MobKind::AcidHusk) {
+        auto aura_mat = glowMat(0x4ade80u, "acid_husk_toxic_aura_mat", 0.24, 1.0);
+        rig.shield_or_aura = fs::make<fs::Mesh>(
+            torusG(0.76, 0.045, 0.0, 0.0, 0.0, true, 8, 22), aura_mat);
+        rig.shield_or_aura->name = "acid_husk_toxic_aura";
+        rig.shield_or_aura->frustumCulled = false;
+        rig.body->add(rig.shield_or_aura);
+      }
+      return rig;
+    }
+  }
+
   RigParts parts{};
   parts.root = fs::make<fs::Group>();
   parts.root->name = std::string("mob_rig_") + rigTag(kind);
@@ -1030,9 +1168,8 @@ void Mob3DRenderer::sync(const gameplay::MobsAndLairsSystem& sys,
                          std::to_string(mob.mob_id);
       root_->add(fresh.root);
       it = mob_rigs_.emplace(mob.mob_id, std::move(fresh)).first;
-    } else if (it->second.kind != mob.kind) {
-      // Mob ids never recycle in practice, but a stale rig must never animate a
-      // silhouette of the wrong archetype.
+    } else if (it->second.kind != mob.kind || it->second.uses_glb != hasMobGlb(mob.kind)) {
+      // Rebuild when kind mismatches or when an async-fetched GLB model arrives.
       if (it->second.root) {
         it->second.root->removeFromParent();
       }
@@ -1245,15 +1382,28 @@ void Mob3DRenderer::sync(const gameplay::MobsAndLairsSystem& sys,
       }
       case gameplay::MobKind::AcidHusk: {
         const double lurch = std::sin(phase * 0.9);
-        rig.body->position.set(0.03 * lurch, -0.04 + 0.035 * std::sin(now * 1.8), 0.02 * std::sin(now * 1.1));
-        rig.body->rotation.set(0.16 + 0.05 * std::sin(now * 1.2), 0.05 * std::sin(now * 0.6),
-                               0.075 * lurch);
-        rig.limb_l->rotation.set(0.30 * lurch + 0.10 * std::sin(now * 2.1), 0.10, 0.16);
-        rig.limb_r->rotation.set(-0.30 * lurch - 0.10 * std::sin(now * 2.1), -0.10, -0.16);
-        rig.limb_l->position.set(0.44, 1.34 + 0.02 * std::sin(now * 1.9), 0.0);
-        rig.limb_r->position.set(-0.44, 1.30 - 0.02 * std::sin(now * 1.9), 0.0);
+        if (rig.uses_glb) {
+          rig.body->position.set(0.025 * lurch, 0.025 * std::abs(std::sin(phase * 0.9)), 0.0);
+          rig.body->rotation.set(0.05 + 0.03 * std::sin(now * 1.4), 0.04 * std::sin(now * 0.7),
+                                 0.055 * lurch);
+          rig.limb_l->rotation.set(0.28 * lurch + 0.08 * std::sin(now * 2.0), 0.0, 0.05);
+          rig.limb_r->rotation.set(-0.26 * lurch - 0.08 * std::sin(now * 2.0), 0.0, -0.05);
+        } else {
+          rig.body->position.set(0.03 * lurch, -0.04 + 0.035 * std::sin(now * 1.8), 0.02 * std::sin(now * 1.1));
+          rig.body->rotation.set(0.16 + 0.05 * std::sin(now * 1.2), 0.05 * std::sin(now * 0.6),
+                                 0.075 * lurch);
+          rig.limb_l->rotation.set(0.30 * lurch + 0.10 * std::sin(now * 2.1), 0.10, 0.16);
+          rig.limb_r->rotation.set(-0.30 * lurch - 0.10 * std::sin(now * 2.1), -0.10, -0.16);
+          rig.limb_l->position.set(0.44, 1.34 + 0.02 * std::sin(now * 1.9), 0.0);
+          rig.limb_r->position.set(-0.44, 1.30 - 0.02 * std::sin(now * 1.9), 0.0);
+        }
 
         const double swell = pulseWave(now, attacking ? 6.4 : 3.4, phase);
+        if (rig.glb_weakpoint_group) {
+          const double s_xy = 1.0 + 0.10 * swell;
+          const double s_z = 1.0 + 0.13 * swell;
+          rig.glb_weakpoint_group->scale.set(s_xy, s_z, s_xy);
+        }
         if (rig.weakpoint_glow && rig.weakpoint_glow->material) {
           rig.weakpoint_glow->material->color.setHex(0x4ade80u);
           rig.weakpoint_glow->material->emissive.setHex(0x4ade80u);

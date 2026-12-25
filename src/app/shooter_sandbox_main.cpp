@@ -4610,6 +4610,14 @@ struct SandboxApp {
     const fs_path::path mod_dir = fs_path::path(assets_dir) / "models";
     if (fs_path::exists(mod_dir, ec)) {
       pe_scene.loadPolyHavenPropsFromDir(mod_dir.string());
+      const fs_path::path mobs_dir = mod_dir / "mobs";
+      if (fs_path::exists(mobs_dir, ec)) {
+        const std::size_t mob_glbs = pe_scene.loadMobModelsFromDir(mobs_dir.string());
+        if (mob_glbs > 0u) {
+          std::printf("[sh_sandbox] loaded %zu sculpted mob GLB model(s) from %s\n",
+                      mob_glbs, mobs_dir.string().c_str());
+        }
+      }
     }
     const fs_path::path icon_dir = fs_path::path(assets_dir) / "icons";
     if (fs_path::exists(icon_dir, ec)) {

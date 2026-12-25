@@ -298,6 +298,14 @@ struct ShooterPeScene {
                                  const std::vector<gameplay::TacticalRadioPing>& pings,
                                  double elapsed_s);
 
+  /** Step 16: Registers an articulated `.glb` model for a `MobKind` (hot-swaps live rigs). */
+  bool registerMobGlbBytes(gameplay::MobKind kind,
+                           const fs::Bytes& glb_bytes,
+                           std::string* why = nullptr);
+
+  /** Step 16: Native helper loading any `.glb` mob models present in `assets/models/mobs/`. */
+  std::size_t loadMobModelsFromDir(const std::string& mobs_dir);
+
   /** Step 16: Synchronizes all 7 3D mob rigs, lairs, projectiles, acid pools, beams & shockwaves. */
   void syncMobsAndLairs(const gameplay::MobsAndLairsSystem& mobs,
                         bool thermal_active,

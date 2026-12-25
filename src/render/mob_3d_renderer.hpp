@@ -15,6 +15,7 @@
 
 #if SH_HAS_PROGRESSIVE_ENGINE
 #include "engine/engine.h"
+#include "engine/gltf.h"
 #include "engine/procedural_vfx.h"
 #endif
 
@@ -34,6 +35,20 @@ class Mob3DRenderer {
  public:
   void init(const std::shared_ptr<fs::Scene>& scene);
   void clear();
+
+  /**
+   * Registers an articulated `.glb` 3D model for a specific `MobKind`
+   * (preserving `mob_body`, `limb_l`, `limb_r`, and `weakpoint_glow` pivots).
+   * Instances share GPU buffers via `fs::gltf::cloneHierarchy`.
+   */
+  bool registerMobGlbBytes(gameplay::MobKind kind,
+                           const fs::Bytes& glb_bytes,
+                           std::string* why = nullptr);
+
+  /** Native helper loading any present `<kind>.glb` files from `assets/models/mobs/`. */
+  std::size_t loadMobModelsFromDir(const std::string& mobs_dir);
+
+  [[nodiscard]] bool hasMobGlb(gameplay::MobKind kind) const noexcept;
 
   void sync(const gameplay::MobsAndLairsSystem& sys,
             bool thermal_active,
@@ -58,17 +73,20 @@ class Mob3DRenderer {
  private:
   struct MobVisualRig {
     gameplay::MobKind kind = gameplay::MobKind::Phantom;
+    bool uses_glb = false;
     std::shared_ptr<fs::Group> root;
     std::shared_ptr<fs::Group> body;
     std::shared_ptr<fs::Group> limb_l;
     std::shared_ptr<fs::Group> limb_r;
     std::shared_ptr<fs::Mesh> weakpoint_glow;
+    std::shared_ptr<fs::Group> glb_weakpoint_group;
     std::shared_ptr<fs::Mesh> shield_or_aura;
     std::vector<std::shared_ptr<fs::Material>> cloak_materials;
   };
 
   std::shared_ptr<fs::Scene> scene_;
   std::shared_ptr<fs::Group> root_;
+  std::unordered_map<std::uint8_t, fs::gltf::BuiltHierarchy> glb_templates_;
   std::unordered_map<std::uint32_t, MobVisualRig> mob_rigs_;
   std::vector<std::shared_ptr<fs::Group>> lair_groups_;
   std::vector<std::shared_ptr<fs::Mesh>> debris_meshes_;
