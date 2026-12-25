@@ -61,6 +61,7 @@ jobs:
           test -s build-web/site/sw.js
           test -s build-web/site/assets/models/bolt_action_rifle_7_62.glb
           test -s build-web/site/assets/models/mobs/acid_husk.glb
+          test -s build-web/site/assets/models/mobs/grav_behemoth.glb
           test -s build-web/site/assets/textures/concrete_floor.jpg
           test -s build-web/site/assets/icons/bolt_action_rifle_7_62.png
 

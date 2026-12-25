@@ -72,6 +72,16 @@ class Mob3DRenderer {
 
  private:
   struct MobVisualRig {
+    struct GlbMaterialSlot {
+      std::shared_ptr<fs::Material> material;
+      double base_r = 0.0;
+      double base_g = 0.0;
+      double base_b = 0.0;
+      double base_intensity = 1.0;
+      bool is_weakpoint = false;
+      bool is_halo = false;
+    };
+
     gameplay::MobKind kind = gameplay::MobKind::Phantom;
     bool uses_glb = false;
     std::shared_ptr<fs::Group> root;
@@ -80,8 +90,11 @@ class Mob3DRenderer {
     std::shared_ptr<fs::Group> limb_r;
     std::shared_ptr<fs::Mesh> weakpoint_glow;
     std::shared_ptr<fs::Group> glb_weakpoint_group;
+    std::shared_ptr<fs::Group> glb_halo_group;
+    double glb_halo_base_y = 3.10;
     std::shared_ptr<fs::Mesh> shield_or_aura;
     std::vector<std::shared_ptr<fs::Material>> cloak_materials;
+    std::vector<GlbMaterialSlot> glb_materials;
   };
 
   std::shared_ptr<fs::Scene> scene_;

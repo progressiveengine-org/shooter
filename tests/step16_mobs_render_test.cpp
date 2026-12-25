@@ -508,33 +508,53 @@ void testBossCoresAndLairDestruction() {
               collapsed, intact);
 }
 
-void testSculptedAcidHuskGlbHotSwap() {
+void testSculptedMobGlbHotSwap() {
   Step16Fixture fx;
   fx.build();
   const std::string mobs_dir = std::string(SH_SOURCE_DIR) + "/assets/models/mobs";
   const std::size_t loaded = fx.pe_scene.loadMobModelsFromDir(mobs_dir);
-  assert(loaded >= 1u);
+  assert(loaded >= 2u);
   assert(fx.pe_scene.mob_renderer.hasMobGlb(MobKind::AcidHusk));
+  assert(fx.pe_scene.mob_renderer.hasMobGlb(MobKind::GravBehemoth));
 
   const auto lights_before = collectLights(*fx.pe_scene.scene);
   MobsAndLairsSystem mobs;
   mobs.clear();
   mobs.spawnMob(MobKind::AcidHusk, {4.0, 0.0, -8.0}, 0u);
+  mobs.spawnMob(MobKind::GravBehemoth, {-4.0, 0.0, -12.0}, 0u);
   fx.pe_scene.syncMobsAndLairs(mobs, false, 1.0, kFixedDt);
   fx.pe_scene.syncMobsAndLairs(mobs, true, 1.25, kFixedDt);
 
-  assert(fx.pe_scene.mob_renderer.activeMobRigCount() == 1u);
+  assert(fx.pe_scene.mob_renderer.activeMobRigCount() == 2u);
   assert(collectLights(*fx.pe_scene.scene) == lights_before);
   const fs::Object3D* mob_root = fx.mobRoot();
   assert(mob_root != nullptr);
+
   const fs::Object3D* husk_rig = findChildNamed(*mob_root, "mob_rig_acid_husk");
   assert(husk_rig != nullptr);
-  const auto glb_flag = husk_rig->userData.find("uses_glb");
-  assert(glb_flag != husk_rig->userData.end() && glb_flag->second > 0.5);
+  const auto husk_glb_flag = husk_rig->userData.find("uses_glb");
+  assert(husk_glb_flag != husk_rig->userData.end() && husk_glb_flag->second > 0.5);
   assert(countMeshes(*husk_rig) >= 5u);
   assert(finiteTransforms(*husk_rig));
 
-  std::printf("[PASS] Test 6: sculpted acid_husk.glb loaded, articulated, and hot-swapped cleanly (0 lights added)\n");
+  const fs::Object3D* boss_rig = findChildNamed(*mob_root, "mob_rig_grav_behemoth");
+  assert(boss_rig != nullptr);
+  const auto boss_glb_flag = boss_rig->userData.find("uses_glb");
+  assert(boss_glb_flag != boss_rig->userData.end() && boss_glb_flag->second > 0.5);
+  assert(countMeshes(*boss_rig) >= 10u);
+  assert(finiteTransforms(*boss_rig));
+
+  // Verify sculpted GLB emissive maps stay lit when hit_flash == 0.
+  bool boss_live_glow = false;
+  forEachMaterial(*boss_rig, [&boss_live_glow](const fs::Mesh&, const fs::Material& material) {
+    if ((material.emissive.r + material.emissive.g + material.emissive.b) > 0.25 &&
+        material.emissiveIntensity > 0.5) {
+      boss_live_glow = true;
+    }
+  });
+  assert(boss_live_glow);
+
+  std::printf("[PASS] Test 6: sculpted acid_husk.glb + grav_behemoth.glb loaded, articulated, and hot-swapped cleanly (0 lights added)\n");
 }
 
 #else
@@ -564,7 +584,7 @@ int main() {
   testThermalRevealsPhantom();
   testDeathCollapseAndPrune();
   testBossCoresAndLairDestruction();
-  testSculptedAcidHuskGlbHotSwap();
+  testSculptedMobGlbHotSwap();
 #else
   testHeadlessFallback();
 #endif

@@ -1062,6 +1062,49 @@ Mob3DRenderer::MobVisualRig Mob3DRenderer::buildMobRig(gameplay::MobKind kind) {
       if (auto it = cloned.nodes.find("weakpoint_glow"); it != cloned.nodes.end() && it->second) {
         rig.glb_weakpoint_group = it->second;
       }
+      if (auto it = cloned.nodes.find("grav_halo"); it != cloned.nodes.end() && it->second) {
+        rig.glb_halo_group = it->second;
+        rig.glb_halo_base_y = rig.glb_halo_group->position.y;
+      }
+
+      // Snapshot every cloned GLB material's authored emissive baseline so live
+      // hit-flash and boss-phase shifts never zero out baked emissive maps.
+      auto collect_mats = [&](auto&& self, const fs::Object3D& obj, bool in_wp, bool in_halo) -> void {
+        const bool next_wp = in_wp || (&obj == rig.glb_weakpoint_group.get());
+        const bool next_halo = in_halo || (&obj == rig.glb_halo_group.get());
+        if (obj.isMesh()) {
+          if (const auto* mesh = dynamic_cast<const fs::Mesh*>(&obj);
+              mesh != nullptr && mesh->material) {
+            const fs::Material* raw = mesh->material.get();
+            bool seen = false;
+            for (auto& existing : rig.glb_materials) {
+              if (existing.material.get() == raw) {
+                existing.is_weakpoint = existing.is_weakpoint || next_wp;
+                existing.is_halo = existing.is_halo || next_halo;
+                seen = true;
+                break;
+              }
+            }
+            if (!seen) {
+              MobVisualRig::GlbMaterialSlot slot{};
+              slot.material = mesh->material;
+              slot.base_r = mesh->material->emissive.r;
+              slot.base_g = mesh->material->emissive.g;
+              slot.base_b = mesh->material->emissive.b;
+              slot.base_intensity = mesh->material->emissiveIntensity;
+              slot.is_weakpoint = next_wp;
+              slot.is_halo = next_halo;
+              rig.glb_materials.push_back(std::move(slot));
+            }
+          }
+        }
+        for (const auto& child : obj.children) {
+          if (child) {
+            self(self, *child, next_wp, next_halo);
+          }
+        }
+      };
+      collect_mats(collect_mats, *cloned.root, false, false);
 
       // Keep subtle toxic mist ring beneath GLB AcidHusk for crisp ground readability.
       if (kind == gameplay::MobKind::AcidHusk) {
@@ -1209,16 +1252,30 @@ void Mob3DRenderer::sync(const gameplay::MobsAndLairsSystem& sys,
     rig.root->scale.set(rig_scale, rig_scale, rig_scale);
     rig.root->visible = true;
 
-    // Hit flash tints every body material; the glow cluster and aura are skipped
-    // here and get their own emissive below so weakpoints stay readable.
+    // Hit flash tints every body material; for sculpted GLB rigs we blend
+    // additively over each material's authored emissive baseline so baked glow
+    // maps (eyes, acid veins, cores, halo) stay bright when `flash == 0`.
     const double flash_r = flash * 0.95;
     const double flash_g = flash * 0.22;
     const double flash_b = flash * 0.12;
-    for (const auto& child : rig.body->children) {
-      if (!child || child == rig.weakpoint_glow || child == rig.shield_or_aura) {
-        continue;
+    if (rig.uses_glb) {
+      for (const auto& slot : rig.glb_materials) {
+        if (!slot.material) {
+          continue;
+        }
+        slot.material->emissive.setRGB(
+            std::min(2.5, slot.base_r + flash_r),
+            std::min(2.5, slot.base_g + flash_g),
+            std::min(2.5, slot.base_b + flash_b));
+        slot.material->emissiveIntensity = slot.base_intensity + flash * 0.85;
       }
-      tintEmissiveRecursive(*child, flash_r, flash_g, flash_b);
+    } else {
+      for (const auto& child : rig.body->children) {
+        if (!child || child == rig.weakpoint_glow || child == rig.shield_or_aura) {
+          continue;
+        }
+        tintEmissiveRecursive(*child, flash_r, flash_g, flash_b);
+      }
     }
 
     switch (mob.kind) {
@@ -1403,6 +1460,12 @@ void Mob3DRenderer::sync(const gameplay::MobsAndLairsSystem& sys,
           const double s_xy = 1.0 + 0.10 * swell;
           const double s_z = 1.0 + 0.13 * swell;
           rig.glb_weakpoint_group->scale.set(s_xy, s_z, s_xy);
+          for (const auto& slot : rig.glb_materials) {
+            if (slot.material && slot.is_weakpoint) {
+              slot.material->emissiveIntensity =
+                  slot.base_intensity * (0.85 + 0.65 * swell) + flash * 0.6;
+            }
+          }
         }
         if (rig.weakpoint_glow && rig.weakpoint_glow->material) {
           rig.weakpoint_glow->material->color.setHex(0x4ade80u);
@@ -1472,17 +1535,67 @@ void Mob3DRenderer::sync(const gameplay::MobsAndLairsSystem& sys,
                                                                                      : static_cast<std::uint8_t>(1u);
         const double heavy = std::sin(now * 1.2);
         const double piston = std::sin(now * (boss_phase >= 3u ? 2.6 : 1.6));
-        rig.body->position.set(0.0, 0.055 * heavy, 0.0);
-        rig.body->rotation.set(0.02 * heavy, 0.02 * std::sin(now * 0.4),
-                               0.045 * std::sin(now * 0.8));
-        rig.limb_l->rotation.set(-0.10 + 0.20 * piston, 0.06, 0.05);
-        rig.limb_r->rotation.set(-0.10 - 0.20 * piston, -0.06, -0.05);
-        rig.limb_l->position.set(0.64, 2.30 + 0.02 * piston, 0.0);
-        rig.limb_r->position.set(-0.64, 2.30 - 0.02 * piston, 0.0);
+        if (rig.uses_glb) {
+          rig.body->position.set(0.0, 0.040 * std::abs(heavy), 0.0);
+          rig.body->rotation.set(0.025 * heavy, 0.025 * std::sin(now * 0.45),
+                                 0.035 * std::sin(now * 0.8));
+          // Preserve authored glTF shoulder pivots; drive rotation only.
+          rig.limb_l->rotation.set(-0.08 + 0.22 * piston, 0.04, 0.04);
+          rig.limb_r->rotation.set(-0.08 - 0.22 * piston, -0.04, -0.04);
+        } else {
+          rig.body->position.set(0.0, 0.055 * heavy, 0.0);
+          rig.body->rotation.set(0.02 * heavy, 0.02 * std::sin(now * 0.4),
+                                 0.045 * std::sin(now * 0.8));
+          rig.limb_l->rotation.set(-0.10 + 0.20 * piston, 0.06, 0.05);
+          rig.limb_r->rotation.set(-0.10 - 0.20 * piston, -0.06, -0.05);
+          rig.limb_l->position.set(0.64, 2.30 + 0.02 * piston, 0.0);
+          rig.limb_r->position.set(-0.64, 2.30 - 0.02 * piston, 0.0);
+        }
 
         // Cores pulse progressively faster and shift crimson-orange in Phase 3.
         const double core_rate = (boss_phase >= 3u) ? 9.0 : ((boss_phase == 2u) ? 6.0 : 3.6);
         const double core_pulse = pulseWave(now, core_rate, phase);
+        if (rig.uses_glb) {
+          if (rig.glb_weakpoint_group) {
+            const double s = 0.96 + 0.14 * core_pulse;
+            rig.glb_weakpoint_group->scale.set(s, s, s);
+          }
+          if (rig.glb_halo_group) {
+            rig.glb_halo_group->position.y = rig.glb_halo_base_y + 0.10 * std::sin(now * 2.2);
+            rig.glb_halo_group->rotation.set(
+                0.06 * std::sin(now * 1.4),
+                now * (boss_phase >= 3u ? 2.4 : 1.35),
+                0.05 * std::cos(now * 1.1));
+            const double hs = 1.0 + 0.05 * core_pulse;
+            rig.glb_halo_group->scale.set(hs, 1.0, hs);
+          }
+          for (const auto& slot : rig.glb_materials) {
+            if (!slot.material) {
+              continue;
+            }
+            if (slot.is_weakpoint) {
+              if (boss_phase >= 3u) {
+                slot.material->emissive.setHex(0xff3b1fu);
+                slot.material->emissiveIntensity = 1.55 + 1.65 * core_pulse;
+              } else {
+                slot.material->emissive.setRGB(
+                    std::max(0.95, slot.base_r),
+                    std::max(0.68, slot.base_g),
+                    std::max(0.14, slot.base_b));
+                slot.material->emissiveIntensity = slot.base_intensity * (0.90 + 0.70 * core_pulse);
+              }
+            } else if (slot.is_halo) {
+              if (boss_phase >= 3u) {
+                slot.material->emissive.setHex(0xffb020u);
+                slot.material->emissiveIntensity = 1.30 + 1.15 * core_pulse;
+              } else {
+                slot.material->emissive.setRGB(
+                    slot.base_r, slot.base_g, slot.base_b);
+                slot.material->emissiveIntensity = slot.base_intensity * (0.85 + 0.55 * core_pulse);
+              }
+            }
+          }
+        }
         if (rig.weakpoint_glow && rig.weakpoint_glow->material) {
           if (boss_phase >= 3u) {
             rig.weakpoint_glow->material->color.setHex(0xff3b1fu);
