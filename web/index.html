@@ -386,6 +386,16 @@
       letter-spacing: 0.01em;
     }
 
+    /* Step 17: one-line helper under the Step-13 pill grid for the biome world map. */
+    #step17-hint {
+      margin-top: 5px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 9px;
+      line-height: 1.45;
+      color: var(--muted);
+      letter-spacing: 0.01em;
+    }
+
     #room-select {
       width: 100%;
       min-width: 0;
@@ -743,6 +753,10 @@
       <span><strong>' (Quote)</strong> Squad Lobby &amp; Live Scoreboard</span>
       <span><strong>RMB in Cover</strong> Auto-Peek Window Sill / Corner + Brace (-60% Recoil)</span>
       <span><strong>Alt + LMB in Cover</strong> Head-Sheltered Blind-Fire Over Sill / Around Corner</span>
+      <span><strong>Home</strong> Cycle Season (World Biomes map: Spring / Summer / Autumn / Winter)</span>
+      <span><strong>World Biomes</strong> ?map=world&amp;mode=extraction | Village Safe Hub | Deep Rift Y=-14m Raid</span>
+      <span><strong>Rift Ladders / Zips</strong> [E] Climb 14m Cliff Ladder / Ride Abyss Zipline</span>
+      <span><strong>EMP / Spore</strong> Shoot Power Station Transformer (15m Blue Ring) / Rupture Spore Pod</span>
     </div>
   </details>
 
@@ -759,6 +773,7 @@
           <option value="local-ws">Local WS Server ws://127.0.0.1:27016</option>
           <option value="baunatal">Baunatal Extraction</option>
           <option value="parkhaus">Parkhaus Tactical</option>
+          <option value="world">World Biomes &amp; Rift</option>
         </select>
       </div>
       <div class="stage-row">
@@ -767,6 +782,7 @@
           <option value="range">Tactical Range (Multi-Story)</option>
           <option value="parkhaus">Parkhaus 4-Floor GLB</option>
           <option value="baunatal">Baunatal ZOB (Real GLB)</option>
+          <option value="world">World Biomes + Deep Rift (240m)</option>
         </select>
       </div>
       <div class="stage-row">
@@ -804,6 +820,7 @@
         <button id="step13-commo" class="pill wide" type="button" aria-label="Open the commo-rose squad orders">Commo-Rose [/]</button>
       </div>
       <div id="step13-hint">9 Binos | 0 Drone | - Tripwire | = C4 | F9 / Shift+N Thermal | F10 Replay | F11 Contract | / Squad Orders</div>
+      <div id="step17-hint">World Biomes: Home Cycles Season | E on Arcane Pad Teleports | Deep Rift Raid at Y=-14m</div>
     </div>
   </aside>
 
@@ -834,15 +851,23 @@
       const initialMode = (params.get('mode') || 'domination').toLowerCase();
       const defaultUrl = 'ws://127.0.0.1:27016';
 
-      mapSelect.value = (initialMap === 'baunatal')
-        ? 'baunatal'
-        : ((initialMap === 'parkhaus') ? 'parkhaus' : 'range');
+      mapSelect.value = (initialMap === 'baunatal' || initialMap === 'parkhaus' ||
+                         initialMap === 'world' || initialMap === 'biomes')
+        ? ((initialMap === 'biomes') ? 'world' : initialMap)
+        : 'range';
       modeSelect.value = (initialMode === 'extraction') ? 'extraction' : 'domination';
 
       function buildUrl(connectTarget) {
         const nextParams = new URLSearchParams();
         nextParams.set('map', mapSelect.value);
         nextParams.set('mode', modeSelect.value);
+        // Step 17: carry the chosen season across a stage / room switch so the
+        // open-world biome map reopens in the same season.
+        const season = (params.get('season') || '').toLowerCase();
+        if (season === 'spring' || season === 'summer' || season === 'autumn' ||
+            season === 'winter') {
+          nextParams.set('season', season);
+        }
         if (connectTarget) {
           nextParams.set('connect', connectTarget);
         }
@@ -852,7 +877,9 @@
       function updateMeta() {
         const mapLabel = (mapSelect.value === 'baunatal')
           ? 'Baunatal ZOB'
-          : ((mapSelect.value === 'parkhaus') ? 'Parkhaus 4F' : 'Range');
+          : ((mapSelect.value === 'parkhaus')
+              ? 'Parkhaus 4F'
+              : ((mapSelect.value === 'world') ? 'World Biomes & Rift' : 'Range'));
         const modeLabel = (modeSelect.value === 'extraction') ? 'Extraction' : 'Domination';
         if (existingConnect) {
           meta.textContent = 'Live: ' + existingConnect + ' | ' + mapLabel + ' / ' + modeLabel;
@@ -907,7 +934,8 @@
         'solo': { map: 'range', mode: 'domination', url: 'ws://127.0.0.1:27016', connect: null },
         'local-ws': { map: 'range', mode: 'extraction', url: 'ws://127.0.0.1:27016', connect: 'ws://127.0.0.1:27016' },
         'baunatal': { map: 'baunatal', mode: 'extraction', url: 'ws://eu-west.baunatal-ext.local:27016', connect: null },
-        'parkhaus': { map: 'parkhaus', mode: 'domination', url: 'ws://parkhaus-arena.local:27016', connect: null }
+        'parkhaus': { map: 'parkhaus', mode: 'domination', url: 'ws://parkhaus-arena.local:27016', connect: null },
+        'world': { map: 'world', mode: 'extraction', url: 'ws://127.0.0.1:27016', connect: null }
       };
 
       function applyRoom(roomId, navigate) {
@@ -925,7 +953,11 @@
       if (roomSelect) {
         const guessedRoom = (initialMap === 'baunatal')
           ? 'baunatal'
-          : ((initialMap === 'parkhaus') ? 'parkhaus' : (existingConnect ? 'local-ws' : 'solo'));
+          : ((initialMap === 'parkhaus')
+              ? 'parkhaus'
+              : ((initialMap === 'world' || initialMap === 'biomes')
+                  ? 'world'
+                  : (existingConnect ? 'local-ws' : 'solo')));
         roomSelect.value = guessedRoom;
         roomSelect.addEventListener('change', function () {
           applyRoom(roomSelect.value, false);

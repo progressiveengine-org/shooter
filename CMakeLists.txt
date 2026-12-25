@@ -74,12 +74,14 @@ if(SH_WASM)
     src/gameplay/vertical_and_breach.cpp
     src/gameplay/online_raid_ux.cpp
     src/gameplay/mobs_and_lairs.cpp
+    src/gameplay/biomes_and_seasons.cpp
     src/adapters/ecosystem_bridges.cpp
     src/render/combat_vfx.cpp
     src/render/combat_hud.cpp
     src/render/weapon_viewmodel.cpp
     src/render/third_person_rig.cpp
     src/render/mob_3d_renderer.cpp
+    src/render/biome_world_builder.cpp
     src/render/pe_shooter_scene.cpp
   )
 
@@ -200,12 +202,14 @@ add_library(shooter_core STATIC
   src/gameplay/vertical_and_breach.cpp
   src/gameplay/online_raid_ux.cpp
   src/gameplay/mobs_and_lairs.cpp
+  src/gameplay/biomes_and_seasons.cpp
   src/adapters/ecosystem_bridges.cpp
   src/render/combat_vfx.cpp
   src/render/combat_hud.cpp
   src/render/weapon_viewmodel.cpp
   src/render/third_person_rig.cpp
   src/render/mob_3d_renderer.cpp
+  src/render/biome_world_builder.cpp
   src/render/pe_shooter_scene.cpp
 )
 target_include_directories(shooter_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
@@ -315,6 +319,7 @@ if(SH_TESTS)
       step15_online_raid_test
       mobs_and_lairs_test
       step16_mobs_render_test
+      step17_biomes_world_test
       respawn_navmesh_stealth_test
       cluster_dashboard_test
       mod_pack_test

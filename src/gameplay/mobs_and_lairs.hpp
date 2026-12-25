@@ -207,6 +207,19 @@ class MobsAndLairsSystem {
                          const Vec3& pos,
                          std::uint32_t lair_id = 0);
 
+  /** Spawns an endgame raid-scaled boss (boosted HP & slightly larger silhouette). */
+  std::uint32_t spawnRaidBoss(MobKind kind,
+                              const Vec3& pos,
+                              std::uint32_t lair_id = 0,
+                              float hp_multiplier = 2.6f,
+                              double scale_multiplier = 1.14);
+
+  /** Scales an existing lair's HP for multi-squad endgame Rift Raid encounters. */
+  bool scaleLairHealth(std::uint32_t lair_id, float hp_multiplier) noexcept;
+
+  /** Raises or adjusts the active mob cap for large multi-biome world maps. */
+  void setMaxActiveMobs(std::size_t limit) noexcept { max_active_mobs_ = limit; }
+
   /** Spawns a coordinated 3-hound VoltPack near `center`. */
   void spawnVoltPack(const Vec3& center, std::uint32_t lair_id = 0);
 

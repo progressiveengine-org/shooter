@@ -733,6 +733,40 @@ std::uint32_t MobsAndLairsSystem::spawnMob(MobKind kind, const Vec3& pos, std::u
   return mob.mob_id;
 }
 
+std::uint32_t MobsAndLairsSystem::spawnRaidBoss(MobKind kind,
+                                                const Vec3& pos,
+                                                std::uint32_t lair_id,
+                                                float hp_multiplier,
+                                                double scale_multiplier) {
+  const std::uint32_t id = spawnMob(kind, pos, lair_id);
+  const float mult = std::clamp(hp_multiplier, 1.0f, 12.0f);
+  const double sc = std::clamp(scale_multiplier, 1.0, 1.40);
+  for (MobInstance& mob : mobs_) {
+    if (mob.mob_id == id) {
+      mob.max_health *= mult;
+      mob.health = mob.max_health;
+      mob.height_m *= sc;
+      mob.radius_m *= std::min(sc, 1.25);
+      mob.weakpoint_offset = mob.weakpoint_offset * sc;
+      mob.weakpoint_radius_m *= std::min(sc, 1.25);
+      break;
+    }
+  }
+  return id;
+}
+
+bool MobsAndLairsSystem::scaleLairHealth(std::uint32_t lair_id, float hp_multiplier) noexcept {
+  const float mult = std::clamp(hp_multiplier, 1.0f, 12.0f);
+  for (MobLair& lair : lairs_) {
+    if (lair.lair_id == lair_id) {
+      lair.max_health *= mult;
+      lair.health = lair.max_health;
+      return true;
+    }
+  }
+  return false;
+}
+
 void MobsAndLairsSystem::spawnVoltPack(const Vec3& center, std::uint32_t lair_id) {
   constexpr double kRingRadiusM = 2.2;
   for (int i = 0; i < 3; ++i) {

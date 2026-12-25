@@ -22,10 +22,10 @@ constexpr double kMaxOrbitPitchRad = 1.05;
 constexpr double kGridSnapXZ = 0.25;
 constexpr double kGridSnapY = 0.05;
 
-// Total number of ScenarioPropKind values (ExplosiveBarrel .. MobHeavyBoss).
-constexpr std::uint8_t kScenarioPropKindCount = 18u;
+// Total number of ScenarioPropKind values (ExplosiveBarrel .. RiftBossLair).
+constexpr std::uint8_t kScenarioPropKindCount = 22u;
 // Highest accepted numeric `kind` value in persisted scenario JSON.
-constexpr int kScenarioPropKindMaxIndex = 17;
+constexpr int kScenarioPropKindMaxIndex = 21;
 
 [[nodiscard]] bool containsAttachment(const std::vector<AttachmentKind>& attachments,
                                       AttachmentKind kind) {
@@ -81,6 +81,14 @@ void addAttachmentUnique(std::vector<AttachmentKind>& attachments, AttachmentKin
       return "mob_kinetic_psy";
     case ScenarioPropKind::MobHeavyBoss:
       return "mob_heavy_boss";
+    case ScenarioPropKind::BiomeAnchor:
+      return "biome_anchor";
+    case ScenarioPropKind::EmpTransformer:
+      return "emp_transformer";
+    case ScenarioPropKind::ArcanePortal:
+      return "arcane_portal";
+    case ScenarioPropKind::RiftBossLair:
+      return "rift_boss_lair";
   }
   return "explosive_barrel";
 }
@@ -157,6 +165,22 @@ void addAttachmentUnique(std::vector<AttachmentKind>& attachments, AttachmentKin
   }
   if (text == "mob_heavy_boss") {
     out = ScenarioPropKind::MobHeavyBoss;
+    return true;
+  }
+  if (text == "biome_anchor") {
+    out = ScenarioPropKind::BiomeAnchor;
+    return true;
+  }
+  if (text == "emp_transformer") {
+    out = ScenarioPropKind::EmpTransformer;
+    return true;
+  }
+  if (text == "arcane_portal") {
+    out = ScenarioPropKind::ArcanePortal;
+    return true;
+  }
+  if (text == "rift_boss_lair") {
+    out = ScenarioPropKind::RiftBossLair;
     return true;
   }
   return false;
@@ -907,6 +931,14 @@ const char* scenarioPropKindName(ScenarioPropKind kind) noexcept {
       return "MOB KINETIC/PSY";
     case ScenarioPropKind::MobHeavyBoss:
       return "MOB BEHEMOTH";
+    case ScenarioPropKind::BiomeAnchor:
+      return "BIOME ANCHOR";
+    case ScenarioPropKind::EmpTransformer:
+      return "EMP TRANSFORMER";
+    case ScenarioPropKind::ArcanePortal:
+      return "ARCANE PORTAL";
+    case ScenarioPropKind::RiftBossLair:
+      return "RIFT BOSS LAIR";
   }
   return "UNKNOWN PROP";
 }

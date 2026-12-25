@@ -199,6 +199,16 @@ struct HudBestiaryRow {
   bool scanned = false;
 };
 
+/** Step 17: one biome / hazard footprint painted inside the circular minimap. */
+struct HudBiomeZoneMarker {
+  double rel_right_m = 0.0;
+  double rel_forward_m = 0.0;
+  double radius_m = 25.0;
+  std::uint32_t color_hex = 0x4ade80u;
+  std::string tag;
+  bool is_rift_chasm = false;
+};
+
 struct LobbyScoreboardLayout {
   HudRect panel{};
   HudRect btn_close{};
@@ -499,6 +509,21 @@ struct CombatHudState {
   double anti_shock_s = 0.0;
   std::vector<HudBestiaryRow> bestiary_rows;
 
+  // Step 17: Biomes, Seasons, Region labels & the playable Deep Rift Chasm.
+  bool biome_hud_active = false;
+  std::string biome_name;              // e.g. "Power Grid Arc"
+  std::string biome_region_label;      // e.g. "OLD POWER STATION"
+  std::string biome_season_name;       // e.g. "AUTUMN"
+  std::uint32_t biome_accent_hex = 0x4ade80u;
+  std::uint8_t biome_recommended_squad = 1;
+  double biome_gravity_scale = 1.0;
+  double biome_snow_cover = 0.0;
+  bool biome_in_rift_chasm = false;
+  int biome_rift_lairs_cleared = 0;
+  int biome_rift_lairs_total = 0;
+  std::string biome_warning_banner;
+  std::vector<HudBiomeZoneMarker> biome_radar_zones;
+
   HitMarkerKind hit_marker = HitMarkerKind::None;
   double hit_marker_timer_s = 0.0;
   std::vector<DamageIndicator> damage_indicators;
@@ -509,6 +534,13 @@ struct CombatHudState {
   void pushKillFeed(std::string text, bool is_headshot = false);
   void step(double dt_s);
 };
+
+/**
+ * Vertical space (px) the Step-17 biome pill occupies in the right HUD column
+ * directly under the radar footer. It is exactly `0.0` whenever
+ * `biome_hud_active` is false, so every pre-Step-17 layout is unaffected.
+ */
+[[nodiscard]] double biomeHudPillReserve(const CombatHudState& state) noexcept;
 
 /**
  * Vector combat HUD drawn via Progressive Engine's `fs::Canvas` / `fs::Ctx2D`

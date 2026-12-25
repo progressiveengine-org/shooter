@@ -2,6 +2,7 @@
 #include "render/pe_shooter_scene.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <cstdint>
@@ -83,6 +84,8 @@ struct ArenaBuilder {
       pe_scene->optiwand_marker_meshes.clear();
       pe_scene->radio_ping_groups.clear();
       pe_scene->mob_renderer.clear();
+      pe_scene->biome_visuals.clear();
+      pe_scene->biome_atmosphere_initialized = false;
       pe_scene->recent_tracers_.clear();
       pe_scene->last_synced_tick_ = 0xFFFFFFFFu;
       pe_scene->target_geometry = nullptr;
@@ -4870,6 +4873,278 @@ void ShooterPeScene::syncMobsAndLairs(const gameplay::MobsAndLairsSystem& mobs,
   mob_renderer.sync(mobs, thermal_active, elapsed_s, dt_s);
   if (dynamic_group) {
     dynamic_group->updateMatrixWorld(true);
+  }
+}
+
+namespace {
+
+[[nodiscard]] fs::env::Season toPeBiomeSeason(gameplay::SeasonKind season) noexcept {
+  switch (season) {
+    case gameplay::SeasonKind::Spring:
+      return fs::env::Season::Spring;
+    case gameplay::SeasonKind::Summer:
+      return fs::env::Season::Summer;
+    case gameplay::SeasonKind::Autumn:
+      return fs::env::Season::Autumn;
+    case gameplay::SeasonKind::Winter:
+      return fs::env::Season::Winter;
+  }
+  return fs::env::Season::Spring;
+}
+
+[[nodiscard]] fs::Color blendFogColor(const fs::Color& a, const fs::Color& b, double t) noexcept {
+  const double k = std::clamp(std::isfinite(t) ? t : 0.0, 0.0, 1.0);
+  const double ar = std::isfinite(a.r) ? a.r : 0.7;
+  const double ag = std::isfinite(a.g) ? a.g : 0.8;
+  const double ab = std::isfinite(a.b) ? a.b : 0.9;
+  const double br = std::isfinite(b.r) ? b.r : ar;
+  const double bg = std::isfinite(b.g) ? b.g : ag;
+  const double bb = std::isfinite(b.b) ? b.b : ab;
+  return fs::Color(ar + (br - ar) * k, ag + (bg - ag) * k, ab + (bb - ab) * k);
+}
+
+}  // namespace
+
+void ShooterPeScene::initBiomeAtmosphere(const gameplay::BiomeWorldSystem& biomes) {
+  biome_atmosphere.clear();
+  if (!scene) {
+    biome_atmosphere_initialized = false;
+    return;
+  }
+
+  // Register 7 distinct biome atmosphere profiles matching BiomeKind 0..6.
+  std::array<std::size_t, gameplay::kBiomeKindCount> profile_indices{};
+
+  auto add_profile_for = [&](gameplay::BiomeKind kind,
+                             fs::env::BiomeAtmosphereProfile prof) -> std::size_t {
+    const std::size_t idx = biome_atmosphere.addProfile(prof);
+    profile_indices[static_cast<std::size_t>(kind)] = idx;
+    return idx;
+  };
+
+  {
+    fs::env::BiomeAtmosphereProfile p{};
+    p.id = "natural_overgrowth";
+    p.zenith_tint = fs::Color(0x3a78cc);
+    p.horizon_tint = fs::Color(0xc8dcf0);
+    p.fog_tint = fs::Color(0xc2d6ea);
+    p.hemi_sky_tint = fs::Color(0xc4dcff);
+    p.hemi_ground_tint = fs::Color(0x5c7a46);
+    p.ambient_particle_color = fs::Color(0xe6ffb8);
+    p.sky_tint_strength = 0.28;
+    p.fog_near_scale = 1.0;
+    p.fog_far_scale = 1.0;
+    p.sun_intensity_scale = 1.0;
+    p.particle_density = 0.32;
+    p.acoustic_reverb = 0.15;
+    p.melt_snow = false;
+    p.ambient_style = fs::env::BiomeAmbientStyle::Spores;
+    add_profile_for(gameplay::BiomeKind::Natural, p);
+  }
+  {
+    fs::env::BiomeAtmosphereProfile p{};
+    p.id = "chemical_acid_basin";
+    p.zenith_tint = fs::Color(0x3b5c34);
+    p.horizon_tint = fs::Color(0x9ec46c);
+    p.fog_tint = fs::Color(0x86b858);
+    p.hemi_sky_tint = fs::Color(0xa8d878);
+    p.hemi_ground_tint = fs::Color(0x3b4d22);
+    p.ambient_particle_color = fs::Color(0xb6ff59);
+    p.sky_tint_strength = 0.72;
+    p.fog_near_scale = 0.62;
+    p.fog_far_scale = 0.72;
+    p.sun_intensity_scale = 0.86;
+    p.particle_density = 0.75;
+    p.acoustic_reverb = 0.25;
+    p.melt_snow = true;
+    p.ambient_style = fs::env::BiomeAmbientStyle::Spores;
+    add_profile_for(gameplay::BiomeKind::Acid, p);
+  }
+  {
+    fs::env::BiomeAtmosphereProfile p{};
+    p.id = "power_grid_arc";
+    p.zenith_tint = fs::Color(0x283b66);
+    p.horizon_tint = fs::Color(0x6fa8dc);
+    p.fog_tint = fs::Color(0x587ea8);
+    p.hemi_sky_tint = fs::Color(0x88beff);
+    p.hemi_ground_tint = fs::Color(0x303d52);
+    p.ambient_particle_color = fs::Color(0x7dd3fc);
+    p.sky_tint_strength = 0.65;
+    p.fog_near_scale = 0.78;
+    p.fog_far_scale = 0.84;
+    p.sun_intensity_scale = 0.80;
+    p.particle_density = 0.72;
+    p.acoustic_reverb = 0.22;
+    p.melt_snow = true;
+    p.ambient_style = fs::env::BiomeAmbientStyle::Sparks;
+    add_profile_for(gameplay::BiomeKind::Electric, p);
+  }
+  {
+    fs::env::BiomeAtmosphereProfile p{};
+    p.id = "steel_foundry";
+    p.zenith_tint = fs::Color(0x3c3338);
+    p.horizon_tint = fs::Color(0xb88a64);
+    p.fog_tint = fs::Color(0x967458);
+    p.hemi_sky_tint = fs::Color(0xc8a484);
+    p.hemi_ground_tint = fs::Color(0x453b36);
+    p.ambient_particle_color = fs::Color(0xff8c3a);
+    p.sky_tint_strength = 0.62;
+    p.fog_near_scale = 0.74;
+    p.fog_far_scale = 0.82;
+    p.sun_intensity_scale = 0.84;
+    p.particle_density = 0.76;
+    p.acoustic_reverb = 0.48;
+    p.melt_snow = true;
+    p.ambient_style = fs::env::BiomeAmbientStyle::FoundryEmbers;
+    add_profile_for(gameplay::BiomeKind::Metallic, p);
+  }
+  {
+    fs::env::BiomeAtmosphereProfile p{};
+    p.id = "basalt_quarry";
+    p.zenith_tint = fs::Color(0x4f515c);
+    p.horizon_tint = fs::Color(0xc4b294);
+    p.fog_tint = fs::Color(0xb4a388);
+    p.hemi_sky_tint = fs::Color(0xd2c4aa);
+    p.hemi_ground_tint = fs::Color(0x665c4c);
+    p.ambient_particle_color = fs::Color(0xd9c49a);
+    p.sky_tint_strength = 0.48;
+    p.fog_near_scale = 0.80;
+    p.fog_far_scale = 0.88;
+    p.sun_intensity_scale = 0.94;
+    p.particle_density = 0.58;
+    p.acoustic_reverb = 0.42;
+    p.melt_snow = false;
+    p.ambient_style = fs::env::BiomeAmbientStyle::StoneDust;
+    add_profile_for(gameplay::BiomeKind::Stone, p);
+  }
+  {
+    fs::env::BiomeAtmosphereProfile p{};
+    p.id = "arcane_rift_campus";
+    p.zenith_tint = fs::Color(0x2d174d);
+    p.horizon_tint = fs::Color(0x9d70d8);
+    p.fog_tint = fs::Color(0x744ea8);
+    p.hemi_sky_tint = fs::Color(0xc69bff);
+    p.hemi_ground_tint = fs::Color(0x382254);
+    p.ambient_particle_color = fs::Color(0xd8a8ff);
+    p.sky_tint_strength = 0.78;
+    p.fog_near_scale = 0.66;
+    p.fog_far_scale = 0.78;
+    p.sun_intensity_scale = 0.72;
+    p.particle_density = 0.80;
+    p.acoustic_reverb = 0.62;
+    p.melt_snow = true;
+    p.ambient_style = fs::env::BiomeAmbientStyle::ArcaneMotes;
+    add_profile_for(gameplay::BiomeKind::Arcane, p);
+  }
+  {
+    fs::env::BiomeAtmosphereProfile p{};
+    p.id = "deep_rift_chasm";
+    p.zenith_tint = fs::Color(0x3b0f24);
+    p.horizon_tint = fs::Color(0x8c2444);
+    p.fog_tint = fs::Color(0x58142e);
+    p.hemi_sky_tint = fs::Color(0xc44a72);
+    p.hemi_ground_tint = fs::Color(0x2d1528);
+    p.ambient_particle_color = fs::Color(0xff4d79);
+    p.sky_tint_strength = 0.85;
+    p.fog_near_scale = 0.42;
+    p.fog_far_scale = 0.54;
+    p.sun_intensity_scale = 0.46;
+    p.particle_density = 0.88;
+    p.acoustic_reverb = 0.78;
+    p.melt_snow = true;
+    p.ambient_style = fs::env::BiomeAmbientStyle::RiftAsh;
+    add_profile_for(gameplay::BiomeKind::RiftChasm, p);
+  }
+
+  biome_atmosphere.setDefaultProfileIndex(profile_indices[0u]);
+
+  // Mirror every BiomeWorldSystem region as a 3D BiomeZoneVolume.
+  for (const gameplay::BiomeRegionDef& region : biomes.regions()) {
+    const std::size_t kind_idx = static_cast<std::size_t>(region.kind);
+    if (kind_idx >= gameplay::kBiomeKindCount) {
+      continue;
+    }
+    fs::env::BiomeZoneVolume zone{};
+    zone.profile_index = profile_indices[kind_idx];
+    zone.center.set(region.center.x, region.center.y, region.center.z);
+    zone.radius_m = region.radius_m;
+    zone.blend_width_m = region.blend_width_m;
+    zone.min_y = region.min_y;
+    zone.max_y = region.max_y;
+    zone.y_blend_m = (region.kind == gameplay::BiomeKind::RiftChasm) ? 2.0 : 4.0;
+    zone.priority = region.priority;
+    biome_atmosphere.addZone(zone);
+  }
+
+  biome_atmosphere.setSeason(toPeBiomeSeason(biomes.season()));
+  // Attaches a single pooled LineSegments mesh; allocates ZERO dynamic fs::Light objects.
+  biome_atmosphere.attachToScene(scene);
+  biome_atmosphere_initialized = true;
+}
+
+void ShooterPeScene::syncBiomesAndSeason(const gameplay::BiomeWorldSystem& biomes,
+                                         const gameplay::BiomeTickOutput& tick,
+                                         const Vec3& focus_pos,
+                                         double elapsed_s,
+                                         double dt_s,
+                                         fs::env::DayNightSky* day_night_sky) {
+  if (!scene) {
+    return;
+  }
+  if (!mob_renderer.isInitialized()) {
+    mob_renderer.init(scene);
+  }
+  if (!biome_atmosphere_initialized ||
+      biome_atmosphere.zoneCount() != biomes.regions().size()) {
+    initBiomeAtmosphere(biomes);
+  }
+
+  biome_atmosphere.setSeason(toPeBiomeSeason(biomes.season()));
+  biome_visuals.sync(biomes, tick, elapsed_s, dt_s);
+
+  const fs::Vector3 focus_vec(focus_pos.x, focus_pos.y, focus_pos.z);
+  if (camera) {
+    const fs::env::BlendedBiomeAtmosphere sample = biome_atmosphere.update(
+        dt_s, *camera, focus_vec, day_night_sky, 120.0, 520.0);
+    if (scene->fog) {
+      if (day_night_sky != nullptr && day_night_sky->fog) {
+        if (day_night_sky->fog != scene->fog) {
+          scene->fog->color = day_night_sky->fog->color;
+          scene->fog->near = day_night_sky->fog->near;
+          scene->fog->far = day_night_sky->fog->far;
+        }
+      } else {
+        const double near_base = 120.0;
+        const double far_base = 520.0;
+        const double snow = std::isfinite(sample.snow_cover)
+                                ? std::clamp(sample.snow_cover, 0.0, 1.0)
+                                : 0.0;
+        const double fog_mix = std::clamp(
+            (std::isfinite(sample.sky_tint_strength) ? sample.sky_tint_strength : 0.0) * 0.85 +
+                0.35 * snow,
+            0.0,
+            1.0);
+        scene->fog->color = blendFogColor(scene->fog->color, sample.fog_tint, fog_mix);
+        const double fn_scale = (std::isfinite(sample.fog_near_scale) && sample.fog_near_scale > 0.05)
+                                    ? sample.fog_near_scale
+                                    : 1.0;
+        const double ff_scale = (std::isfinite(sample.fog_far_scale) && sample.fog_far_scale > 0.05)
+                                    ? sample.fog_far_scale
+                                    : 1.0;
+        const double fn = std::clamp(near_base * fn_scale, 1.0, 400.0);
+        const double ff = std::clamp(far_base * ff_scale, fn + 4.0, 2000.0);
+        scene->fog->near = fn;
+        scene->fog->far = ff;
+      }
+    }
+  }
+
+  for (const Vec3& origin : tick.seismic_wave_origins) {
+    mob_renderer.spawnShockwaveRing(origin, 18.0, 0xf59e0b, 1.15);
+  }
+
+  if (scene) {
+    scene->updateMatrixWorld(true);
   }
 }
 

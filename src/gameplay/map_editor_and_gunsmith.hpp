@@ -72,6 +72,11 @@ enum class ScenarioPropKind : std::uint8_t {
   MobPhantom = 15,
   MobKineticPsy = 16,
   MobHeavyBoss = 17,
+  // Step 17: biome & Deep Rift Chasm authoring brushes.
+  BiomeAnchor = 18,
+  EmpTransformer = 19,
+  ArcanePortal = 20,
+  RiftBossLair = 21,
 };
 
 struct CustomGlbBuildingSummary {

@@ -20,10 +20,13 @@
 #include "audio/acoustics_env.h"
 #include "audio/spatial3d.h"
 #include "core/replay_timeline.h"
+#include "engine/atmosphere.h"
+#include "engine/biomes.h"
 #include "engine/engine.h"
 #include "engine/gltf.h"
 #include "engine/skinning.h"
 #include "engine/surface_fx.h"
+#include "gameplay/biomes_and_seasons.hpp"
 #include "gameplay/cover_and_aperture.hpp"
 #include "gameplay/gadgets_and_recon.hpp"
 #include "gameplay/interactive_world.hpp"
@@ -51,6 +54,7 @@ using InstancedMeshPtr = std::shared_ptr<InstancedMesh>;
 using LineSegmentsPtr = std::shared_ptr<LineSegments>;
 }  // namespace fs
 
+#include "render/biome_world_builder.hpp"
 #include "render/combat_vfx.hpp"
 #endif
 
@@ -169,6 +173,10 @@ struct ShooterPeScene {
   fs::env::SurfaceWetnessSystem wetness_system;
   fs::spatial::LodChunkStreamer lod_streamer;
   std::unordered_map<EntityId, render::ThirdPersonCharacterRig> remote_player_rigs;
+  // Step 17: Biome Atmosphere Field & Open-World Visual Props.
+  fs::env::BiomeAtmosphereField biome_atmosphere;
+  BiomeWorldVisuals biome_visuals;
+  bool biome_atmosphere_initialized = false;
 
   /// Shared geometries for dynamic target, grenade, objective, smoke, ping, and loot meshes.
   fs::GeometryPtr target_geometry;
@@ -315,6 +323,17 @@ struct ShooterPeScene {
                         bool thermal_active,
                         double elapsed_s,
                         double dt_s = kFixedDt);
+
+  /** Step 17: Registers 7 biome atmosphere profiles + zone volumes and attaches zero-light particle mesh. */
+  void initBiomeAtmosphere(const gameplay::BiomeWorldSystem& biomes);
+
+  /** Step 17: Syncs season, biome atmosphere, world visual props, ambient arcs, and seismic shockwaves. */
+  void syncBiomesAndSeason(const gameplay::BiomeWorldSystem& biomes,
+                           const gameplay::BiomeTickOutput& tick,
+                           const Vec3& focus_pos,
+                           double elapsed_s,
+                           double dt_s,
+                           fs::env::DayNightSky* day_night_sky = nullptr);
 
   /** Drives 3D camera, entities, and replay tracers directly from Progressive Engine's `ReplayPlayback`. */
   void syncFromReplayPlayback(const fs::replay::ReplayPlayback& playback, double dt_s = kFixedDt);

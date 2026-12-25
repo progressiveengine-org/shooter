@@ -68,18 +68,22 @@ void testAllEighteenPropKindsAndBrushCycle() {
          "MOB KINETIC/PSY");
   assert(std::string(scenarioPropKindName(ScenarioPropKind::MobHeavyBoss)) ==
          "MOB BEHEMOTH");
+  assert(std::string(scenarioPropKindName(ScenarioPropKind::BiomeAnchor)) == "BIOME ANCHOR");
+  assert(std::string(scenarioPropKindName(ScenarioPropKind::EmpTransformer)) == "EMP TRANSFORMER");
+  assert(std::string(scenarioPropKindName(ScenarioPropKind::ArcanePortal)) == "ARCANE PORTAL");
+  assert(std::string(scenarioPropKindName(ScenarioPropKind::RiftBossLair)) == "RIFT BOSS LAIR");
 
-  // cycleBrush() must walk 0..17 and wrap back to ExplosiveBarrel after 18 steps.
+  // cycleBrush() must walk 0..21 and wrap back to ExplosiveBarrel after 22 steps.
   ScenarioMapEditor editor;
   assert(editor.activeBrush() == ScenarioPropKind::ExplosiveBarrel);
-  for (int step = 1; step <= 18; ++step) {
+  for (int step = 1; step <= 22; ++step) {
     editor.cycleBrush();
-    assert(static_cast<int>(editor.activeBrush()) == (step % 18));
+    assert(static_cast<int>(editor.activeBrush()) == (step % 22));
   }
   assert(editor.activeBrush() == ScenarioPropKind::ExplosiveBarrel);
 
   // Every brush kind can be selected explicitly and placed.
-  for (int raw_kind = 0; raw_kind <= 17; ++raw_kind) {
+  for (int raw_kind = 0; raw_kind <= 21; ++raw_kind) {
     const auto kind = static_cast<ScenarioPropKind>(static_cast<std::uint8_t>(raw_kind));
     editor.setBrush(kind);
     assert(editor.activeBrush() == kind);
@@ -92,7 +96,7 @@ void testAllEighteenPropKindsAndBrushCycle() {
     assert(placed.kind == kind);
     assert(placed.subtype == static_cast<std::uint16_t>(raw_kind));
   }
-  assert(editor.objectCount() == 18u);
+  assert(editor.objectCount() == 22u);
 
   // Step-12 brushes are individually addressable and keep their own labels.
   const PlacedScenarioObject cam =
@@ -111,7 +115,7 @@ void testAllEighteenPropKindsAndBrushCycle() {
   assert(turret.label == "turret_roof");
   assert(pad.position.z == -18.0);
   assert(pad.label == "pad_alpha");
-  assert(editor.objectCount() == 21u);
+  assert(editor.objectCount() == 25u);
 
   // Step-15 brushes: steel ladders and tactical ziplines.
   const PlacedScenarioObject ladder =
@@ -124,7 +128,7 @@ void testAllEighteenPropKindsAndBrushCycle() {
   assert(zipline.label == "zip_courtyard");
   assert(nearlyEqual(ladder.position.y, 0.0, kTolerance));
   assert(nearlyEqual(zipline.position.y, 2.4, kTolerance));
-  assert(editor.objectCount() == 23u);
+  assert(editor.objectCount() == 27u);
 
   // Step-16 brushes: anomalous mob lairs and archetype spawners.
   const PlacedScenarioObject lair =
@@ -143,9 +147,9 @@ void testAllEighteenPropKindsAndBrushCycle() {
   assert(phantom.label == "phantom_nest");
   assert(kin_psy.label == "kinetic_psy");
   assert(boss.label == "behemoth");
-  assert(editor.objectCount() == 27u);
+  assert(editor.objectCount() == 31u);
 
-  std::printf("[PASS] 18 scenario prop kinds, brush cycling, and Step-12/14/15/16 brush placement\n");
+  std::printf("[PASS] 22 scenario prop kinds, brush cycling, and Step-12..17 brush placement\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -295,9 +299,9 @@ void testPrettyAndCompactParsingVariants() {
   assert(from_spaced.objects()[1].yaw_rad == 0.0);
   assert(from_spaced.objects()[1].subtype == 0u);
 
-  // Numeric enum kinds 0..17 are accepted (brush payload index form).
+  // Numeric enum kinds 0..21 are accepted (brush payload index form).
   std::string numeric = "{\"version\":1,\"objects\":[";
-  for (int k = 0; k <= 17; ++k) {
+  for (int k = 0; k <= 21; ++k) {
     if (k != 0) {
       numeric += ",";
     }
@@ -308,8 +312,8 @@ void testPrettyAndCompactParsingVariants() {
   ScenarioMapEditor from_numeric;
   std::size_t numeric_count = 0u;
   assert(from_numeric.importScenarioJson(numeric, &numeric_count));
-  assert(numeric_count == 18u);
-  for (int k = 0; k <= 17; ++k) {
+  assert(numeric_count == 22u);
+  for (int k = 0; k <= 21; ++k) {
     assert(static_cast<int>(from_numeric.objects()[static_cast<std::size_t>(k)].kind) == k);
   }
 
@@ -340,7 +344,7 @@ void testMalformedJsonRejectionKeepsState() {
       "{\"version\":1,\"objects\":{}}",
       "{\"version\":1,\"objects\":[42]}",
       "{\"version\":1,\"objects\":[{\"id\":1,\"kind\":\"not_a_prop\",\"x\":0,\"y\":0,\"z\":0}]}",
-      "{\"version\":1,\"objects\":[{\"id\":1,\"kind\":18,\"x\":0,\"y\":0,\"z\":0}]}",
+      "{\"version\":1,\"objects\":[{\"id\":1,\"kind\":22,\"x\":0,\"y\":0,\"z\":0}]}",
       "{\"version\":1,\"objects\":[{\"id\":1,\"kind\":-1,\"x\":0,\"y\":0,\"z\":0}]}",
       "{\"version\":1,\"objects\":[{\"id\":1,\"kind\":true,\"x\":0,\"y\":0,\"z\":0}]}",
       "{\"version\":1,\"objects\":[{\"id\":1,\"kind\":\"auto_turret\",\"x\":\"bad\",\"y\":0,"

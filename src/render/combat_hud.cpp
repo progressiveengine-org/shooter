@@ -29,7 +29,67 @@ constexpr std::size_t kMaxKillFeedEntries = 5u;
 constexpr double kDamageIndicatorLifetimeS = 1.1;
 constexpr double kKillFeedLifetimeS = 6.0;
 
+// Step 17 biome / season HUD metrics. The pill docks flush under the top-right
+// radar, directly below its telemetry footer (`16 + 136 + 8 + 18`), and reports
+// its own occupied band through `biomeHudPillReserve()` so the Step-13 objective
+// cluster beneath it can slide clear.
+constexpr double kBiomePillHeight = 62.0;
+constexpr double kBiomeRiftStripHeight = 22.0;
+constexpr double kBiomeStackGap = 6.0;
+
+/**
+ * Step 17: true when the compact rift warning strip hangs off the biome pill. A
+ * live mob telegraph banner outranks it, exactly like every other contextual
+ * alert in the Step-16 combat stack.
+ */
+bool biomeRiftStripShownImpl(const CombatHudState& s) noexcept {
+  if (!s.biome_hud_active) {
+    return false;
+  }
+  if (s.biome_in_rift_chasm) {
+    return true;
+  }
+  return !s.biome_warning_banner.empty() && s.mob_warning_banner.empty();
+}
+
 #if SH_HAS_PROGRESSIVE_ENGINE
+
+constexpr double kBiomePillTopY = 184.0;
+// Matches the 136 px radar well, so the pill reads as its second row.
+constexpr double kBiomePillWidth = 136.0;
+// Largest squad the HUD will ever advertise for a biome region.
+constexpr int kBiomeMaxSquadSize = 8;
+// Top edge of the Step-13 contract / killhouse cluster before Step 17 moved it.
+constexpr double kBiomeContractDockY = 186.0;
+
+/**
+ * Width of the Step-11/12 right-side workbench and scenario-editor column. Both
+ * the Step-13 objective cluster and the Step-17 biome pill slide exactly this far
+ * left whenever one of those panels is open, so they always share a free lane.
+ */
+constexpr double kRightPanelReserve = 318.0;
+
+/** Step 17: resolved pixel rect of the biome pill. */
+struct BiomePillDock {
+  double x = 0.0;
+  double y = 0.0;
+  double w = 0.0;
+  double h = 0.0;
+};
+
+/**
+ * Step 17: the pill docks in the right column immediately under the radar and its
+ * telemetry footer, sliding left by `kRightPanelReserve` whenever the 3D workbench
+ * or the scenario editor owns that column.
+ */
+BiomePillDock resolveBiomePillDock(const CombatHudState& s, int view_w) noexcept {
+  const double fw = static_cast<double>(std::max(0, view_w));
+  const double pw = std::min(kBiomePillWidth, std::max(1.0, fw - 24.0));
+  const double right_reserve =
+      (s.gunsmith_inspect_open || s.map_editor_open) ? kRightPanelReserve : 0.0;
+  return BiomePillDock{std::max(8.0, fw - pw - 16.0 - right_reserve),
+                       kBiomePillTopY, pw, kBiomePillHeight};
+}
 
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kDefaultHitMarkerDurationS = 0.22;
@@ -103,6 +163,19 @@ constexpr int kCyanB = 218;
 constexpr int kGreenR = 86;
 constexpr int kGreenG = 212;
 constexpr int kGreenB = 146;
+
+/** Step 17: a plain 0xRRGGBB accent split into drawable channels. */
+struct HudRgb {
+  int r = 0;
+  int g = 0;
+  int b = 0;
+};
+
+HudRgb splitHexRgb(std::uint32_t hex) noexcept {
+  return HudRgb{static_cast<int>((hex >> 16u) & 0xFFu),
+                static_cast<int>((hex >> 8u) & 0xFFu),
+                static_cast<int>(hex & 0xFFu)};
+}
 
 void drawTacticalFrame(fs::Ctx2D& g, double x, double y, double w, double h,
                        double radius = 5.0, bool highlighted = false) {
@@ -1745,6 +1818,68 @@ void drawCompassAndObjective(fs::Ctx2D& g, const CombatHudState& s, int w) {
   g.textAlign("left");
 }
 
+/**
+ * Step 17: soft translucent biome / hazard footprints painted inside the
+ * circular radar clip.
+ *
+ * Each `HudBiomeZoneMarker` is scaled by the live radar range so a 60 m sweep and
+ * a 240 m sweep describe the same world footprint. The centre is rim-clamped and
+ * the radius is clamped to `[2 px, draw_r]`, so a zone that sits far outside the
+ * sweep still reads as a direction on the bezel instead of vanishing.
+ */
+void drawBiomeRadarZones(fs::Ctx2D& g, const CombatHudState& s, double cx,
+                         double cy, double draw_r, double range) {
+  if (!s.biome_hud_active || !(draw_r > 0.0) || !(range > 0.0)) {
+    return;
+  }
+  for (const HudBiomeZoneMarker& zone : s.biome_radar_zones) {
+    if (!std::isfinite(zone.rel_right_m) || !std::isfinite(zone.rel_forward_m) ||
+        !std::isfinite(zone.radius_m)) {
+      continue;
+    }
+    const HudRgb rgb = splitHexRgb(zone.color_hex);
+    const double scale = draw_r / range;
+    double zx = cx + zone.rel_right_m * scale;
+    double zy = cy - zone.rel_forward_m * scale;
+    const double dx = zx - cx;
+    const double dy = zy - cy;
+    const double dist = std::hypot(dx, dy);
+    if (dist > draw_r && dist > 1e-6) {
+      zx = cx + dx * (draw_r / dist);
+      zy = cy + dy * (draw_r / dist);
+    }
+    const double zr = std::clamp(zone.radius_m * scale, 2.0, std::max(2.0, draw_r));
+
+    // Deep Rift Chasm footprints read hotter and are ringed with a broken rim so
+    // they never blend into a benign Electric / Acid biome patch.
+    g.fillStyle(rgbaCss(rgb.r, rgb.g, rgb.b, zone.is_rift_chasm ? 0.26 : 0.17));
+    g.beginPath();
+    g.arc(zx, zy, zr, 0.0, kPi * 2.0, false);
+    g.fill();
+
+    g.strokeStyle(rgbaCss(rgb.r, rgb.g, rgb.b, zone.is_rift_chasm ? 0.78 : 0.58));
+    g.lineWidth(zone.is_rift_chasm ? 1.3 : 1.0);
+    if (zone.is_rift_chasm) {
+      g.setLineDash({4.0, 3.0});
+    }
+    g.beginPath();
+    g.arc(zx, zy, zr, 0.0, kPi * 2.0, false);
+    g.stroke();
+    if (zone.is_rift_chasm) {
+      g.setLineDash({});
+    }
+
+    if (!zone.tag.empty() && zr >= 8.0) {
+      g.font("700 7.5px ui-monospace, monospace");
+      g.textAlign("center");
+      g.textBaseline("middle");
+      g.fillStyle(rgbaCss(rgb.r + 44, rgb.g + 32, rgb.b + 32, 0.96));
+      g.fillText(zone.tag, zx, zy, std::max(10.0, zr * 1.7));
+      g.textAlign("left");
+    }
+  }
+}
+
 void drawMinimapRadar(fs::Ctx2D& g, const CombatHudState& s, int w) {
   const double radar_size = 136.0;
   const double rx = std::max(8.0, static_cast<double>(w) - radar_size - 16.0);
@@ -1796,6 +1931,11 @@ void drawMinimapRadar(fs::Ctx2D& g, const CombatHudState& s, int w) {
   // Color-coded radar blips.
   const double range = std::max(10.0, s.radar_range_m);
   const double draw_r = radius - 5.0;
+
+  // Step 17: biome / season footprints sit under every objective blip so the
+  // live markers always win the contrast fight.
+  drawBiomeRadarZones(g, s, cx, cy, draw_r, range);
+
   for (const HudRadarBlip& blip : s.radar_blips) {
     double bx = cx + (blip.rel_right_m / range) * draw_r;
     double by = cy - (blip.rel_forward_m / range) * draw_r;
@@ -1918,6 +2058,183 @@ void drawMinimapRadar(fs::Ctx2D& g, const CombatHudState& s, int w) {
   g.fillStyle(s.is_networked_udp ? rgbaCss(186, 236, 210, 0.96)
                                  : rgbaCss(kTextR, kTextG, kTextB, 0.94));
   g.fillText(footer, fx + 8.0, fy + fh_box * 0.5 + 0.5);
+}
+
+/**
+ * Step 17: biome / region / season pill plus the Deep Rift Chasm warning strip.
+ *
+ * The pill tucks into the right column 6 px under the radar telemetry footer and
+ * lines up with the footer's right margin, so it reads as one docked instrument
+ * cluster. The header row is `[SEASON] BIOME`, the second row is the authored
+ * `REGION LABEL`, and the compact modifier chips (`LOW-G`, `SNOW`, `SQUAD 6-8`,
+ * `RIFT 1/3`) fill the remaining band on as many rows as they need without ever
+ * spilling outside the pill.
+ */
+void drawBiomeHudPill(fs::Ctx2D& g, const CombatHudState& s, int w) {
+  if (!s.biome_hud_active) {
+    return;
+  }
+  const BiomePillDock dock = resolveBiomePillDock(s, w);
+  const double pw = dock.w;
+  const double px = dock.x;
+  const double py = dock.y;
+  const double ph = dock.h;
+
+  const HudRgb accent = splitHexRgb(s.biome_accent_hex);
+
+  g.fillStyle("rgba(10, 14, 12, 0.90)");
+  g.beginPath();
+  g.roundRect(px, py, pw, ph, 4.5);
+  g.fill();
+  g.strokeStyle(rgbaCss(accent.r, accent.g, accent.b, 0.72));
+  g.lineWidth(1.2);
+  g.beginPath();
+  g.roundRect(px, py, pw, ph, 4.5);
+  g.stroke();
+
+  // Accent stripe marks the active biome palette on the leading edge.
+  g.fillStyle(rgbaCss(accent.r, accent.g, accent.b, 0.94));
+  g.beginPath();
+  g.roundRect(px + 4.0, py + 6.0, 3.5, ph - 12.0, 1.6);
+  g.fill();
+
+  const double text_x = px + 11.0;
+  const double inner_w = std::max(20.0, pw - 18.0);
+
+  const std::string season =
+      s.biome_season_name.empty() ? std::string("AUTUMN") : s.biome_season_name;
+  const std::string biome =
+      s.biome_name.empty() ? std::string("UNKNOWN BIOME") : s.biome_name;
+
+  g.font("700 9px ui-monospace, monospace");
+  g.textAlign("left");
+  g.textBaseline("middle");
+  g.fillStyle(rgbaCss(std::min(255, accent.r + 62), std::min(255, accent.g + 40),
+                      std::min(255, accent.b + 40), 0.99));
+  g.fillText("[" + season + "] " + biome, text_x, py + 11.0, inner_w);
+
+  const std::string region =
+      s.biome_region_label.empty() ? std::string("UNCHARTED REGION")
+                                   : s.biome_region_label;
+  g.font("600 8px ui-monospace, monospace");
+  g.fillStyle(rgbaCss(kMutedR, kMutedG, kMutedB, 0.94));
+  g.fillText(region, text_x, py + 22.0, inner_w);
+
+  // Compact modifier chips, wrapped onto up to two rows.
+  struct BiomeChip {
+    std::string label;
+    bool hot = false;
+  };
+  std::vector<BiomeChip> chips;
+  if (s.biome_gravity_scale < 0.98 || s.biome_gravity_scale > 1.02) {
+    chips.push_back(
+        BiomeChip{s.biome_gravity_scale < 1.0 ? "LOW-G" : "HIGH-G",
+                  s.biome_gravity_scale < 1.0});
+  }
+  if (s.biome_snow_cover > 0.05) {
+    chips.push_back(BiomeChip{"SNOW", false});
+  }
+  if (static_cast<int>(s.biome_recommended_squad) >= 4) {
+    const int lo = static_cast<int>(s.biome_recommended_squad);
+    char sbuf[24];
+    if (lo >= kBiomeMaxSquadSize) {
+      std::snprintf(sbuf, sizeof(sbuf), "SQUAD %d+", kBiomeMaxSquadSize);
+    } else {
+      std::snprintf(sbuf, sizeof(sbuf), "SQUAD %d-%d", lo,
+                    std::min(kBiomeMaxSquadSize, lo + 2));
+    }
+    chips.push_back(BiomeChip{sbuf, true});
+  }
+  if (s.biome_rift_lairs_total > 0) {
+    const int total = s.biome_rift_lairs_total;
+    const int cleared = std::clamp(s.biome_rift_lairs_cleared, 0, total);
+    char rbuf[32];
+    std::snprintf(rbuf, sizeof(rbuf), "RIFT %d/%d", cleared, total);
+    chips.push_back(BiomeChip{rbuf, cleared >= total});
+  }
+
+  g.font("700 7.5px ui-monospace, monospace");
+  double chip_x = text_x;
+  double chip_y = py + 31.0;
+  const double chip_h = 12.0;
+  const double chip_gap = 3.0;
+  for (const BiomeChip& chip : chips) {
+    const double chip_w = g.measureText(chip.label).width + 9.0;
+    if (chip_x + chip_w > text_x + inner_w) {
+      chip_x = text_x;
+      chip_y += chip_h + 2.0;
+      if (chip_y + chip_h > py + ph - 3.0) {
+        break;
+      }
+    }
+    const int cr = chip.hot ? kAmberR : accent.r;
+    const int cg = chip.hot ? kAmberG : accent.g;
+    const int cb = chip.hot ? kAmberB : accent.b;
+    g.fillStyle(rgbaCss(cr, cg, cb, 0.18));
+    g.beginPath();
+    g.roundRect(chip_x, chip_y, chip_w, chip_h, 2.5);
+    g.fill();
+    g.strokeStyle(rgbaCss(cr, cg, cb, 0.62));
+    g.lineWidth(0.9);
+    g.beginPath();
+    g.roundRect(chip_x, chip_y, chip_w, chip_h, 2.5);
+    g.stroke();
+    g.textAlign("center");
+    g.fillStyle(rgbaCss(234, 246, 236, 0.96));
+    g.fillText(chip.label, chip_x + chip_w * 0.5, chip_y + chip_h * 0.5 + 0.5,
+               chip_w - 3.0);
+    g.textAlign("left");
+    chip_x += chip_w + chip_gap;
+  }
+
+  if (!biomeRiftStripShownImpl(s)) {
+    return;
+  }
+
+  // Deep Rift Chasm / biome hazard strip, pulsing crimson-to-amber beneath the
+  // pill. It never competes with the Step-16 mob telegraph banner, which owns
+  // the top-center slot and outranks every biome environmental warning.
+  static double rift_clock = 0.0;
+  rift_clock += 0.2;
+  const double pulse = 0.5 + 0.5 * std::sin(rift_clock);
+  const double sy = py + ph + kBiomeStackGap;
+  const double sh = kBiomeRiftStripHeight;
+  const int wr = static_cast<int>(std::lround(214.0 + 26.0 * pulse));
+  const int wg = static_cast<int>(std::lround(84.0 + 78.0 * pulse));
+  const int wb = static_cast<int>(std::lround(58.0 - 26.0 * pulse));
+  const std::string strip_text = s.biome_warning_banner.empty()
+                                     ? std::string("DEEP RIFT CHASM - LOW GRAVITY")
+                                     : s.biome_warning_banner;
+
+  g.fillStyle(rgbaCss(30, 10, 8, 0.90 + 0.06 * pulse));
+  g.beginPath();
+  g.roundRect(px, sy, pw, sh, 4.0);
+  g.fill();
+  g.strokeStyle(rgbaCss(wr, wg, wb, 0.76 + 0.22 * pulse));
+  g.lineWidth(1.3 + 0.6 * pulse);
+  g.beginPath();
+  g.roundRect(px, sy, pw, sh, 4.0);
+  g.stroke();
+
+  // Paired pulsing hazard chevrons keep the strip legible without a banner.
+  g.fillStyle(rgbaCss(wr, wg, wb, 0.90));
+  for (int side = 0; side < 2; ++side) {
+    const double cxc = (side == 0) ? (px + 9.0) : (px + pw - 9.0);
+    const double dir = (side == 0) ? 1.0 : -1.0;
+    g.beginPath();
+    g.moveTo(cxc - dir * 3.0, sy + sh * 0.5 - 4.0);
+    g.lineTo(cxc + dir * 1.6, sy + sh * 0.5);
+    g.lineTo(cxc - dir * 3.0, sy + sh * 0.5 + 4.0);
+    g.closePath();
+    g.fill();
+  }
+
+  g.font("700 8px ui-monospace, monospace");
+  g.textAlign("center");
+  g.textBaseline("middle");
+  g.fillStyle(rgbaCss(255, 232, 206, 0.94 + 0.05 * pulse));
+  g.fillText(strip_text, px + pw * 0.5, sy + sh * 0.5 + 0.5, std::max(16.0, pw - 26.0));
+  g.textAlign("left");
 }
 
 void drawSquadFrame(fs::Ctx2D& g, const CombatHudState& s) {
@@ -6533,11 +6850,13 @@ void drawContractAndSquadObjective(fs::Ctx2D& g, const CombatHudState& s, int w)
   const double fw = static_cast<double>(w);
   const double widget_w = std::min(250.0, std::max(190.0, fw * 0.24));
   const double right_reserve =
-      (s.gunsmith_inspect_open || s.map_editor_open) ? 318.0 : 0.0;
+      (s.gunsmith_inspect_open || s.map_editor_open) ? kRightPanelReserve : 0.0;
   const double wx = std::max(8.0, fw - widget_w - 16.0 - right_reserve);
   // Docked 4 px under the radar footer; the top telemetry strip and the compass
-  // live far above, so the widget never touches either of them.
-  double wy = 186.0;
+  // live far above, so the widget never touches either of them. Step 17 slides the
+  // whole cluster down by the biome pill's own reserved band so the two never
+  // overlap when the pill owns the right column.
+  double wy = kBiomeContractDockY + biomeHudPillReserve(s);
 
   // Main objective card.
   const double header_h = 18.0;
@@ -6636,6 +6955,17 @@ void drawContractAndSquadObjective(fs::Ctx2D& g, const CombatHudState& s, int w)
 }  // namespace
 
 #endif  // SH_HAS_PROGRESSIVE_ENGINE
+
+double biomeHudPillReserve(const CombatHudState& s) noexcept {
+  if (!s.biome_hud_active) {
+    return 0.0;
+  }
+  double reserve = kBiomePillHeight + kBiomeStackGap;
+  if (biomeRiftStripShownImpl(s)) {
+    reserve += kBiomeRiftStripHeight + kBiomeStackGap;
+  }
+  return reserve;
+}
 
 void CombatHudState::triggerHitMarker(HitMarkerKind kind, double duration_s) {
   if (kind == HitMarkerKind::None || !(duration_s > 0.0)) {
@@ -6820,6 +7150,9 @@ void CombatHudRenderer::paint(const CombatHudState& state) {
     drawSafeZoneBadge(g, state, width_);
   }
   drawMinimapRadar(g, state, width_);
+  // Step 17: biome / region / season pill docked under the radar footer, with the
+  // pulsing Deep Rift Chasm warning strip hanging off its bottom edge.
+  drawBiomeHudPill(g, state, width_);
   drawSquadFrame(g, state);
   // Step 16: mob / lair / trophy telemetry chip + crafted countermeasure badges,
   // docked above the stance pills in the bottom-left vitals band.

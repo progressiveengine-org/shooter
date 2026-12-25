@@ -39,6 +39,7 @@
 #include "engine/renderer.h"
 #include "engine/surface_fx.h"
 #include "engine/weather.h"
+#include "gameplay/biomes_and_seasons.hpp"
 #include "gameplay/cover_and_aperture.hpp"
 #include "gameplay/dev_sandbox_and_anim.hpp"
 #include "gameplay/economy_and_gunsmith.hpp"
@@ -67,6 +68,7 @@
 #include "platform/frame.h"
 #include "platform/glhost.h"
 #include "platform/plat.h"
+#include "render/biome_world_builder.hpp"
 #include "render/combat_hud.hpp"
 #include "render/third_person_rig.hpp"
 #include "render/weapon_viewmodel.hpp"
@@ -447,6 +449,40 @@ std::string toLowerAscii(std::string s) {
   return s;
 }
 
+std::string toUpperAscii(std::string s) {
+  for (char& c : s) {
+    if (c >= 'a' && c <= 'z') {
+      c = static_cast<char>(c - 'a' + 'A');
+    }
+  }
+  return s;
+}
+
+/** Step 17: maps a `?season=` token onto the four-season biome enum. */
+bool parseSeasonParam(const std::string& param,
+                      shooter::gameplay::SeasonKind* out) noexcept {
+  if (out == nullptr) {
+    return false;
+  }
+  if (param == "spring") {
+    *out = shooter::gameplay::SeasonKind::Spring;
+    return true;
+  }
+  if (param == "summer") {
+    *out = shooter::gameplay::SeasonKind::Summer;
+    return true;
+  }
+  if (param == "autumn" || param == "fall") {
+    *out = shooter::gameplay::SeasonKind::Autumn;
+    return true;
+  }
+  if (param == "winter") {
+    *out = shooter::gameplay::SeasonKind::Winter;
+    return true;
+  }
+  return false;
+}
+
 const char* attachmentLoadoutLabel(int idx) noexcept {
   switch (((idx % 4) + 4) % 4) {
     case 1:
@@ -747,6 +783,16 @@ struct WebShooterApp {
   shooter::Vec3 step16_pull_vel{};
   std::string step16_codex_toast;
   double step16_codex_toast_s = 0.0;
+
+  // Step 17 state: open-world biomes, 4 seasons, the playable Deep Rift Chasm,
+  // EMP transformers / spore pods / arcane portals, and the biome HUD pill.
+  shooter::gameplay::BiomeWorldSystem biome_world;
+  shooter::gameplay::BiomeTickOutput last_biome_tick{};
+  bool is_biome_world_map = false;
+  bool biome_world_populated = false;
+  bool biome_interact_latch = false;
+  std::vector<shooter::Vec3> editor_arcane_portals;
+  std::vector<double> editor_arcane_portal_cooldowns;
 
   // Step 6 tactical survival state: snapshot interpolation, squad pings, utility, mod pack.
   shooter::net::SnapshotInterpolator interpolator;
@@ -1704,6 +1750,7 @@ struct WebShooterApp {
 
     is_parkhaus_map = true;
     is_baunatal_map = true;
+    is_biome_world_map = false;
     map_label = "BAUNATAL ZOB";
     populateGameplayForParkhaus(baunatal_info);
     configureGameMode(game_modes.mode() == shooter::gameplay::GameModeKind::Extraction);
@@ -1926,6 +1973,66 @@ struct WebShooterApp {
   }
 
   /**
+   * Step 17: authoring brush for an EMP transformer. `BiomeWorldSystem` owns its
+   * three Power Station transformers privately, so an authored pad becomes a live
+   * Electric Anomaly hazard in `InteractiveWorldSystem` (same EMP field, gas-mask
+   * and hazard-HUD pipeline) plus a wireframe shockwave marker.
+   */
+  std::string addEditorEmpTransformer(const shooter::Vec3& position) {
+    shooter::gameplay::HazardZone hz{};
+    hz.kind = shooter::gameplay::HazardKind::ElectricAnomaly;
+    hz.label = "EDITOR EMP TRANSFORMER";
+    hz.center = position;
+    hz.radius_m = 4.5;
+    hz.dps = 10.0;
+    (void)interactive_world.addHazard(hz);
+    pe_scene.mob_renderer.spawnShockwaveRing(position, 15.0, 0x38bdf8u, 0.9);
+    return std::string("[EDITOR] EMP TRANSFORMER @ (") +
+           std::to_string(static_cast<int>(std::lround(position.x))) + ", " +
+           std::to_string(static_cast<int>(std::lround(position.y))) + ", " +
+           std::to_string(static_cast<int>(std::lround(position.z))) +
+           ") - LIVE 4.5m EMP FIELD";
+  }
+
+  /**
+   * Step 17: authoring brush for an Arcane portal pad. The pad is registered as a
+   * two-way link back to Oakridge Village and driven by `stepEditorArcanePortals`.
+   */
+  std::string addEditorArcanePortal(const shooter::Vec3& position) {
+    editor_arcane_portals.push_back(position);
+    editor_arcane_portal_cooldowns.push_back(0.0);
+    pe_scene.mob_renderer.spawnShockwaveRing(position, 3.2, 0xc084fcu, 0.8);
+    return std::string("[EDITOR] ARCANE PORTAL @ (") +
+           std::to_string(static_cast<int>(std::lround(position.x))) + ", " +
+           std::to_string(static_cast<int>(std::lround(position.y))) + ", " +
+           std::to_string(static_cast<int>(std::lround(position.z))) +
+           ") - LINKS TO OAKRIDGE VILLAGE";
+  }
+
+  /**
+   * Step 17: advances every authored Arcane portal pad and transfers the operator
+   * back to Oakridge Village when they step onto one.
+   */
+  void stepEditorArcanePortals(const shooter::Vec3& player_pos, bool player_alive,
+                               double dt_s) {
+    const std::size_t count = std::min(editor_arcane_portals.size(),
+                                       editor_arcane_portal_cooldowns.size());
+    for (std::size_t i = 0; i < count; ++i) {
+      double& cooldown = editor_arcane_portal_cooldowns[i];
+      cooldown = std::max(0.0, cooldown - dt_s);
+      if (!player_alive || cooldown > 1e-6) {
+        continue;
+      }
+      if (shooter::distance(player_pos, editor_arcane_portals[i]) > 2.4) {
+        continue;
+      }
+      cooldown = 3.0;
+      teleportLocalPlayer(oakridgeVillageCenter());
+      hud_state.pushKillFeed("[PORTAL] ARCANE PORTAL PAD ACTIVATED - OAKRIDGE VILLAGE");
+    }
+  }
+
+  /**
    * Spawns one placed scenario object live into the running world. Shared by the
    * in-game map editor brush and the JSON import path so both stay identical.
    */
@@ -2123,6 +2230,41 @@ struct WebShooterApp {
         pe_scene.syncMobsAndLairs(mobs_sys, hud_state.thermal_active, sim_time_s);
         hud_state.pushKillFeed("[MOBS] GRAV-BEHEMOTH BREACHED THE SECTOR");
         pushRaidBanner("[MOBS] GRAV-BEHEMOTH - 3-PHASE APEX THREAT", 5.0);
+        break;
+      }
+      // Step 17: four biome & Deep Rift Chasm authoring brushes.
+      case ScenarioPropKind::BiomeAnchor: {
+        const shooter::gameplay::BiomeSample sample =
+            biome_world.sampleAt(placed.position);
+        hud_state.pushKillFeed(std::string("[EDITOR] BIOME ANCHOR: ") +
+                               shooter::gameplay::biomeKindName(sample.dominant) +
+                               " - " + sample.region_label);
+        pe_scene.mob_renderer.spawnShockwaveRing(
+            placed.position, 8.0, shooter::gameplay::biomeAccentHex(sample.dominant), 0.9);
+        break;
+      }
+      case ScenarioPropKind::EmpTransformer: {
+        // The editor brush authors the live hazard; the three Power Station
+        // transformers owned by BiomeWorldSystem stay on their own recharge cycle.
+        hud_state.pushKillFeed(addEditorEmpTransformer(placed.position));
+        break;
+      }
+      case ScenarioPropKind::ArcanePortal: {
+        const std::string portal_msg = addEditorArcanePortal(placed.position);
+        hud_state.pushKillFeed(portal_msg);
+        break;
+      }
+      case ScenarioPropKind::RiftBossLair: {
+        const std::uint32_t lair_id = mobs_sys.addLair(
+            placed.position,
+            shooter::gameplay::MobKind::GravBehemoth,
+            shooter::gameplay::MobKind::Kinetic,
+            "EDITOR RIFT BOSS LAIR");
+        (void)mobs_sys.scaleLairHealth(lair_id, 2.5f);
+        pe_scene.syncMobsAndLairs(mobs_sys, hud_state.thermal_active, sim_time_s);
+        hud_state.pushKillFeed("[EDITOR] RIFT BOSS LAIR #" + std::to_string(lair_id) +
+                               " - 2.5x HP GRAV-BEHEMOTH RAID NEST");
+        pushRaidBanner("[RAID] EDITOR RIFT BOSS LAIR ONLINE", 5.0);
         break;
       }
       default:
@@ -3147,7 +3289,9 @@ struct WebShooterApp {
       map_editor.cycleBrush();
     } else {
       const int cur = static_cast<int>(map_editor.activeBrush());
-      const int next = ((cur + delta) % 18 + 18) % 18;
+      // Step 17: 22 brushes (18 original + BiomeAnchor / EmpTransformer /
+      // ArcanePortal / RiftBossLair).
+      const int next = ((cur + delta) % 22 + 22) % 22;
       map_editor.setBrush(static_cast<shooter::gameplay::ScenarioPropKind>(next));
     }
     hud_state.pushKillFeed(std::string("[EDITOR] BRUSH: ") +
@@ -3810,8 +3954,12 @@ struct WebShooterApp {
                           const std::vector<double>& floor_ys) {
     optics_ctrl.reset();
     squad_ai2.clear();
-    vertical_ctrl.clear();
-    vertical_ctrl.spawnDefaultVerticalRig(spawn_pos, floor_ys);
+    // Step 17: the biome world ships its own Rift Chasm cliff ladders / abyss
+    // ziplines, so the generic range rig must not overwrite them.
+    if (!is_biome_world_map) {
+      vertical_ctrl.clear();
+      vertical_ctrl.spawnDefaultVerticalRig(spawn_pos, floor_ys);
+    }
     pe_scene.syncVerticalRig(vertical_ctrl.ladders(), vertical_ctrl.ziplines());
     active_glints.clear();
     online_ux.reset(map_label);
@@ -3836,15 +3984,23 @@ struct WebShooterApp {
     step16_codex_toast.clear();
     step16_codex_toast_s = 0.0;
     mobs_sys.setSafeZoneGuard(spawn_pos, 10.5);
-    const bool lair_purge =
-        (online_ux.lobby().selected_mode ==
-         shooter::gameplay::OnlineMatchMode::LairPurge);
-    mobs_sys.initForArena(spawn_pos, floor_ys, lair_purge);
+    std::string mode_tag;
+    if (is_biome_world_map) {
+      // Step 17: biome-native lairs, roaming guards, Rift raid bosses and hazards.
+      mobs_sys.setSafeZoneGuard(oakridgeVillageCenter(), 24.0);
+      populateBiomeWorldMobs();
+      mode_tag = " BiomeWorld";
+    } else {
+      const bool lair_purge =
+          (online_ux.lobby().selected_mode ==
+           shooter::gameplay::OnlineMatchMode::LairPurge);
+      mobs_sys.initForArena(spawn_pos, floor_ys, lair_purge);
+      mode_tag = lair_purge ? " LairPurge" : " Standard";
+    }
     pe_scene.syncMobsAndLairs(mobs_sys, hud_state.thermal_active, sim_time_s, 0.0);
     fs::plat::log("[shooter_web] step16 ready: mobs=" +
                   std::to_string(mobs_sys.aliveMobCount()) +
-                  " lairs=" + std::to_string(mobs_sys.activeLairCount()) +
-                  (lair_purge ? " LairPurge" : " Standard"));
+                  " lairs=" + std::to_string(mobs_sys.activeLairCount()) + mode_tag);
   }
 
   /**
@@ -5233,6 +5389,8 @@ struct WebShooterApp {
 
     // 4) Step 16: mob field, hovering debris, lairs and Aegis front shields.
     applyMobBulletDamage(muzzle, dir, activeLocalWeaponState().weapon_id);
+    // 5) Step 17: EMP transformers and toxic SporePods in the open biome world.
+    applyBiomeBulletDamage(muzzle, dir, activeLocalWeaponState().weapon_id);
   }
 
   /** True when static world geometry stops the muzzle -> hardware segment. */
@@ -6756,6 +6914,17 @@ struct WebShooterApp {
           ev.preventDefault();
           return;
         }
+        // Step 17: F1..F12 are all taken, so `Home` cycles the four seasons on the
+        // open-world biome map (spring -> summer -> autumn -> winter -> spring).
+        if (ev.code == "Home") {
+          if (is_biome_world_map) {
+            cycleBiomeSeason();
+          } else {
+            hud_state.pushKillFeed("[SEASON] OPEN ?map=world TO CYCLE SEASONS");
+          }
+          ev.preventDefault();
+          return;
+        }
         // Step 13: Backslash / Slash raises the Commo-Rose radial squad orders.
         if (ev.code == "Backslash" || ev.code == "Slash" || ev.code == "NumpadDivide") {
           toggleCommoRose();
@@ -7619,6 +7788,263 @@ struct WebShooterApp {
     }
   }
 
+  // -----------------------------------------------------------------
+  // Step 17: open-world biomes, seasons and the playable Deep Rift Chasm.
+  // -----------------------------------------------------------------
+
+  /** Village Hub centre registered as the permanent Oakridge safe zone. */
+  static shooter::Vec3 oakridgeVillageCenter() noexcept {
+    return shooter::Vec3{0.0, 0.0, 88.0};
+  }
+
+  /** Cycles the four seasons and reports the switch in the kill feed. */
+  void cycleBiomeSeason() {
+    biome_world.cycleSeason();
+    last_biome_tick = shooter::gameplay::BiomeTickOutput{};
+    const std::string msg = std::string("[SEASON] Switched to ") +
+                            shooter::gameplay::seasonKindName(biome_world.season());
+    hud_state.pushKillFeed(msg);
+    fs::plat::log(std::string("[shooter_web] ") + msg);
+    playSfxTone("ui_click");
+  }
+
+  /** Applies a `?season=` token (or the default Spring) to the biome world. */
+  void applyInitialBiomeSeason(const std::string& season_param) {
+    shooter::gameplay::SeasonKind season = shooter::gameplay::SeasonKind::Spring;
+    if (parseSeasonParam(season_param, &season)) {
+      biome_world.setSeason(season);
+      fs::plat::log(std::string("[shooter_web] [SEASON] Started in ") +
+                    shooter::gameplay::seasonKindName(season));
+    }
+  }
+
+  /**
+   * Step 17: builds the 240x240 m biome world. Registers the Oakridge Village
+   * safe zone, spawns every biome-native mob/lair/hazard, primes the biome
+   * atmosphere and syncs the Rift Chasm ladders/ziplines onto the scene.
+   */
+  void setupBiomeWorldMap() {
+    const shooter::ArenaGeometrySpec spec =
+        shooter::buildBiomeWorldArena(bvh, &pe_scene, &biome_world, &vertical_ctrl);
+    biome_world_populated = false;
+    is_biome_world_map = true;
+    is_parkhaus_map = false;
+    is_baunatal_map = false;
+    map_label = "WORLD BIOMES & RIFT";
+    pe_scene.initBiomeAtmosphere(biome_world);
+    pe_scene.syncVerticalRig(vertical_ctrl.ladders(), vertical_ctrl.ziplines());
+    fs::plat::log("[shooter_web] biome world ready: bvh_tris=" +
+                  std::to_string(spec.bvh_triangle_count) +
+                  " regions=" + std::to_string(biome_world.regions().size()) +
+                  " ladders=" + std::to_string(vertical_ctrl.ladders().size()) +
+                  " ziplines=" + std::to_string(vertical_ctrl.ziplines().size()));
+  }
+
+  /**
+   * Step 17: authors the biome mob field exactly once per built world so a
+   * repeated setup pass never duplicates lairs or hazard pockets.
+   */
+  void populateBiomeWorldMobs() {
+    if (biome_world_populated) {
+      return;
+    }
+    biome_world.populateMobsAndHazards(mobs_sys, interactive_world);
+    biome_world_populated = true;
+    fs::plat::log("[shooter_web] biome mobs=" +
+                  std::to_string(mobs_sys.aliveMobCount()) +
+                  " lairs=" + std::to_string(mobs_sys.activeLairCount()) +
+                  " rift_lairs=" + std::to_string(biome_world.riftBossLairs().size()));
+  }
+
+  /** Step 17: game-mode anchors for the open world (village LZ + 3 uplinks). */
+  void populateGameplayForWorld() {
+    capture_zone_positions = {
+        {-68.0, 0.0, -52.0},
+        {74.0, 0.0, 6.0},
+        {0.0, 0.0, -82.0},
+    };
+    extraction_zone_pos = oakridgeVillageCenter();
+    const std::vector<shooter::Vec3> world_loot = {
+        {4.0, 0.0, 84.0},
+        {-32.0, 0.0, 58.0},
+        {36.0, 0.0, 64.0},
+        {-62.0, 0.0, -50.0},
+        {70.0, 0.0, 8.0},
+        {8.0, -14.0, 12.0},
+    };
+    spawnLootDrops(world_loot, oakridgeVillageCenter());
+  }
+
+  /** Teleports the local operator cleanly, zeroing velocity on every proxy. */
+  void teleportLocalPlayer(const shooter::Vec3& dest) {
+    if (auto* slot = findLocalServerSlotMut()) {
+      slot->character.position = dest;
+      slot->character.velocity = {};
+      slot->character.grounded = false;
+    }
+    if (vault_override_active) {
+      vault_override_active = false;
+      vault_override_pos = dest;
+    }
+    action_anim.reset();
+    vertical_ctrl.forceDismount();
+    applyLocalPredictedPosition(dest);
+    if (isWsLive()) {
+      ws_consumable_state.position = dest;
+      ws_consumable_state.velocity = {};
+    }
+    hud_state.pushKillFeed("[ALL] ARCANE PORTAL TRANSFER COMPLETE");
+  }
+
+  /**
+   * Step 17: one fixed-tick biome update - portal teleports, rift radiation /
+   * spore exposure, low-gravity assist and the live biome telemetry sample.
+   */
+  void stepStep17Biomes(const shooter::Vec3& player_pos, bool ws_live, double dt_s) {
+    if (!is_biome_world_map) {
+      return;
+    }
+    const shooter::CharacterProxyState local_ch = currentCharacterCopy();
+    const bool interact_pressed = biome_interact_latch;
+    biome_interact_latch = false;
+
+    last_biome_tick = biome_world.step(
+        dt_s, player_pos, local_ch.alive, interact_pressed, &mobs_sys);
+
+    if (last_biome_tick.teleported_player) {
+      teleportLocalPlayer(last_biome_tick.teleport_destination);
+    }
+
+    const bool in_safe = director.isInsideAnySafeZone(player_pos);
+    const bool grace = respawn.isInSpawnGrace(local_player_id);
+    if (last_biome_tick.environmental_damage > 0.0 && local_ch.alive &&
+        !dev_state.god_mode && !in_safe && !grace) {
+      const float dmg = static_cast<float>(last_biome_tick.environmental_damage);
+      if (ws_live) {
+        ws_hazard_health_debt = std::min(99.0f, ws_hazard_health_debt + dmg);
+        ws_consumable_state.health =
+            std::max(0.1f, ws_consumable_state.health - dmg);
+        if (ws_consumable_state.health <= 0.15f) {
+          ws_consumable_state.alive = false;
+        }
+      } else if (auto* slot = findLocalServerSlotMut()) {
+        slot->character.health = std::max(0.0f, slot->character.health - dmg);
+        if (slot->character.health <= 0.0f) {
+          slot->character.alive = false;
+        }
+      }
+    }
+
+    // Character gravity is a fixed core constant, so a reduced-gravity biome
+    // (Arcane Campus 0.62, Rift Chasm 0.78) is expressed as a clean upward
+    // velocity assist while airborne instead of rewriting the shared solver.
+    const double gravity_scale = std::clamp(
+        last_biome_tick.player_sample.mods.gravity_scale, 0.40, 1.40);
+    if (gravity_scale < 0.97 && local_ch.alive && !local_ch.grounded &&
+        !dev_state.god_mode) {
+      const double assist = (1.0 - gravity_scale) * shooter::kGravityMps2 * dt_s;
+      if (auto* slot = findLocalServerSlotMut()) {
+        slot->character.velocity.y += assist;
+      }
+    }
+
+    for (const auto& msg : last_biome_tick.log_messages) {
+      hud_state.pushKillFeed(msg);
+    }
+  }
+
+  /** Step 17: applies one local round to EMP transformers and SporePods. */
+  void applyBiomeBulletDamage(const shooter::Vec3& muzzle,
+                              const shooter::Vec3& dir,
+                              std::uint16_t weapon_id) {
+    if (!is_biome_world_map || shooter::lengthSq(dir) <= 1e-12) {
+      return;
+    }
+    const shooter::weapons::WeaponSpec& spec = weaponSpecForId(weapon_id);
+    const double base_damage = std::clamp(spec.base_damage, 8.0, 220.0);
+    const shooter::gameplay::BiomeShotResult res = biome_world.applyBulletRay(
+        muzzle, dir, 220.0, base_damage, &mobs_sys, isWsLive() ? nullptr : &server);
+    if (!res.hit) {
+      return;
+    }
+    pe_scene.vfx.spawnImpact(res.impact_pos,
+                             shooter::Vec3{-dir.x, -dir.y, -dir.z},
+                             shooter::MaterialSurfaceId::SteelRha);
+    if (res.emp_triggered) {
+      pe_scene.mob_renderer.spawnShockwaveRing(res.impact_pos, 15.0, 0x38bdf8u, 0.9);
+      playClipAt("sfx_barrel_boom", res.impact_pos, 0.85);
+      addReplayMarker("emp", "EMP TRANSFORMER OVERLOADED", 2);
+    } else if (res.spore_burst) {
+      pe_scene.vfx.spawnExplosion(res.impact_pos, 3.1);
+      playClipAt("sfx_barrel_boom", res.impact_pos, 0.55);
+    }
+    if (!res.log_message.empty()) {
+      hud_state.pushKillFeed(res.log_message);
+    }
+  }
+
+  /**
+   * Step 17: publishes the biome pill, snow/low-G chips, Rift raid counter and
+   * the player-relative biome footprints painted on the circular minimap.
+   */
+  void syncBiomeHudState(const shooter::Vec3& local_pos,
+                         double forward_x,
+                         double forward_z,
+                         double right_x,
+                         double right_z) {
+    hud_state.biome_radar_zones.clear();
+    hud_state.biome_hud_active = is_biome_world_map;
+    if (!is_biome_world_map) {
+      hud_state.biome_name.clear();
+      hud_state.biome_region_label.clear();
+      hud_state.biome_season_name.clear();
+      hud_state.biome_warning_banner.clear();
+      hud_state.biome_accent_hex = 0x4ade80u;
+      hud_state.biome_recommended_squad = 1u;
+      hud_state.biome_gravity_scale = 1.0;
+      hud_state.biome_snow_cover = 0.0;
+      hud_state.biome_in_rift_chasm = false;
+      hud_state.biome_rift_lairs_cleared = 0;
+      hud_state.biome_rift_lairs_total = 0;
+      return;
+    }
+
+    const shooter::gameplay::BiomeSample sample = biome_world.sampleAt(local_pos);
+    hud_state.biome_name = shooter::gameplay::biomeKindName(sample.dominant);
+    hud_state.biome_region_label = sample.region_label;
+    hud_state.biome_season_name =
+        toUpperAscii(shooter::gameplay::seasonKindName(biome_world.season()));
+    hud_state.biome_accent_hex =
+        shooter::gameplay::biomeAccentHex(sample.dominant);
+    hud_state.biome_recommended_squad = sample.recommended_squad;
+    hud_state.biome_gravity_scale = sample.mods.gravity_scale;
+    hud_state.biome_snow_cover = sample.snow_cover;
+    hud_state.biome_in_rift_chasm = sample.in_rift_chasm;
+    hud_state.biome_warning_banner = last_biome_tick.banner_warning;
+
+    int cleared = 0;
+    const auto& rift_lairs = biome_world.riftBossLairs();
+    for (const auto& lair : rift_lairs) {
+      if (lair.cleared) {
+        ++cleared;
+      }
+    }
+    hud_state.biome_rift_lairs_cleared = cleared;
+    hud_state.biome_rift_lairs_total = static_cast<int>(rift_lairs.size());
+
+    for (const auto& region : biome_world.regions()) {
+      const shooter::Vec3 delta = region.center - local_pos;
+      shooter::render::HudBiomeZoneMarker zone{};
+      zone.rel_forward_m = delta.x * forward_x + delta.z * forward_z;
+      zone.rel_right_m = delta.x * right_x + delta.z * right_z;
+      zone.radius_m = region.radius_m;
+      zone.color_hex = shooter::gameplay::biomeAccentHex(region.kind);
+      zone.tag = shooter::gameplay::biomeShortTag(region.kind);
+      zone.is_rift_chasm = (region.kind == shooter::gameplay::BiomeKind::RiftChasm);
+      hud_state.biome_radar_zones.push_back(std::move(zone));
+    }
+  }
+
   void populateGameplayForRange() {
     capture_zone_positions = {
         {-14.0, 0.0, -6.0},
@@ -7689,6 +8115,20 @@ struct WebShooterApp {
     sz.max_y = spawn_pos.y + 8.0;
     sz.stash_access = true;
     director.addSafeZone(sz);
+
+    // Step 17: the open-world biome map also protects the whole Oakridge Village
+    // hub, so no biome mob or hazard can ever strike the operator at spawn.
+    if (is_biome_world_map) {
+      shooter::gameplay::SafeZoneVolume village{};
+      village.id = 2u;
+      village.center = oakridgeVillageCenter();
+      village.radius_m = 24.0;
+      village.min_y = -4.0;
+      village.max_y = 24.0;
+      village.stash_access = true;
+      director.addSafeZone(village);
+      alife.setSafeZoneGuard(oakridgeVillageCenter(), 26.0);
+    }
 
     // Online A-Life squads may neither materialize inside nor shoot into the
     // safe zone, so no Raider patrol can open fire on a spawning operator.
@@ -7931,6 +8371,9 @@ struct WebShooterApp {
         }
         applyMobBulletDamage(shot.muzzle_pos, shot.dir,
                              activeLocalWeaponState().weapon_id);
+        // Step 17: the same replicated round sweeps EMP transformers / SporePods.
+        applyBiomeBulletDamage(shot.muzzle_pos, shot.dir,
+                               activeLocalWeaponState().weapon_id);
       }
     }
 
@@ -8082,6 +8525,9 @@ struct WebShooterApp {
     stepStep15Systems(player_pos, ws_live, dt_s);
     // Step 16: unique-ability mobs, lairs, boss phases and the Bestiary codex.
     stepStep16Mobs(player_pos, ws_live, dt_s);
+    // Step 17: biome sampling, arcane portal teleports and rift/spore exposure.
+    stepStep17Biomes(player_pos, ws_live, dt_s);
+    stepEditorArcanePortals(player_pos, currentCharacterCopy().alive, dt_s);
     if (mag_check_hold_s > 0.0) {
       mag_check_hold_s = std::max(0.0, mag_check_hold_s - dt_s);
     }
@@ -8103,9 +8549,15 @@ struct WebShooterApp {
     // resolved on key release instead of a raw action binding.
     if (action_map.wasPressed("interact")) {
       e_tap_interact_pending = true;
+      // Step 17: an `E` tap next to an Arcane portal pad triggers the transfer
+      // on the next biome fixed tick.
+      biome_interact_latch = biome_interact_latch || is_biome_world_map;
     }
     if (e_tap_interact_pending) {
       e_tap_interact_pending = false;
+      // Step 17: the resolved `E` tap (on key release) also latches a portal
+      // transfer, so it works even though `interact` has no raw action binding.
+      biome_interact_latch = biome_interact_latch || is_biome_world_map;
       if (const auto* near_npc = npc_registry.findNearest(player_pos, 3.4)) {
         hud_state.inventory_tab = std::clamp(near_npc->modal_tab_index, 0, 4);
         setInventoryOpen(true);
@@ -8171,6 +8623,16 @@ struct WebShooterApp {
     const double vis_pen = std::clamp(weather.visibilityPenalty(), 0.0, 0.6);
     stealth.base_vision_range_m = 48.0 * (1.0 - 0.75 * vis_pen);
     stealth.base_hearing_range_m = 42.0 * (1.0 - 0.65 * vis_pen);
+    // Step 17: the live biome modulates how easy the operator is to spot and how
+    // loud their footsteps read (Summer bushes hide, Winter snow / steel ring out).
+    if (is_biome_world_map) {
+      const shooter::gameplay::BiomeCombatModifiers& bm =
+          biome_world.sampleAt(player_pos).mods;
+      const double vis_scale = std::clamp(bm.stealth_visibility_scale, 0.35, 1.65);
+      const double step_scale = std::clamp(bm.footstep_noise_scale, 0.45, 1.85);
+      stealth.base_vision_range_m *= vis_scale;
+      stealth.base_hearing_range_m *= step_scale;
+    }
     director.setStealthEnvironment(stealth);
 
     // Step 11: sample hazard zones every tick, Geiger FX, gas mask protection, and damage.
@@ -13903,6 +14365,15 @@ struct WebShooterApp {
         shooter::gameplay::scenarioPropKindName(map_editor.activeBrush());
     hud_state.map_editor_count = map_editor.objectCount();
 
+    // Step 17: biome pill, season chip, snow / low-G readouts, Rift raid counter and
+    // the biome footprints painted on the minimap. Reuses the exact player-yaw frame
+    // that positions `hud_state.radar_blips` so both layers agree pixel for pixel.
+    syncBiomeHudState(local_pos,
+                      forward_vec_x,
+                      forward_vec_z,
+                      right_vec_x,
+                      right_vec_z);
+
     // Step 12: tactical movement, security hardware, Post-FX, acoustics and wetness.
     {
       const shooter::gameplay::TacticalMovementState& tst = tactical_move.state();
@@ -14610,6 +15081,18 @@ struct WebShooterApp {
     // Step 12: power-linked CCTV cameras, auto turrets, airdrop and boss raid events.
     stepSecurityAndEvents(dt_s);
 
+    // Step 17: season palettes, biome atmosphere blend, EMP/portal/spore prop state,
+    // overhead energy arcs and the seismic Rift shockwave rings.
+    if (is_biome_world_map) {
+      const shooter::Vec3 biome_focus = currentLocalPlayerPos();
+      pe_scene.syncBiomesAndSeason(biome_world,
+                                   last_biome_tick,
+                                   biome_focus,
+                                   sim_time_s,
+                                   scaled_dt,
+                                   &day_night);
+    }
+
     // Step 13: 3D FPV drone, tripwires, C4 packs and shootable ceiling lights.
     // The drone's own carbon body and lens are hidden while it feeds the camera,
     // so the FPV downlink is never blocked by the airframe itself.
@@ -14774,15 +15257,22 @@ struct WebShooterApp {
       fs::plat::warn("[shooter_web] SpatialAudioEngine unavailable; running silent");
     }
 
-    // Parse query string: ?connect=ws://...&map=baunatal|parkhaus|range&mode=domination|extraction&time=dawn|noon|dusk|night
+    // Parse query string: ?connect=ws://...&map=world|biomes|baunatal|parkhaus|range
+    //&mode=domination|extraction&time=dawn|noon|dusk|night&season=spring|summer|autumn|winter
     const std::string search = fs::plat::locationSearch();
     const std::string map_param = toLowerAscii(extractQueryParam(search, "map"));
     const std::string mode_param = toLowerAscii(extractQueryParam(search, "mode"));
     const std::string time_param = extractQueryParam(search, "time");
+    const std::string season_param = toLowerAscii(extractQueryParam(search, "season"));
     ws_url = extractQueryParam(search, "connect");
     is_baunatal_map = (map_param == "baunatal");
+    const bool world_map_param = (map_param == "world" || map_param == "biomes");
     is_parkhaus_map = (map_param == "parkhaus" || is_baunatal_map);
-    map_label = is_baunatal_map ? "BAUNATAL ZOB" : (is_parkhaus_map ? "PARKHAUS 4F" : "RANGE");
+    map_label = is_baunatal_map ? "BAUNATAL ZOB"
+                                : (is_parkhaus_map
+                                       ? "PARKHAUS 4F"
+                                       : (world_map_param ? "WORLD BIOMES & RIFT"
+                                                          : "RANGE"));
     const bool start_extraction = (mode_param == "extraction");
     current_time_preset = timePresetFromParam(time_param);
 
@@ -14791,7 +15281,22 @@ struct WebShooterApp {
     shooter::spatial::ParkhausArenaInfo* parkhaus_info_ptr = nullptr;
     shooter::spatial::ParkhausArenaInfo parkhaus_info{};
 
-    if (is_parkhaus_map) {
+    if (world_map_param) {
+      setupBiomeWorldMap();
+      applyInitialBiomeSeason(season_param);
+      spawn_pos = biome_world.villageSpawnPos();
+      populateGameplayForWorld();
+      range_spec.player_spawn_pos = spawn_pos;
+      range_spec.arena_half_extent_m = 120.0;
+      range_spec.bvh_triangle_count = bvh.triangles().size();
+      // Step 17: patrol anchors keep the Step-7 bots inside the open geography.
+      range_spec.bot_patrol_20m_a = {-8.0, 0.0, 56.0};
+      range_spec.bot_patrol_20m_b = {8.0, 0.0, 56.0};
+      range_spec.bot_patrol_40m_a = {-48.0, 0.0, 58.0};
+      range_spec.bot_patrol_40m_b = {-40.0, 0.0, 58.0};
+      range_spec.bot_patrol_65m_a = {-64.0, 0.0, -50.0};
+      range_spec.bot_patrol_65m_b = {-72.0, 0.0, -56.0};
+    } else if (is_parkhaus_map) {
       parkhaus_info = shooter::spatial::buildParkhausArena(bvh, &pe_scene);
       parkhaus_info_ptr = &parkhaus_info;
       spawn_pos = parkhaus_info.player_spawn;

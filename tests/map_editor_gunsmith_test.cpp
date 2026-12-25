@@ -144,16 +144,20 @@ void testScenarioPropNamesAndBrush() {
          "MOB KINETIC/PSY");
   assert(std::string(scenarioPropKindName(ScenarioPropKind::MobHeavyBoss)) ==
          "MOB BEHEMOTH");
+  assert(std::string(scenarioPropKindName(ScenarioPropKind::BiomeAnchor)) == "BIOME ANCHOR");
+  assert(std::string(scenarioPropKindName(ScenarioPropKind::EmpTransformer)) == "EMP TRANSFORMER");
+  assert(std::string(scenarioPropKindName(ScenarioPropKind::ArcanePortal)) == "ARCANE PORTAL");
+  assert(std::string(scenarioPropKindName(ScenarioPropKind::RiftBossLair)) == "RIFT BOSS LAIR");
 
   ScenarioMapEditor editor;
   assert(editor.activeBrush() == ScenarioPropKind::ExplosiveBarrel);
-  for (int i = 1; i <= 18; ++i) {
+  for (int i = 1; i <= 22; ++i) {
     editor.cycleBrush();
-    assert(static_cast<int>(editor.activeBrush()) == (i % 18));
+    assert(static_cast<int>(editor.activeBrush()) == (i % 22));
   }
   assert(editor.activeBrush() == ScenarioPropKind::ExplosiveBarrel);
 
-  // Brushes 12..17 are individually selectable and round-trip cleanly.
+  // Brushes 12..21 are individually selectable and round-trip cleanly.
   const auto ladder_kind = static_cast<ScenarioPropKind>(12u);
   const auto zipline_kind = static_cast<ScenarioPropKind>(13u);
   assert(ladder_kind == ScenarioPropKind::Ladder);
@@ -170,8 +174,16 @@ void testScenarioPropNamesAndBrush() {
   assert(editor.activeBrush() == ScenarioPropKind::MobKineticPsy);
   editor.setBrush(ScenarioPropKind::MobHeavyBoss);
   assert(editor.activeBrush() == ScenarioPropKind::MobHeavyBoss);
+  editor.setBrush(ScenarioPropKind::BiomeAnchor);
+  assert(editor.activeBrush() == ScenarioPropKind::BiomeAnchor);
+  editor.setBrush(ScenarioPropKind::EmpTransformer);
+  assert(editor.activeBrush() == ScenarioPropKind::EmpTransformer);
+  editor.setBrush(ScenarioPropKind::ArcanePortal);
+  assert(editor.activeBrush() == ScenarioPropKind::ArcanePortal);
+  editor.setBrush(ScenarioPropKind::RiftBossLair);
+  assert(editor.activeBrush() == ScenarioPropKind::RiftBossLair);
 
-  std::printf("[PASS] scenarioPropKindName and cycleBrush wrapping across all 18 prop kinds\n");
+  std::printf("[PASS] scenarioPropKindName and cycleBrush wrapping across all 22 prop kinds\n");
 }
 
 void testScenarioMapEditorRoundtripAndErrors() {
@@ -291,7 +303,7 @@ void testScenarioMapEditorRoundtripAndErrors() {
       "\"y\": 0, \"z\": 0}]}",
       "{\"version\": 1, \"objects\": [{\"id\": 0, \"kind\": \"bot_spawn\", \"x\": 0, \"y\": 0, "
       "\"z\": 0}]}",
-      "{\"version\": 1, \"objects\": [{\"id\": 1, \"kind\": 18, \"x\": 0, \"y\": 0, "
+      "{\"version\": 1, \"objects\": [{\"id\": 1, \"kind\": 22, \"x\": 0, \"y\": 0, "
       "\"z\": 0}]}",
       "{\"version\": 1, \"objects\": [{\"id\": 1, \"kind\": 999, \"x\": 0, \"y\": 0, "
       "\"z\": 0}]}",

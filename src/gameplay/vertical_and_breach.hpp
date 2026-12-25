@@ -182,4 +182,7 @@ class VerticalAndBreachController {
                            EntityId local_player_id);
 };
 
+/** Step 17 alias for vertical ladder/zipline registration in open-world biome arenas. */
+using VerticalTraversalSystem = VerticalAndBreachController;
+
 }  // namespace shooter::gameplay
