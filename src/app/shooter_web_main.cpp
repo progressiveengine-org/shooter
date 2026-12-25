@@ -2207,6 +2207,7 @@ struct WebShooterApp {
     loadGlbAssetCoroutine("assets/models/mobs/acid_husk.glb", 2, "acid_husk").detach();
     loadGlbAssetCoroutine("assets/models/mobs/grav_behemoth.glb", 2, "grav_behemoth").detach();
     loadGlbAssetCoroutine("assets/models/mobs/kinetic.glb", 2, "kinetic").detach();
+    loadGlbAssetCoroutine("assets/models/mobs/psy_weaver.glb", 2, "psy_weaver").detach();
     loadGlbAssetCoroutine("assets/models/mobs/anomaly_lair.glb", 2, "anomaly_lair").detach();
 
     // 3. Poly Haven CC0 world surface textures.

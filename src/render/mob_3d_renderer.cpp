@@ -1468,17 +1468,56 @@ void Mob3DRenderer::sync(const gameplay::MobsAndLairsSystem& sys,
       }
       case gameplay::MobKind::PsyWeaver: {
         const double channel = channeling ? 1.0 : 0.0;
-        rig.body->position.set(0.0, 0.02 * std::sin(now * 1.5), 0.0);
-        rig.body->rotation.set(0.04 * std::sin(now * 1.9), 0.05 * std::sin(now * 0.8),
-                               0.05 * std::sin(now * 1.3));
-        const double raise = -0.85 * (0.45 + 0.55 * channel) + 0.10 * std::sin(now * 3.4);
-        rig.limb_l->rotation.set(raise, 0.16 + 0.05 * std::sin(now * 2.2), 0.18);
-        rig.limb_r->rotation.set(raise - 0.06 * std::sin(now * 2.6), -0.16 - 0.05 * std::sin(now * 2.2),
-                                 -0.18);
-        rig.limb_l->position.set(0.29, 1.46 + 0.01 * std::sin(now * 3.0), 0.0);
-        rig.limb_r->position.set(-0.29, 1.46 - 0.01 * std::sin(now * 3.0), 0.0);
-
         const double crown_pulse = 0.85 + 0.30 * pulseWave(now, channeling ? 7.5 : 3.4, phase);
+        const double ring_pulse = 0.5 + 0.5 * pulseWave(now, channeling ? 5.0 : 2.2, phase * 0.6);
+        if (rig.uses_glb) {
+          rig.body->position.set(0.0, 0.045 * std::sin(now * 1.5), 0.0);
+          rig.body->rotation.set(0.04 * std::sin(now * 1.9), 0.05 * std::sin(now * 0.8),
+                                 0.045 * std::sin(now * 1.3));
+          // Preserve glTF shoulder pivots; lift gaunt channeling arms upward during psychic lock.
+          const double lift = 0.34 * channel + 0.09 * std::sin(now * 3.4);
+          rig.limb_l->rotation.set(lift, 0.12 + 0.05 * std::sin(now * 2.2), 0.10 * channel);
+          rig.limb_r->rotation.set(lift - 0.06 * std::sin(now * 2.6),
+                                   -0.12 - 0.05 * std::sin(now * 2.2), -0.10 * channel);
+          if (rig.glb_weakpoint_group) {
+            const double cs = 0.96 + 0.12 * crown_pulse;
+            rig.glb_weakpoint_group->scale.set(cs, cs * 1.04, cs);
+            rig.glb_weakpoint_group->rotation.set(0.04 * std::sin(now * 2.4), 0.0,
+                                                  0.05 * std::sin(now * 1.8));
+          }
+          if (rig.glb_halo_group) {
+            rig.glb_halo_group->position.y = rig.glb_halo_base_y + 0.10 * std::sin(now * 1.8);
+            rig.glb_halo_group->rotation.set(
+                0.10 * std::sin(now * 1.4),
+                now * (channeling ? 3.2 : 1.15),
+                0.08 * std::cos(now * 1.2));
+            const double rs = 0.94 + 0.18 * ring_pulse;
+            rig.glb_halo_group->scale.set(rs, 1.0, rs);
+          }
+          for (const auto& slot : rig.glb_materials) {
+            if (!slot.material) {
+              continue;
+            }
+            if (slot.is_weakpoint) {
+              slot.material->emissiveIntensity =
+                  slot.base_intensity * (0.90 + 0.95 * crown_pulse) + flash * 0.7;
+            } else if (slot.is_halo) {
+              slot.material->emissiveIntensity =
+                  slot.base_intensity * (0.75 + 1.15 * ring_pulse) + flash * 0.5;
+            }
+          }
+        } else {
+          rig.body->position.set(0.0, 0.02 * std::sin(now * 1.5), 0.0);
+          rig.body->rotation.set(0.04 * std::sin(now * 1.9), 0.05 * std::sin(now * 0.8),
+                                 0.05 * std::sin(now * 1.3));
+          const double raise = -0.85 * (0.45 + 0.55 * channel) + 0.10 * std::sin(now * 3.4);
+          rig.limb_l->rotation.set(raise, 0.16 + 0.05 * std::sin(now * 2.2), 0.18);
+          rig.limb_r->rotation.set(raise - 0.06 * std::sin(now * 2.6),
+                                   -0.16 - 0.05 * std::sin(now * 2.2), -0.18);
+          rig.limb_l->position.set(0.29, 1.46 + 0.01 * std::sin(now * 3.0), 0.0);
+          rig.limb_r->position.set(-0.29, 1.46 - 0.01 * std::sin(now * 3.0), 0.0);
+        }
+
         if (rig.weakpoint_glow && rig.weakpoint_glow->material) {
           rig.weakpoint_glow->material->color.setHex(0xe879f9u);
           rig.weakpoint_glow->material->emissive.setHex(0xe879f9u);
@@ -1489,7 +1528,6 @@ void Mob3DRenderer::sync(const gameplay::MobsAndLairsSystem& sys,
           rig.weakpoint_glow->rotation.set(0.0, now * 0.9, 0.0);
         }
         if (rig.shield_or_aura && rig.shield_or_aura->material) {
-          const double ring_pulse = 0.5 + 0.5 * pulseWave(now, channeling ? 5.0 : 2.2, phase * 0.6);
           rig.shield_or_aura->material->color.setHex(0xe879f9u);
           rig.shield_or_aura->material->emissive.setHex(0xe879f9u);
           rig.shield_or_aura->material->opacity = 0.28 + 0.42 * ring_pulse;
