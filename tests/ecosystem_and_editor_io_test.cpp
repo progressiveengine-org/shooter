@@ -120,7 +120,7 @@ void testAllEighteenPropKindsAndBrushCycle() {
   assert(turret.label == "turret_roof");
   assert(pad.position.z == -18.0);
   assert(pad.label == "pad_alpha");
-  assert(editor.objectCount() == 25u);
+  assert(editor.objectCount() == 27u);
 
   // Step-15 brushes: steel ladders and tactical ziplines.
   const PlacedScenarioObject ladder =
@@ -133,7 +133,7 @@ void testAllEighteenPropKindsAndBrushCycle() {
   assert(zipline.label == "zip_courtyard");
   assert(nearlyEqual(ladder.position.y, 0.0, kTolerance));
   assert(nearlyEqual(zipline.position.y, 2.4, kTolerance));
-  assert(editor.objectCount() == 27u);
+  assert(editor.objectCount() == 29u);
 
   // Step-16 brushes: anomalous mob lairs and archetype spawners.
   const PlacedScenarioObject lair =
@@ -152,7 +152,7 @@ void testAllEighteenPropKindsAndBrushCycle() {
   assert(phantom.label == "phantom_nest");
   assert(kin_psy.label == "kinetic_psy");
   assert(boss.label == "behemoth");
-  assert(editor.objectCount() == 31u);
+  assert(editor.objectCount() == 33u);
 
   // Step-18 brushes: wildlife prey zones and predator dens author the natural
   // forest food chain next to the anomalous mob lairs.
@@ -166,7 +166,7 @@ void testAllEighteenPropKindsAndBrushCycle() {
   assert(predator_den.label == "den_west");
   assert(nearlyEqual(prey_zone.position.x, 14.25, kTolerance));
   assert(nearlyEqual(predator_den.position.z, 12.25, kTolerance));
-  assert(editor.objectCount() == 33u);
+  assert(editor.objectCount() == 35u);
 
   std::printf("[PASS] 24 scenario prop kinds, brush cycling, and Step-12..18 brush placement\n");
 }
