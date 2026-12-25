@@ -710,7 +710,7 @@
     <summary>Controls</summary>
     <div id="controls-grid">
       <span><strong>Tab &rarr; Bestiary</strong> Mob Codex &amp; Trophy Sale</span>
-      <span><strong>F3</strong> 18 Brushes incl. Mobs &amp; Lairs</span>
+      <span><strong>F3</strong> 24 Brushes incl. Mobs, Biomes &amp; Wildlife</span>
       <span><strong>F1</strong> Dev Mode Sandbox Panel</span>
       <span><strong>F2</strong> 3D Gunsmith Inspect &amp; Hardpoints</span>
       <span><strong>F3</strong> Scenario Map Editor (Place / Undo / JSON)</span>
@@ -1034,8 +1034,23 @@
       const presetNames = ['CLASSIC', 'GI+BLOOM', 'ULTRA+FXAA'];
       let dragDepth = 0;
 
+      /**
+       * Emscripten defines `Module._malloc` as a thin wrapper around
+       * `wasmExports.malloc` *before* the module finishes instantiating, so
+       * `typeof Module._malloc === 'function'` is already true while `wasmExports`
+       * is still undefined and calling it throws "Cannot read properties of
+       * undefined (reading 'malloc')". Readiness therefore also requires the
+       * post-run flag, a live HEAPU8 view and a populated export table.
+       */
+      function heapReady() {
+        return (typeof Module !== 'undefined') && Boolean(Module) &&
+               Boolean(Module.calledRun) &&
+               Boolean(Module.HEAPU8 && Module.HEAPU8.byteLength > 0) &&
+               Boolean(Module.wasmExports || Module.asm);
+      }
+
       function runtimeReady() {
-        return (typeof Module !== 'undefined') && Module && (typeof Module._malloc === 'function');
+        return heapReady();
       }
 
       /**
@@ -1091,6 +1106,12 @@
             console.warn('[shooter_web] WASM runtime not ready for .glb drop');
             return;
           }
+          // `_malloc` proxies into `wasmExports.malloc`, so the heap view and the
+          // export table must both be live or the call throws on `undefined`.
+          if (!heapReady()) {
+            console.warn('[shooter_web] WASM heap not ready for .glb drop');
+            return;
+          }
           const bytes = new Uint8Array(reader.result);
           const name = file.name || 'custom_building.glb';
           const dataPtr = Module._malloc(bytes.length);
@@ -1130,6 +1151,10 @@
         if (!json) return;
         if (!runtimeReady() || !resolveExport('sh_import_scenario_json')) {
           console.warn('[shooter_web] WASM runtime not ready for scenario import');
+          return;
+        }
+        if (!heapReady()) {
+          console.warn('[shooter_web] WASM heap not ready for scenario import');
           return;
         }
         const bytes = new TextEncoder().encode(json);
@@ -1252,8 +1277,23 @@
       const profileKey = 'shooter_fighter_profile';
       let lastSavedProfile = '';
 
+      /**
+       * Emscripten defines `Module._malloc` as a thin wrapper around
+       * `wasmExports.malloc` *before* the module finishes instantiating, so
+       * `typeof Module._malloc === 'function'` is already true while `wasmExports`
+       * is still undefined and calling it throws "Cannot read properties of
+       * undefined (reading 'malloc')". Readiness therefore also requires the
+       * post-run flag, a live HEAPU8 view and a populated export table.
+       */
+      function heapReady() {
+        return (typeof Module !== 'undefined') && Boolean(Module) &&
+               Boolean(Module.calledRun) &&
+               Boolean(Module.HEAPU8 && Module.HEAPU8.byteLength > 0) &&
+               Boolean(Module.wasmExports || Module.asm);
+      }
+
       function runtimeReady() {
-        return (typeof Module !== 'undefined') && Module && (typeof Module._malloc === 'function');
+        return heapReady();
       }
 
       /** Resolves an exported C symbol through every table Emscripten may use. */
@@ -1316,6 +1356,8 @@
         }
         if (!json) return false;
         if (!runtimeReady() || !resolveExport('sh_load_fighter_profile')) return false;
+        // The profile bridge writes straight into HEAPU8, so gate it on the heap too.
+        if (!heapReady()) return false;
         const bytes = new TextEncoder().encode(json);
         const ptr = Module._malloc(bytes.length + 1);
         if (!ptr) return false;
@@ -1407,8 +1449,14 @@
       if (step15LobbyBtn) {
         step15LobbyBtn.addEventListener('click', function () {
           let result = null;
-          if (typeof Module !== 'undefined' && Module && typeof Module._sh_toggle_lobby_scoreboard === 'function') {
-            result = Module._sh_toggle_lobby_scoreboard();
+          if (runtimeReady() && typeof Module !== 'undefined' && Module &&
+              typeof Module._sh_toggle_lobby_scoreboard === 'function') {
+            try {
+              result = Module._sh_toggle_lobby_scoreboard();
+            } catch (err) {
+              console.warn('[shooter_web] lobby toggle failed:', err);
+              result = callExport('_sh_toggle_lobby_scoreboard');
+            }
           } else {
             result = callExport('_sh_toggle_lobby_scoreboard');
           }
