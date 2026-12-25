@@ -4848,6 +4848,11 @@ bool ShooterPeScene::registerMobGlbBytes(gameplay::MobKind kind,
   return mob_renderer.registerMobGlbBytes(kind, glb_bytes, why);
 }
 
+bool ShooterPeScene::registerLairGlbBytes(const fs::Bytes& glb_bytes,
+                                          std::string* why) {
+  return mob_renderer.registerLairGlbBytes(glb_bytes, why);
+}
+
 std::size_t ShooterPeScene::loadMobModelsFromDir(const std::string& mobs_dir) {
   return mob_renderer.loadMobModelsFromDir(mobs_dir);
 }

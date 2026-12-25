@@ -865,6 +865,7 @@ void Mob3DRenderer::init(const std::shared_ptr<fs::Scene>& scene) {
   scene_ = scene;
   mob_rigs_.clear();
   lair_groups_.clear();
+  lair_glb_refs_.clear();
   debris_meshes_.clear();
   acid_glob_meshes_.clear();
   acid_pool_meshes_.clear();
@@ -892,6 +893,7 @@ void Mob3DRenderer::clear() {
     }
   }
   lair_groups_.clear();
+  lair_glb_refs_.clear();
   for (auto& mesh : debris_meshes_) {
     if (mesh) {
       mesh->removeFromParent();
@@ -1015,11 +1017,59 @@ std::size_t Mob3DRenderer::loadMobModelsFromDir(const std::string& mobs_dir) {
       ++loaded;
     }
   }
+  const fs_path::path lair_path = fs_path::path(mobs_dir) / "anomaly_lair.glb";
+  if (fs_path::is_regular_file(lair_path, ec)) {
+    std::ifstream in(lair_path, std::ios::binary | std::ios::ate);
+    if (in) {
+      const auto sz = in.tellg();
+      if (sz > 0) {
+        fs::Bytes bytes(static_cast<std::size_t>(sz));
+        in.seekg(0, std::ios::beg);
+        if (in.read(reinterpret_cast<char*>(bytes.data()), sz) &&
+            registerLairGlbBytes(bytes, nullptr)) {
+          ++loaded;
+        }
+      }
+    }
+  }
   return loaded;
 }
 
 bool Mob3DRenderer::hasMobGlb(gameplay::MobKind kind) const noexcept {
   return glb_templates_.find(static_cast<std::uint8_t>(kind)) != glb_templates_.end();
+}
+
+bool Mob3DRenderer::registerLairGlbBytes(const fs::Bytes& glb_bytes,
+                                         std::string* why) {
+  if (glb_bytes.empty()) {
+    if (why != nullptr) {
+      *why = "empty lair GLB payload";
+    }
+    return false;
+  }
+  fs::gltf::HierarchyModel model;
+  if (!fs::gltf::parseGlbHierarchy(glb_bytes, model, why)) {
+    return false;
+  }
+  auto maker = [](const fs::MaterialParams& plain,
+                  const fs::gltf::Material& gm) -> fs::MaterialPtr {
+    fs::MaterialParams p = plain;
+    p.shininess = std::clamp((1.0 - gm.roughness) * 110.0, 10.0, 120.0);
+    return fs::phong(p);
+  };
+  fs::gltf::BuiltHierarchy built = fs::gltf::buildHierarchy(model, maker);
+  if (!built.root) {
+    if (why != nullptr) {
+      *why = "buildHierarchy returned null root for lair GLB";
+    }
+    return false;
+  }
+  lair_glb_template_ = std::move(built);
+  return true;
+}
+
+bool Mob3DRenderer::hasLairGlb() const noexcept {
+  return lair_glb_template_.root != nullptr;
 }
 
 Mob3DRenderer::MobVisualRig Mob3DRenderer::buildMobRig(gameplay::MobKind kind) {
@@ -1691,6 +1741,10 @@ void Mob3DRenderer::sync(const gameplay::MobsAndLairsSystem& sys,
     group->userData["lair_sig"] = -1.0;
     root_->add(group);
     lair_groups_.push_back(std::move(group));
+    lair_glb_refs_.emplace_back();
+  }
+  if (lair_glb_refs_.size() < lair_groups_.size()) {
+    lair_glb_refs_.resize(lair_groups_.size());
   }
 
   for (std::size_t i = 0; i < lairs.size(); ++i) {
@@ -1699,8 +1753,10 @@ void Mob3DRenderer::sync(const gameplay::MobsAndLairsSystem& sys,
     if (!group) {
       continue;
     }
+    const bool use_lair_glb = hasLairGlb();
     const int signature = static_cast<int>(lair.primary_kind) * 16 +
-                          static_cast<int>(lair.secondary_kind);
+                          static_cast<int>(lair.secondary_kind) +
+                          (use_lair_glb ? 1024 : 0);
     const auto sig_it = group->userData.find("lair_sig");
     const auto id_it = group->userData.find("lair_id");
     const bool same_id = (id_it != group->userData.end()) &&
@@ -1708,8 +1764,100 @@ void Mob3DRenderer::sync(const gameplay::MobsAndLairsSystem& sys,
     const bool needs_build = (sig_it == group->userData.end()) ||
                              (std::abs(sig_it->second - static_cast<double>(signature)) > 0.5) ||
                              !same_id || group->children.empty();
+    LairGlbRefs& refs = lair_glb_refs_[i];
     if (needs_build) {
-      populateLairNest(*group, lair.primary_kind, lair.secondary_kind);
+      refs = LairGlbRefs{};
+      if (use_lair_glb) {
+        group->clear();
+        fs::gltf::BuiltHierarchy cloned = fs::gltf::cloneHierarchy(
+            lair_glb_template_, [](const std::string&) { return true; });
+        if (cloned.root) {
+          group->add(cloned.root);
+          refs.uses_glb = true;
+          if (auto it = cloned.nodes.find("lair_core"); it != cloned.nodes.end() && it->second) {
+            refs.core_group = it->second;
+            refs.core_base_y = refs.core_group->position.y;
+          }
+          if (auto it = cloned.nodes.find("lair_ribs"); it != cloned.nodes.end() && it->second) {
+            refs.ribs_group = it->second;
+          }
+          if (auto it = cloned.nodes.find("lair_tendrils"); it != cloned.nodes.end() && it->second) {
+            refs.tendrils_group = it->second;
+          }
+
+          // Iteratively collect cloned GLB materials by subtree role for live color tinting.
+          struct LairWalk {
+            const fs::Object3D* obj = nullptr;
+            bool in_core = false;
+            bool in_tendrils = false;
+          };
+          const fs::Object3D* core_ptr = refs.core_group.get();
+          const fs::Object3D* tendril_ptr = refs.tendrils_group.get();
+          std::vector<LairWalk> stack;
+          stack.push_back(LairWalk{cloned.root.get(), false, false});
+          auto append_unique = [](std::vector<std::shared_ptr<fs::Material>>& dst,
+                                  const std::shared_ptr<fs::Material>& mat) {
+            for (const auto& existing : dst) {
+              if (existing.get() == mat.get()) {
+                return;
+              }
+            }
+            dst.push_back(mat);
+          };
+          while (!stack.empty()) {
+            const LairWalk cur = stack.back();
+            stack.pop_back();
+            if (cur.obj == nullptr) {
+              continue;
+            }
+            const bool next_core = cur.in_core || (cur.obj == core_ptr);
+            const bool next_tendrils = cur.in_tendrils || (cur.obj == tendril_ptr);
+            if (cur.obj->isMesh()) {
+              if (const auto* mesh = dynamic_cast<const fs::Mesh*>(cur.obj);
+                  mesh != nullptr && mesh->material) {
+                if (next_core) {
+                  append_unique(refs.core_materials, mesh->material);
+                } else if (next_tendrils) {
+                  append_unique(refs.tendril_materials, mesh->material);
+                } else if (mesh->material->emissiveMap != nullptr) {
+                  append_unique(refs.biomass_materials, mesh->material);
+                }
+              }
+            }
+            for (const auto& child : cur.obj->children) {
+              if (child) {
+                stack.push_back(LairWalk{child.get(), next_core, next_tendrils});
+              }
+            }
+          }
+
+          const std::uint32_t core_hex = lairCoreHex(lair.primary_kind);
+          const std::uint32_t mix_hex = dimHex(rigGlowHex(lair.secondary_kind), 0.92);
+          const std::uint32_t vein_hex = dimHex(core_hex, 0.72);
+          for (const auto& mat : refs.core_materials) {
+            if (mat) {
+              mat->color.setHex(core_hex);
+              mat->emissive.setHex(core_hex);
+            }
+          }
+          for (const auto& mat : refs.tendril_materials) {
+            if (mat) {
+              mat->color.setHex(mix_hex);
+              mat->emissive.setHex(mix_hex);
+            }
+          }
+          for (const auto& mat : refs.biomass_materials) {
+            if (mat) {
+              mat->emissive.setHex(vein_hex);
+            }
+          }
+          group->userData["uses_glb"] = 1.0;
+        }
+      }
+      if (!refs.uses_glb) {
+        populateLairNest(*group, lair.primary_kind, lair.secondary_kind);
+        group->userData["uses_glb"] = 0.0;
+      }
       group->userData["lair_sig"] = static_cast<double>(signature);
       group->userData["lair_id"] = static_cast<double>(lair.lair_id);
       group->userData["collapse"] = lair.destroyed ? 1.0 : 0.0;
@@ -1729,31 +1877,66 @@ void Mob3DRenderer::sync(const gameplay::MobsAndLairsSystem& sys,
 
     const double breathe = pulseWave(now, 1.9, static_cast<double>(i) * 1.7);
     group->position.set(lp.x, lp.y, lp.z);
-    group->rotation.set(0.0, now * 0.18 + static_cast<double>(i) * 1.1, 0.0);
-    group->scale.set(1.0 + 0.02 * breathe, std::max(0.04, alive_scale), 1.0 + 0.02 * breathe);
     group->visible = (alive_scale > 0.06);
     group->userData["destroyed"] = lair.destroyed ? 1.0 : 0.0;
 
-    if (group->children.size() >= 4u) {
-      if (auto core = group->children[1]) {
-        const double core_pulse = 0.80 + 0.35 * breathe;
-        core->scale.set(core_pulse, core_pulse * 1.05, core_pulse);
-        core->rotation.set(0.0, now * 0.9, 0.12 * std::sin(now * 1.3));
-        if (core->isMesh()) {
-          if (auto* core_mesh = dynamic_cast<fs::Mesh*>(core.get());
-              core_mesh != nullptr && core_mesh->material) {
-            core_mesh->material->opacity = (0.55 + 0.40 * breathe) * std::max(0.15, alive_scale);
-            core_mesh->material->emissiveIntensity = 1.4 + 2.0 * breathe;
-          }
+    if (refs.uses_glb) {
+      // Keep shattered concrete & root crater firmly anchored in the floor.
+      group->rotation.set(0.0, static_cast<double>(i) * 2.1, 0.0);
+      group->scale.set(1.0 + 0.015 * breathe, std::max(0.04, alive_scale), 1.0 + 0.015 * breathe);
+
+      if (refs.core_group) {
+        const double cs = 0.92 + 0.16 * breathe;
+        refs.core_group->position.y =
+            refs.core_base_y + 0.08 * std::sin(now * 2.1 + static_cast<double>(i));
+        refs.core_group->scale.set(cs, cs * 1.05, cs);
+        refs.core_group->rotation.set(0.07 * std::sin(now * 1.1), now * 0.85,
+                                      0.07 * std::cos(now * 1.3));
+      }
+      if (refs.ribs_group) {
+        const double rs = 0.97 + 0.06 * breathe;
+        refs.ribs_group->scale.set(rs, 1.0 + 0.04 * breathe, rs);
+      }
+      const double glow_damp = std::max(0.15, alive_scale);
+      for (const auto& mat : refs.core_materials) {
+        if (mat) {
+          mat->emissiveIntensity = (1.35 + 1.85 * breathe) * glow_damp;
         }
       }
-      if (auto ribs = group->children[2]) {
-        ribs->rotation.set(0.0, -now * 0.35, 0.0);
-        const double rib_scale = 0.94 + 0.10 * breathe;
-        ribs->scale.set(rib_scale, 1.0 + 0.06 * breathe, rib_scale);
+      for (const auto& mat : refs.tendril_materials) {
+        if (mat) {
+          mat->emissiveIntensity = (0.95 + 1.15 * breathe) * glow_damp;
+        }
       }
-      if (auto tendrils = group->children[3]) {
-        tendrils->rotation.set(0.0, now * 0.55, 0.05 * std::sin(now * 1.7));
+      for (const auto& mat : refs.biomass_materials) {
+        if (mat) {
+          mat->emissiveIntensity = (0.45 + 0.50 * breathe) * glow_damp;
+        }
+      }
+    } else {
+      group->rotation.set(0.0, now * 0.18 + static_cast<double>(i) * 1.1, 0.0);
+      group->scale.set(1.0 + 0.02 * breathe, std::max(0.04, alive_scale), 1.0 + 0.02 * breathe);
+      if (group->children.size() >= 4u) {
+        if (auto core = group->children[1]) {
+          const double core_pulse = 0.80 + 0.35 * breathe;
+          core->scale.set(core_pulse, core_pulse * 1.05, core_pulse);
+          core->rotation.set(0.0, now * 0.9, 0.12 * std::sin(now * 1.3));
+          if (core->isMesh()) {
+            if (auto* core_mesh = dynamic_cast<fs::Mesh*>(core.get());
+                core_mesh != nullptr && core_mesh->material) {
+              core_mesh->material->opacity = (0.55 + 0.40 * breathe) * std::max(0.15, alive_scale);
+              core_mesh->material->emissiveIntensity = 1.4 + 2.0 * breathe;
+            }
+          }
+        }
+        if (auto ribs = group->children[2]) {
+          ribs->rotation.set(0.0, -now * 0.35, 0.0);
+          const double rib_scale = 0.94 + 0.10 * breathe;
+          ribs->scale.set(rib_scale, 1.0 + 0.06 * breathe, rib_scale);
+        }
+        if (auto tendrils = group->children[3]) {
+          tendrils->rotation.set(0.0, now * 0.55, 0.05 * std::sin(now * 1.7));
+        }
       }
     }
   }

@@ -513,19 +513,22 @@ void testSculptedMobGlbHotSwap() {
   fx.build();
   const std::string mobs_dir = std::string(SH_SOURCE_DIR) + "/assets/models/mobs";
   const std::size_t loaded = fx.pe_scene.loadMobModelsFromDir(mobs_dir);
-  assert(loaded >= 2u);
+  assert(loaded >= 3u);
   assert(fx.pe_scene.mob_renderer.hasMobGlb(MobKind::AcidHusk));
   assert(fx.pe_scene.mob_renderer.hasMobGlb(MobKind::GravBehemoth));
+  assert(fx.pe_scene.mob_renderer.hasLairGlb());
 
   const auto lights_before = collectLights(*fx.pe_scene.scene);
   MobsAndLairsSystem mobs;
   mobs.clear();
   mobs.spawnMob(MobKind::AcidHusk, {4.0, 0.0, -8.0}, 0u);
   mobs.spawnMob(MobKind::GravBehemoth, {-4.0, 0.0, -12.0}, 0u);
+  mobs.addLair(Vec3{0.0, 0.0, -16.0}, MobKind::AcidHusk, MobKind::VoltPack, "SCULPTED NEST");
   fx.pe_scene.syncMobsAndLairs(mobs, false, 1.0, kFixedDt);
   fx.pe_scene.syncMobsAndLairs(mobs, true, 1.25, kFixedDt);
 
   assert(fx.pe_scene.mob_renderer.activeMobRigCount() == 2u);
+  assert(fx.pe_scene.mob_renderer.lairMeshCount() >= 1u);
   assert(collectLights(*fx.pe_scene.scene) == lights_before);
   const fs::Object3D* mob_root = fx.mobRoot();
   assert(mob_root != nullptr);
@@ -554,7 +557,23 @@ void testSculptedMobGlbHotSwap() {
   });
   assert(boss_live_glow);
 
-  std::printf("[PASS] Test 6: sculpted acid_husk.glb + grav_behemoth.glb loaded, articulated, and hot-swapped cleanly (0 lights added)\n");
+  // Verify sculpted Anomaly Lair GLB hot-swaps cleanly with dynamic per-lair tinting.
+  const fs::Object3D* lair_node = findChildNamed(*mob_root, "mob_lair_nest_0");
+  assert(lair_node != nullptr);
+  const auto lair_glb_flag = lair_node->userData.find("uses_glb");
+  assert(lair_glb_flag != lair_node->userData.end() && lair_glb_flag->second > 0.5);
+  assert(countMeshes(*lair_node) >= 5u);
+  assert(finiteTransforms(*lair_node));
+  bool lair_live_glow = false;
+  forEachMaterial(*lair_node, [&lair_live_glow](const fs::Mesh&, const fs::Material& material) {
+    if ((material.emissive.r + material.emissive.g + material.emissive.b) > 0.25 &&
+        material.emissiveIntensity > 0.5) {
+      lair_live_glow = true;
+    }
+  });
+  assert(lair_live_glow);
+
+  std::printf("[PASS] Test 6: sculpted acid_husk.glb + grav_behemoth.glb + anomaly_lair.glb loaded and hot-swapped cleanly (0 lights added)\n");
 }
 
 #else

@@ -45,10 +45,19 @@ class Mob3DRenderer {
                            const fs::Bytes& glb_bytes,
                            std::string* why = nullptr);
 
-  /** Native helper loading any present `<kind>.glb` files from `assets/models/mobs/`. */
+  /** Native helper loading any present `<kind>.glb` and `anomaly_lair.glb` files from `assets/models/mobs/`. */
   std::size_t loadMobModelsFromDir(const std::string& mobs_dir);
 
   [[nodiscard]] bool hasMobGlb(gameplay::MobKind kind) const noexcept;
+
+  /**
+   * Registers an articulated `.glb` 3D model for destructible Anomaly Lairs
+   * (preserving `lair_mound`, `lair_ribs`, `lair_core`, and `lair_tendrils` pivots).
+   */
+  bool registerLairGlbBytes(const fs::Bytes& glb_bytes,
+                            std::string* why = nullptr);
+
+  [[nodiscard]] bool hasLairGlb() const noexcept;
 
   void sync(const gameplay::MobsAndLairsSystem& sys,
             bool thermal_active,
@@ -97,11 +106,24 @@ class Mob3DRenderer {
     std::vector<GlbMaterialSlot> glb_materials;
   };
 
+  struct LairGlbRefs {
+    bool uses_glb = false;
+    std::shared_ptr<fs::Group> core_group;
+    std::shared_ptr<fs::Group> ribs_group;
+    std::shared_ptr<fs::Group> tendrils_group;
+    double core_base_y = 1.38;
+    std::vector<std::shared_ptr<fs::Material>> core_materials;
+    std::vector<std::shared_ptr<fs::Material>> tendril_materials;
+    std::vector<std::shared_ptr<fs::Material>> biomass_materials;
+  };
+
   std::shared_ptr<fs::Scene> scene_;
   std::shared_ptr<fs::Group> root_;
   std::unordered_map<std::uint8_t, fs::gltf::BuiltHierarchy> glb_templates_;
+  fs::gltf::BuiltHierarchy lair_glb_template_;
   std::unordered_map<std::uint32_t, MobVisualRig> mob_rigs_;
   std::vector<std::shared_ptr<fs::Group>> lair_groups_;
+  std::vector<LairGlbRefs> lair_glb_refs_;
   std::vector<std::shared_ptr<fs::Mesh>> debris_meshes_;
   std::vector<std::shared_ptr<fs::Mesh>> acid_glob_meshes_;
   std::vector<std::shared_ptr<fs::Mesh>> acid_pool_meshes_;

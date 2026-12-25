@@ -1628,26 +1628,35 @@ struct WebShooterApp {
         fs::plat::warn("[shooter_web] bolt rifle GLB parse failed: " + why);
       }
     } else if (target_kind == 2) {
-      shooter::gameplay::MobKind mob_kind = shooter::gameplay::MobKind::AcidHusk;
-      if (key == "grav_behemoth") {
-        mob_kind = shooter::gameplay::MobKind::GravBehemoth;
-      } else if (key == "volt_pack") {
-        mob_kind = shooter::gameplay::MobKind::VoltPack;
-      } else if (key == "kinetic") {
-        mob_kind = shooter::gameplay::MobKind::Kinetic;
-      } else if (key == "psy_weaver") {
-        mob_kind = shooter::gameplay::MobKind::PsyWeaver;
-      } else if (key == "aegis_breacher") {
-        mob_kind = shooter::gameplay::MobKind::AegisBreacher;
-      } else if (key == "phantom") {
-        mob_kind = shooter::gameplay::MobKind::Phantom;
-      }
       std::string why;
-      if (pe_scene.registerMobGlbBytes(mob_kind, resp.body, &why)) {
-        fs::plat::log("[shooter_web] loaded sculpted mob GLB " + key +
-                      " bytes=" + std::to_string(resp.body.size()));
+      if (key == "anomaly_lair") {
+        if (pe_scene.registerLairGlbBytes(resp.body, &why)) {
+          fs::plat::log("[shooter_web] loaded sculpted lair GLB " + key +
+                        " bytes=" + std::to_string(resp.body.size()));
+        } else {
+          fs::plat::warn("[shooter_web] lair GLB parse failed (" + key + "): " + why);
+        }
       } else {
-        fs::plat::warn("[shooter_web] mob GLB parse failed (" + key + "): " + why);
+        shooter::gameplay::MobKind mob_kind = shooter::gameplay::MobKind::AcidHusk;
+        if (key == "grav_behemoth") {
+          mob_kind = shooter::gameplay::MobKind::GravBehemoth;
+        } else if (key == "volt_pack") {
+          mob_kind = shooter::gameplay::MobKind::VoltPack;
+        } else if (key == "kinetic") {
+          mob_kind = shooter::gameplay::MobKind::Kinetic;
+        } else if (key == "psy_weaver") {
+          mob_kind = shooter::gameplay::MobKind::PsyWeaver;
+        } else if (key == "aegis_breacher") {
+          mob_kind = shooter::gameplay::MobKind::AegisBreacher;
+        } else if (key == "phantom") {
+          mob_kind = shooter::gameplay::MobKind::Phantom;
+        }
+        if (pe_scene.registerMobGlbBytes(mob_kind, resp.body, &why)) {
+          fs::plat::log("[shooter_web] loaded sculpted mob GLB " + key +
+                        " bytes=" + std::to_string(resp.body.size()));
+        } else {
+          fs::plat::warn("[shooter_web] mob GLB parse failed (" + key + "): " + why);
+        }
       }
     } else {
       if (pe_scene.registerPropGlbBytes(key, resp.body)) {
@@ -2197,6 +2206,7 @@ struct WebShooterApp {
     loadGlbAssetCoroutine("assets/models/binoculars.glb", 1, "binoculars").detach();
     loadGlbAssetCoroutine("assets/models/mobs/acid_husk.glb", 2, "acid_husk").detach();
     loadGlbAssetCoroutine("assets/models/mobs/grav_behemoth.glb", 2, "grav_behemoth").detach();
+    loadGlbAssetCoroutine("assets/models/mobs/anomaly_lair.glb", 2, "anomaly_lair").detach();
 
     // 3. Poly Haven CC0 world surface textures.
     loadTextureAssetCoroutine("assets/textures/concrete_floor.jpg", "concrete_floor", 6.0, 6.0).detach();

@@ -303,7 +303,11 @@ struct ShooterPeScene {
                            const fs::Bytes& glb_bytes,
                            std::string* why = nullptr);
 
-  /** Step 16: Native helper loading any `.glb` mob models present in `assets/models/mobs/`. */
+  /** Step 16: Registers an articulated `.glb` model for destructible Anomaly Lairs (hot-swaps live nests). */
+  bool registerLairGlbBytes(const fs::Bytes& glb_bytes,
+                            std::string* why = nullptr);
+
+  /** Step 16: Native helper loading any `.glb` mob/lair models present in `assets/models/mobs/`. */
   std::size_t loadMobModelsFromDir(const std::string& mobs_dir);
 
   /** Step 16: Synchronizes all 7 3D mob rigs, lairs, projectiles, acid pools, beams & shockwaves. */
