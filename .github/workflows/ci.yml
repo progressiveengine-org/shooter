@@ -64,6 +64,7 @@ jobs:
           test -s build-web/site/assets/models/mobs/grav_behemoth.glb
           test -s build-web/site/assets/models/mobs/kinetic.glb
           test -s build-web/site/assets/models/mobs/psy_weaver.glb
+          test -s build-web/site/assets/models/mobs/volt_pack.glb
           test -s build-web/site/assets/models/mobs/anomaly_lair.glb
           test -s build-web/site/assets/textures/concrete_floor.jpg
           test -s build-web/site/assets/icons/bolt_action_rifle_7_62.png

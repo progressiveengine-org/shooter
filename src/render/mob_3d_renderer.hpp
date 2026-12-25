@@ -101,6 +101,8 @@ class Mob3DRenderer {
     std::shared_ptr<fs::Group> glb_weakpoint_group;
     std::shared_ptr<fs::Group> glb_halo_group;
     std::shared_ptr<fs::Group> glb_shard3_group;
+    std::shared_ptr<fs::Group> glb_leg_rl;
+    std::shared_ptr<fs::Group> glb_leg_rr;
     double glb_halo_base_y = 3.10;
     std::shared_ptr<fs::Mesh> shield_or_aura;
     std::vector<std::shared_ptr<fs::Material>> cloak_materials;

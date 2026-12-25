@@ -1119,6 +1119,12 @@ Mob3DRenderer::MobVisualRig Mob3DRenderer::buildMobRig(gameplay::MobKind kind) {
       if (auto it = cloned.nodes.find("orbit_shard_c"); it != cloned.nodes.end() && it->second) {
         rig.glb_shard3_group = it->second;
       }
+      if (auto it = cloned.nodes.find("leg_rl"); it != cloned.nodes.end() && it->second) {
+        rig.glb_leg_rl = it->second;
+      }
+      if (auto it = cloned.nodes.find("leg_rr"); it != cloned.nodes.end() && it->second) {
+        rig.glb_leg_rr = it->second;
+      }
 
       // Snapshot every cloned GLB material's authored emissive baseline so live
       // hit-flash and boss-phase shifts never zero out baked emissive maps.
@@ -1179,6 +1185,13 @@ Mob3DRenderer::MobVisualRig Mob3DRenderer::buildMobRig(gameplay::MobKind kind) {
         rig.shield_or_aura = fs::make<fs::Mesh>(
             torusG(0.76, 0.045, 0.0, 0.0, 0.0, true, 8, 22), aura_mat);
         rig.shield_or_aura->name = "acid_husk_toxic_aura";
+        rig.shield_or_aura->frustumCulled = false;
+        rig.body->add(rig.shield_or_aura);
+      } else if (kind == gameplay::MobKind::VoltPack) {
+        auto aura_mat = glowMat(0x38bdf8u, "volt_pack_emp_aura_mat", 0.24, 1.2);
+        rig.shield_or_aura = fs::make<fs::Mesh>(
+            torusG(0.46, 0.022, 0.0, 0.0, 0.0, true, 6, 26), aura_mat);
+        rig.shield_or_aura->name = "volt_pack_emp_aura";
         rig.shield_or_aura->frustumCulled = false;
         rig.body->add(rig.shield_or_aura);
       }
@@ -1540,18 +1553,48 @@ void Mob3DRenderer::sync(const gameplay::MobsAndLairsSystem& sys,
         break;
       }
       case gameplay::MobKind::VoltPack: {
-        // Four-beat gallop: front pair and rear pair counter-swing.
-        const double gallop = std::sin(phase * 1.65);
+        // Four-beat predator gallop: independent front & rear legs on sculpted GLB,
+        // or paired front/rear pivots on the procedural fallback.
+        const double g_phase = phase * 1.75;
+        const double gallop = std::sin(g_phase);
         const double gallop_rear = std::sin(phase * 1.65 + 1.05);
-        rig.body->position.set(0.0, 0.045 * std::abs(std::sin(phase * 1.65)),
-                               0.02 * std::sin(phase * 1.65));
-        rig.body->rotation.set(-0.07 * gallop, 0.03 * std::sin(now * 1.7), 0.04 * std::sin(phase * 0.8));
-        rig.limb_l->rotation.set(gallop * 0.72, 0.05 * std::sin(now * 2.4), 0.0);
-        rig.limb_r->rotation.set(-gallop_rear * 0.78, -0.05 * std::sin(now * 2.4), 0.0);
-        rig.limb_l->position.set(0.17, 0.52, -0.24);
-        rig.limb_r->position.set(0.17, 0.52, 0.22);
-
         const double spark = pulseWave(now, attacking ? 11.0 : 6.0, phase);
+        if (rig.uses_glb) {
+          rig.body->position.set(0.0, 0.042 * std::abs(gallop), 0.018 * gallop);
+          rig.body->rotation.set(-0.075 * gallop, 0.028 * std::sin(now * 1.7),
+                                 0.035 * std::sin(phase * 0.85));
+          // Preserve glTF shoulder/hip pivots; drive asymmetric 4-beat gallop stride.
+          rig.limb_l->rotation.set(std::sin(g_phase) * 0.68, 0.0, 0.0);
+          rig.limb_r->rotation.set(std::sin(g_phase + 0.55) * 0.68, 0.0, 0.0);
+          if (rig.glb_leg_rl) {
+            rig.glb_leg_rl->rotation.set(std::sin(g_phase + kPi) * 0.72, 0.0, 0.0);
+          }
+          if (rig.glb_leg_rr) {
+            rig.glb_leg_rr->rotation.set(std::sin(g_phase + kPi + 0.54) * 0.72, 0.0, 0.0);
+          }
+          if (rig.glb_weakpoint_group) {
+            const double sx = 0.96 + 0.12 * spark;
+            const double sy = 0.92 + 0.24 * spark;
+            rig.glb_weakpoint_group->scale.set(sx, sy, sx);
+          }
+          for (const auto& slot : rig.glb_materials) {
+            if (slot.material && slot.is_weakpoint) {
+              slot.material->emissiveIntensity =
+                  slot.base_intensity * (0.90 + 1.25 * spark) + flash * 0.85;
+            }
+          }
+        } else {
+          const double gallop_proc = std::sin(phase * 1.65);
+          rig.body->position.set(0.0, 0.045 * std::abs(gallop_proc),
+                                 0.02 * gallop_proc);
+          rig.body->rotation.set(-0.07 * gallop_proc, 0.03 * std::sin(now * 1.7),
+                                 0.04 * std::sin(phase * 0.8));
+          rig.limb_l->rotation.set(gallop_proc * 0.72, 0.05 * std::sin(now * 2.4), 0.0);
+          rig.limb_r->rotation.set(-gallop_rear * 0.78, -0.05 * std::sin(now * 2.4), 0.0);
+          rig.limb_l->position.set(0.17, 0.52, -0.24);
+          rig.limb_r->position.set(0.17, 0.52, 0.22);
+        }
+
         if (rig.weakpoint_glow && rig.weakpoint_glow->material) {
           rig.weakpoint_glow->material->color.setHex(0x38bdf8u);
           rig.weakpoint_glow->material->emissive.setHex(0x38bdf8u);
