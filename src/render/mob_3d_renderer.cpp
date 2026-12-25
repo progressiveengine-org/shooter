@@ -1667,14 +1667,36 @@ void Mob3DRenderer::sync(const gameplay::MobsAndLairsSystem& sys,
       }
       case gameplay::MobKind::AegisBreacher: {
         const double march = std::sin(phase);
-        rig.body->position.set(0.0, 0.02 * std::abs(march), 0.0);
-        rig.body->rotation.set(0.03, 0.02 * std::sin(now * 0.6), 0.02 * march);
-        rig.limb_l->rotation.set(-0.18 + 0.06 * march, 0.08, 0.05);
-        rig.limb_r->rotation.set(-0.18 - 0.06 * march, -0.08, -0.05);
-        rig.limb_l->position.set(0.31, 1.42, 0.0);
-        rig.limb_r->position.set(-0.31, 1.42, 0.0);
+        if (rig.uses_glb) {
+          rig.body->position.set(0.0, 0.025 * std::abs(march), 0.0);
+          rig.body->rotation.set(0.025, 0.018 * std::sin(now * 0.6), 0.022 * march);
+          // Preserve authored glTF shoulder and hip pivots; drive rotation only.
+          rig.limb_l->rotation.set(0.04 * march, 0.02, 0.015);
+          rig.limb_r->rotation.set(-0.05 * march + (attacking ? -0.10 : 0.0), -0.02, -0.015);
+          if (rig.glb_leg_rl) {
+            rig.glb_leg_rl->rotation.set(0.32 * march, 0.0, 0.0);
+          }
+          if (rig.glb_leg_rr) {
+            rig.glb_leg_rr->rotation.set(-0.32 * march, 0.0, 0.0);
+          }
+        } else {
+          rig.body->position.set(0.0, 0.02 * std::abs(march), 0.0);
+          rig.body->rotation.set(0.03, 0.02 * std::sin(now * 0.6), 0.02 * march);
+          rig.limb_l->rotation.set(-0.18 + 0.06 * march, 0.08, 0.05);
+          rig.limb_r->rotation.set(-0.18 - 0.06 * march, -0.08, -0.05);
+          rig.limb_l->position.set(0.31, 1.42, 0.0);
+          rig.limb_r->position.set(-0.31, 1.42, 0.0);
+        }
 
         const double visor_pulse = 0.8 + 0.2 * pulseWave(now, 3.0, phase);
+        if (rig.uses_glb) {
+          for (const auto& slot : rig.glb_materials) {
+            if (slot.material && slot.is_weakpoint) {
+              slot.material->emissiveIntensity =
+                  slot.base_intensity * (0.90 + 0.65 * visor_pulse) + flash * 0.85;
+            }
+          }
+        }
         if (rig.weakpoint_glow && rig.weakpoint_glow->material) {
           rig.weakpoint_glow->material->color.setHex(0x67e8f9u);
           rig.weakpoint_glow->material->emissive.setHex(0x67e8f9u);
@@ -1684,19 +1706,35 @@ void Mob3DRenderer::sync(const gameplay::MobsAndLairsSystem& sys,
           rig.weakpoint_glow->scale.set(1.0, 1.0, 1.0);
           rig.weakpoint_glow->rotation.set(0.0, 0.0, 0.0);
         }
-        // Bright strobing lamp bar across the top of the shield.
+        // Bright strobing lamp bar across the top of the shield (procedural or GLB).
         if (rig.body) {
           if (fs::Object3D* strobe_obj = rig.body->getObjectByName("aegis_breacher_strobe_bar");
               strobe_obj != nullptr) {
-            if (auto* strobe = dynamic_cast<fs::Mesh*>(strobe_obj); strobe != nullptr &&
-                                                                  strobe->material) {
-              const double period = attacking ? 0.42 : 1.60;
-              const double phase_t = std::fmod(now + static_cast<double>(mob.mob_id) * 0.13, period);
-              const double on = (phase_t < period * 0.24) ? 1.0 : 0.06;
-              strobe->material->opacity = on;
-              strobe->material->emissiveIntensity = 1.0 + 3.4 * on;
-              strobe->material->color.setHex(on > 0.5 ? 0xffffffu : 0x9fd8e6u);
-              strobe->material->emissive.setHex(on > 0.5 ? 0xffffffu : 0x9fd8e6u);
+            const double period = attacking ? 0.42 : 1.60;
+            const double phase_t = std::fmod(now + static_cast<double>(mob.mob_id) * 0.13, period);
+            const double on = (phase_t < period * 0.24) ? 1.0 : 0.06;
+            std::vector<fs::Object3D*> strobe_stack;
+            strobe_stack.push_back(strobe_obj);
+            while (!strobe_stack.empty()) {
+              fs::Object3D* cur = strobe_stack.back();
+              strobe_stack.pop_back();
+              if (cur == nullptr) {
+                continue;
+              }
+              if (auto* strobe = dynamic_cast<fs::Mesh*>(cur);
+                  strobe != nullptr && strobe->material) {
+                if (!rig.uses_glb) {
+                  strobe->material->opacity = on;
+                }
+                strobe->material->emissiveIntensity = 0.85 + 3.4 * on;
+                strobe->material->color.setHex(on > 0.5 ? 0xffffffu : 0x9fd8e6u);
+                strobe->material->emissive.setHex(on > 0.5 ? 0xffffffu : 0x9fd8e6u);
+              }
+              for (const auto& ch : cur->children) {
+                if (ch) {
+                  strobe_stack.push_back(ch.get());
+                }
+              }
             }
           }
         }

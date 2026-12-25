@@ -513,12 +513,13 @@ void testSculptedMobGlbHotSwap() {
   fx.build();
   const std::string mobs_dir = std::string(SH_SOURCE_DIR) + "/assets/models/mobs";
   const std::size_t loaded = fx.pe_scene.loadMobModelsFromDir(mobs_dir);
-  assert(loaded >= 6u);
+  assert(loaded >= 7u);
   assert(fx.pe_scene.mob_renderer.hasMobGlb(MobKind::AcidHusk));
   assert(fx.pe_scene.mob_renderer.hasMobGlb(MobKind::GravBehemoth));
   assert(fx.pe_scene.mob_renderer.hasMobGlb(MobKind::Kinetic));
   assert(fx.pe_scene.mob_renderer.hasMobGlb(MobKind::PsyWeaver));
   assert(fx.pe_scene.mob_renderer.hasMobGlb(MobKind::VoltPack));
+  assert(fx.pe_scene.mob_renderer.hasMobGlb(MobKind::AegisBreacher));
   assert(fx.pe_scene.mob_renderer.hasLairGlb());
 
   const auto lights_before = collectLights(*fx.pe_scene.scene);
@@ -529,11 +530,12 @@ void testSculptedMobGlbHotSwap() {
   mobs.spawnMob(MobKind::Kinetic, {0.0, 0.0, -10.0}, 0u);
   mobs.spawnMob(MobKind::PsyWeaver, {2.5, 0.0, -14.0}, 0u);
   mobs.spawnMob(MobKind::VoltPack, {-2.5, 0.0, -9.0}, 0u);
+  mobs.spawnMob(MobKind::AegisBreacher, {3.5, 0.0, -11.0}, 0u);
   mobs.addLair(Vec3{0.0, 0.0, -16.0}, MobKind::AcidHusk, MobKind::VoltPack, "SCULPTED NEST");
   fx.pe_scene.syncMobsAndLairs(mobs, false, 1.0, kFixedDt);
   fx.pe_scene.syncMobsAndLairs(mobs, true, 1.25, kFixedDt);
 
-  assert(fx.pe_scene.mob_renderer.activeMobRigCount() == 5u);
+  assert(fx.pe_scene.mob_renderer.activeMobRigCount() == 6u);
   assert(fx.pe_scene.mob_renderer.lairMeshCount() >= 1u);
   assert(collectLights(*fx.pe_scene.scene) == lights_before);
   const fs::Object3D* mob_root = fx.mobRoot();
@@ -611,6 +613,22 @@ void testSculptedMobGlbHotSwap() {
   });
   assert(volt_live_glow);
 
+  // Verify sculpted AegisBreacher GLB hot-swaps with armored shield, visor slit and strobe bar.
+  const fs::Object3D* aegis_rig = findChildNamed(*mob_root, "mob_rig_aegis_breacher");
+  assert(aegis_rig != nullptr);
+  const auto aegis_glb_flag = aegis_rig->userData.find("uses_glb");
+  assert(aegis_glb_flag != aegis_rig->userData.end() && aegis_glb_flag->second > 0.5);
+  assert(countMeshes(*aegis_rig) >= 10u);
+  assert(finiteTransforms(*aegis_rig));
+  bool aegis_live_glow = false;
+  forEachMaterial(*aegis_rig, [&aegis_live_glow](const fs::Mesh&, const fs::Material& material) {
+    if ((material.emissive.r + material.emissive.g + material.emissive.b) > 0.25 &&
+        material.emissiveIntensity > 0.5) {
+      aegis_live_glow = true;
+    }
+  });
+  assert(aegis_live_glow);
+
   // Verify sculpted Anomaly Lair GLB hot-swaps cleanly with dynamic per-lair tinting.
   const fs::Object3D* lair_node = findChildNamed(*mob_root, "mob_lair_nest_0");
   assert(lair_node != nullptr);
@@ -627,7 +645,7 @@ void testSculptedMobGlbHotSwap() {
   });
   assert(lair_live_glow);
 
-  std::printf("[PASS] Test 6: sculpted acid_husk + grav_behemoth + kinetic + psy_weaver + volt_pack + anomaly_lair GLBs loaded and hot-swapped cleanly (0 lights added)\n");
+  std::printf("[PASS] Test 6: sculpted acid_husk + grav_behemoth + kinetic + psy_weaver + volt_pack + aegis_breacher + anomaly_lair GLBs loaded and hot-swapped cleanly (0 lights added)\n");
 }
 
 #else
