@@ -262,6 +262,10 @@ void testOnlineRaidUxSystem() {
          "4v4 DOMINATION");
   assert(std::string(onlineMatchModeName(OnlineMatchMode::SniperDuel)) ==
          "SNIPER DUEL");
+  assert(std::string(onlineMatchModeName(OnlineMatchMode::LairPurge)) ==
+         "LAIR PURGE");
+  assert(std::string(onlineMatchModeSummary(OnlineMatchMode::LairPurge)) ==
+         "Destroy all anomalous mob lairs and eliminate the Grav-Behemoth");
   assert(onlineMatchModeSummary(OnlineMatchMode::CoopRaid)[0] != '\0');
   assert(onlineMatchModeSummary(OnlineMatchMode::SniperDuel)[0] != '\0');
 
@@ -272,9 +276,12 @@ void testOnlineRaidUxSystem() {
   assert(std::string(tacticalRadioPingLabel(TacticalRadioPingKind::NeedHelp)) ==
          "NEED HELP");
 
-  // Mode cycling.
+  // Mode cycling across all 5 modes.
   assert(ux.cycleMatchMode() == "4v4 DOMINATION");
   assert(ux.cycleMatchMode() == "SNIPER DUEL");
+  assert(ux.cycleMatchMode() == "LAIR PURGE");
+  assert(ux.lobby().selected_mode == OnlineMatchMode::LairPurge);
+  assert(ux.lobby().max_players == 4);
   assert(ux.cycleMatchMode() == "CO-OP RAID");
   assert(ux.cycleMatchMode() == "PvPvE EXTRACTION");
   assert(ux.selectMatchMode(OnlineMatchMode::CoopRaid) == "CO-OP RAID");

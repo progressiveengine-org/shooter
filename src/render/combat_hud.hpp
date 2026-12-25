@@ -186,10 +186,23 @@ struct HudRadioPingMarker {
   int kind = 0;  // 0=Enemy, 1=Sniper, 2=Breach, 3=Extract, 4=NeedHelp
 };
 
+struct HudBestiaryRow {
+  std::string name;
+  std::string ability_summary;
+  std::string weakpoint_hint;
+  std::string counterplay_hint;
+  std::string trophy_name;
+  std::uint32_t trophy_credits = 180;
+  std::uint32_t kills = 0;
+  std::uint16_t trophy_count = 0;
+  bool discovered = false;
+  bool scanned = false;
+};
+
 struct LobbyScoreboardLayout {
   HudRect panel{};
   HudRect btn_close{};
-  HudRect btn_mode[4]{};
+  HudRect btn_mode[5]{};
   HudRect btn_ping[5]{};
 };
 
@@ -211,6 +224,8 @@ struct DevPanelLayout {
   HudRect btn_mount_back_right{};
   HudRect btn_mount_pack_side{};
   HudRect btn_mount_chest{};
+  HudRect btn_spawn_mob{};
+  HudRect btn_spawn_boss{};
 };
 
 /** Computes exact pixel-aligned hit rects for the clickable Developer Sandbox panel (`F1`). */
@@ -251,11 +266,13 @@ struct InventoryModalLayout {
   HudRect tab_quests{};
   HudRect tab_hideout{};
   HudRect tab_market{};
+  HudRect tab_bestiary{};
   HudRect close_button{};
   HudRect btn_clean_weapon{};
   HudRect btn_repair_weapon{};
   HudRect btn_insure_gear{};
   HudRect btn_send_parcel{};
+  HudRect btn_sell_trophies{};
   HudRect grid_cells[20]{};  // 5x4 backpack/stash/trader/mail grid
 };
 
@@ -464,6 +481,23 @@ struct CombatHudState {
   std::string lobby_room_code = "PE-4812";
   std::vector<HudScoreboardRow> scoreboard_rows;
   std::vector<HudRadioPingMarker> radio_ping_markers;
+
+  // Step 16: Unique-Ability Mobs, Boss Health Bar, Telegraph Warnings, Bestiary Codex & Trophies.
+  double psy_lock_progress = 0.0;
+  double psy_disorient_alpha = 0.0;
+  double emp_disrupt_alpha = 0.0;
+  double acid_pool_intensity = 0.0;
+  bool mob_boss_active = false;
+  std::string mob_boss_name;
+  float mob_boss_hp_ratio = 0.0f;
+  std::uint8_t mob_boss_phase = 1;
+  std::string mob_warning_banner;
+  std::size_t alive_mob_count = 0;
+  std::size_t active_lair_count = 0;
+  std::uint32_t total_mob_trophies = 0;
+  double psy_blocker_s = 0.0;
+  double anti_shock_s = 0.0;
+  std::vector<HudBestiaryRow> bestiary_rows;
 
   HitMarkerKind hit_marker = HitMarkerKind::None;
   double hit_marker_timer_s = 0.0;

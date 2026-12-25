@@ -104,16 +104,16 @@ void testHideoutDefaults() {
   assert(base.extra_stash_slots == 0u);
   assert(!base.craft_tier2_unlocked);
 
-  assert(sys.recipes().size() == 6u);
-  assert(sys.market().size() == 6u);
+  assert(sys.recipes().size() == 9u);
+  assert(sys.market().size() == 8u);
 
-  // Recipe table matches the design contract exactly.
-  const std::uint32_t expected_ids[6] = {1u, 2u, 3u, 4u, 5u, 6u};
-  const std::uint32_t expected_scrap[6] = {2u, 2u, 2u, 2u, 3u, 4u};
-  const std::uint32_t expected_elec[6] = {0u, 1u, 1u, 0u, 1u, 2u};
-  const std::uint32_t expected_fee[6] = {30u, 35u, 40u, 45u, 60u, 95u};
-  const std::uint32_t expected_gate[6] = {0u, 0u, 0u, 0u, 1u, 1u};
-  const std::uint32_t expected_qty[6] = {30u, 30u, 1u, 1u, 1u, 1u};
+  // Recipe table matches the design contract exactly (6 base + 3 Step-16 recipes).
+  const std::uint32_t expected_ids[9] = {1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u};
+  const std::uint32_t expected_scrap[9] = {2u, 2u, 2u, 2u, 3u, 4u, 2u, 2u, 3u};
+  const std::uint32_t expected_elec[9] = {0u, 1u, 1u, 0u, 1u, 2u, 1u, 1u, 1u};
+  const std::uint32_t expected_fee[9] = {30u, 35u, 40u, 45u, 60u, 95u, 45u, 45u, 60u};
+  const std::uint32_t expected_gate[9] = {0u, 0u, 0u, 0u, 1u, 1u, 0u, 0u, 1u};
+  const std::uint32_t expected_qty[9] = {30u, 30u, 1u, 1u, 1u, 1u, 1u, 1u, 30u};
   for (std::size_t i = 0; i < sys.recipes().size(); ++i) {
     const CraftRecipe& recipe = sys.recipes()[i];
     assert(recipe.recipe_id == expected_ids[i]);
@@ -134,6 +134,12 @@ void testHideoutDefaults() {
   assert(sys.recipes()[2].icon_key == "old_gas_mask");
   assert(sys.recipes()[3].label == "CRAFT FIELD MEDKIT");
   assert(sys.recipes()[3].icon_key == "medical_box");
+  assert(sys.recipes()[6].label == "PSY-BLOCKER INJECTOR");
+  assert(sys.recipes()[6].icon_key == "medkit");
+  assert(sys.recipes()[7].label == "ANTI-SHOCK GROUNDING PATCH");
+  assert(sys.recipes()[7].icon_key == "armor_plate");
+  assert(sys.recipes()[8].label == "ELITE AP-TUNGSTEN PACK (x30)");
+  assert(sys.recipes()[8].icon_key == "ammo_box");
 
   // Market listings cover the six dynamic items from distinct factions.
   bool seen_trader = false;
@@ -330,6 +336,63 @@ void testWorkbenchGatingAndCrafting() {
   }
   assert(fresh.profile().xp == 45u * 6u - 250u);
   assert(fresh.profile().level == 2u);
+}
+
+void testStep16CountermeasureRecipesAndMarket() {
+  HideoutAndEconomySystem sys{};
+  sys.profileMut().scrap_parts = 20u;
+  sys.profileMut().electronics_parts = 10u;
+  std::uint32_t credits = 2000u;
+  std::string log;
+  CraftOutputKind kind = CraftOutputKind::AmmoAp;
+  std::uint16_t qty = 0u;
+
+  // Elite AP rounds require Workbench Lv1.
+  assert(!sys.craftRecipe(9u, credits, &kind, &qty, &log));
+  assert(credits == 2000u);
+  assert(sys.profile().scrap_parts == 20u);
+
+  // PsyBlocker and AntiShock are craftable at Workbench Lv0.
+  assert(sys.craftRecipe(7u, credits, &kind, &qty, &log));
+  assert(kind == CraftOutputKind::PsyBlocker);
+  assert(qty == 1u);
+  assert(credits == 2000u - 45u);
+  assert(sys.profile().scrap_parts == 20u - 2u);
+  assert(sys.profile().electronics_parts == 10u - 1u);
+  assert(sys.profile().xp == 45u);
+
+  assert(sys.craftRecipe(8u, credits, &kind, &qty, &log));
+  assert(kind == CraftOutputKind::AntiShock);
+  assert(qty == 1u);
+  assert(credits == 2000u - 45u - 45u);
+  assert(sys.profile().scrap_parts == 18u - 2u);
+  assert(sys.profile().electronics_parts == 9u - 1u);
+
+  // Upgrade Workbench to Lv1 to unlock EliteApRounds (x30).
+  assert(sys.upgradeModule(HideoutModuleKind::Workbench, credits, &log));
+  const std::uint32_t credits_before_elite = credits;
+  const std::uint32_t scrap_before_elite = sys.profile().scrap_parts;
+  const std::uint32_t elec_before_elite = sys.profile().electronics_parts;
+  assert(sys.craftRecipe(9u, credits, &kind, &qty, &log));
+  assert(kind == CraftOutputKind::EliteApRounds);
+  assert(qty == 30u);
+  assert(credits == credits_before_elite - 60u);
+  assert(sys.profile().scrap_parts == scrap_before_elite - 3u);
+  assert(sys.profile().electronics_parts == elec_before_elite - 1u);
+
+  // Market listings 7 (PsyBlocker) and 8 (AntiShock) can be bought directly.
+  const std::uint32_t wallet_before = credits;
+  const std::uint32_t psy_price = listingAt(sys, 7u).current_price;
+  assert(listingAt(sys, 7u).kind == CraftOutputKind::PsyBlocker);
+  assert(sys.buyMarketListing(7u, credits, &kind, &log));
+  assert(kind == CraftOutputKind::PsyBlocker);
+  assert(credits == wallet_before - psy_price);
+
+  const std::uint32_t shock_price = listingAt(sys, 8u).current_price;
+  assert(listingAt(sys, 8u).kind == CraftOutputKind::AntiShock);
+  assert(sys.buyMarketListing(8u, credits, &kind, &log));
+  assert(kind == CraftOutputKind::AntiShock);
+  assert(credits == wallet_before - psy_price - shock_price);
 }
 
 void testDynamicFleaMarket() {
@@ -606,6 +669,8 @@ int runAll() {
   std::puts("[ok] hideout upgrades and bonuses");
   testWorkbenchGatingAndCrafting();
   std::puts("[ok] workbench gating and crafting");
+  testStep16CountermeasureRecipesAndMarket();
+  std::puts("[ok] step16 countermeasure recipes and market");
   testDynamicFleaMarket();
   std::puts("[ok] dynamic flea market");
   testProfileJsonRoundTrip();

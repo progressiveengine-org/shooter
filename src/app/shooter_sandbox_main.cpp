@@ -40,6 +40,7 @@
 #include "gameplay/interactive_world.hpp"
 #include "gameplay/inventory_and_modes.hpp"
 #include "gameplay/map_editor_and_gunsmith.hpp"
+#include "gameplay/mobs_and_lairs.hpp"
 #include "gameplay/mod_pack.hpp"
 #include "gameplay/online_raid_ux.hpp"
 #include "gameplay/optics_and_ballistics2.hpp"
@@ -525,6 +526,27 @@ struct SandboxApp {
   std::vector<shooter::gameplay::ScopeGlintSource> active_glints;
   /// True while the Optiwand owns the camera, so movement input is frozen.
   bool optiwand_camera_active = false;
+
+  // Step 16: unique-ability mobs, dynamic lairs, boss phases, trophies & bestiary.
+  /// Clean-room PvPvE mob archetype / lair / bestiary controller.
+  shooter::gameplay::MobsAndLairsSystem mobs_sys;
+  /// Which of the 7 mob kinds the `SPAWN MOB PACK` dev button spawns next.
+  int dev_mob_cycle_idx = 0;
+  /// Mob bounty credits folded into the live backpack tally until extracted.
+  std::uint32_t mob_bounty_credits = 0;
+  /// Scratch ledger handed to `sellAllTrophies` so a sale never touches live state.
+  std::uint32_t mob_sell_ledger = 0;
+  /// Latest mob tick (player damage, telegraphs, boss phase, VFX points).
+  shooter::gameplay::MobSystemTickOutput mob_tick{};
+  /// Optical-device scan cadence so a held optic does not re-scan every frame.
+  double mob_scan_cooldown_s = 0.0;
+  /// AegisBreacher strobe blind, composed with the tactical flashbang whiteout.
+  double mob_strobe_flash_alpha = 0.0;
+  /// Gravity-pull acceleration queued by the Behemoth for the next fixed tick.
+  shooter::Vec3 mob_gravity_pull{};
+  double mob_shockwave_vfx_cooldown_s = 0.0;
+  /// Monotonic clock used to derive the mob damage-direction bearing.
+  double mob_clock_s = 0.0;
 
   // Step-4/5 gameplay & ecosystem modules.
   fs::input::ActionMap action_map;
@@ -1163,6 +1185,63 @@ struct SandboxApp {
     std::printf("[sh_sandbox] step15 rig: ladders=%zu ziplines=%zu glints=%zu\n",
                 vertical_ctrl.ladders().size(), vertical_ctrl.ziplines().size(),
                 active_glints.size());
+
+    // --- Step 16: mobs, dynamic lairs, boss phases, trophies & bestiary codex. ---
+    setupStep16Mobs(spawn_pos, floor_ys);
+  }
+
+  /**
+   * Step 16: seeds the mob controller for the active arena.
+   *
+   * The permanent Safe Zone guard keeps every rogue mob, debris chunk, and boss
+   * shockwave out of the spawn pad, then `initForArena` authors three multi-floor
+   * nests plus the initial roaming pack. In `LAIR PURGE` the nests start hot, so
+   * the lobby's fifth mode is immediately a lair-clear objective instead of a
+   * quiet patrol map.
+   */
+  void setupStep16Mobs(const shooter::Vec3& spawn_pos,
+                       const std::vector<double>& floor_ys) {
+    mobs_sys.clear();
+    mobs_sys.setSafeZoneGuard(spawn_pos, 10.5);
+    mobs_sys.initForArena(
+        spawn_pos, floor_ys,
+        online_ux.lobby().selected_mode == shooter::gameplay::OnlineMatchMode::LairPurge);
+    dev_mob_cycle_idx = 0;
+    mob_bounty_credits = 0u;
+    mob_scan_cooldown_s = 0.0;
+    mob_strobe_flash_alpha = 0.0;
+    mob_gravity_pull = shooter::Vec3{};
+    mob_shockwave_vfx_cooldown_s = 0.0;
+    mob_tick = shooter::gameplay::MobSystemTickOutput{};
+
+    // Clear every Step-16 HUD field so stale values never survive an arena swap.
+    hud_state.psy_lock_progress = 0.0;
+    hud_state.psy_disorient_alpha = 0.0;
+    hud_state.emp_disrupt_alpha = 0.0;
+    hud_state.acid_pool_intensity = 0.0;
+    hud_state.mob_boss_active = false;
+    hud_state.mob_boss_name.clear();
+    hud_state.mob_boss_hp_ratio = 0.0f;
+    hud_state.mob_boss_phase = 1;
+    hud_state.mob_warning_banner.clear();
+    hud_state.alive_mob_count = mobs_sys.aliveMobCount();
+    hud_state.active_lair_count = mobs_sys.activeLairCount();
+    hud_state.total_mob_trophies = mobs_sys.totalTrophyCount();
+    hud_state.psy_blocker_s = 0.0;
+    hud_state.anti_shock_s = 0.0;
+    hud_state.bestiary_rows.clear();
+
+    pe_scene.syncMobsAndLairs(mobs_sys, hud_state.thermal_active, sim_time_s, 0.016);
+
+    char mob_buf[208];
+    std::snprintf(mob_buf, sizeof(mob_buf),
+                  "[STEP 16] MOB LAIRS %zu | MOBS %zu | [F1] SPAWN MOB/BOSS | "
+                  "[9/0/U] SCAN | TAB 8 BESTIARY",
+                  mobs_sys.activeLairCount(), mobs_sys.aliveMobCount());
+    hud_state.pushKillFeed(mob_buf);
+    std::printf("[sh_sandbox] step16 mobs: lairs=%zu mobs=%zu trophies=%u\n",
+                mobs_sys.activeLairCount(), mobs_sys.aliveMobCount(),
+                mobs_sys.totalTrophyCount());
   }
 
   /**
@@ -1388,6 +1467,31 @@ struct SandboxApp {
         gas_mask.filter_ratio = std::clamp(
             gas_mask.filter_ratio + 0.75 * static_cast<double>(amount), 0.0, 1.0);
         break;
+      case shooter::gameplay::CraftOutputKind::PsyBlocker:
+        // Step 16: a crafted PSY-BLOCKER injector hard-counters the Psy-Weaver's
+        // LOS-lock for 45 s, so the lock never reaches its release threshold.
+        mobs_sys.activatePsyBlocker(45.0);
+        hud_state.pushKillFeed("[COUNTERMEASURE] PSY-BLOCKER ACTIVE 45s");
+        break;
+      case shooter::gameplay::CraftOutputKind::AntiShock:
+        // Step 16: the grounding patch shunts every VoltPack EMP chain for 45 s.
+        mobs_sys.activateAntiShock(45.0);
+        hud_state.pushKillFeed("[COUNTERMEASURE] ANTI-SHOCK GROUNDING ACTIVE 45s");
+        break;
+      case shooter::gameplay::CraftOutputKind::EliteApRounds: {
+        // Step 16: elite AP punches straight through an AegisBreacher front shield
+        // and the Behemoth armor plate, so the craft also swaps the live ammo type
+        // and pushes a magazine-and-a-half of reserve on top of the grant.
+        ammo_type = shooter::gameplay::AmmoType::AP;
+        hud_state.ammo_type_label = shooter::gameplay::ammoTypeLabel(ammo_type);
+        rebuildPrimarySpecFromInventory();
+        if (shooter::weapons::WeaponState* wp = activeLocalWeaponStateMut()) {
+          wp->reserve_ammo = static_cast<std::uint16_t>(
+              std::min<int>(9999, static_cast<int>(wp->reserve_ammo) + amount + 30));
+        }
+        hud_state.pushKillFeed("[COUNTERMEASURE] ELITE AP ROUNDS LOADED (+30 RESERVE)");
+        break;
+      }
       case shooter::gameplay::CraftOutputKind::AmmoAp:
       case shooter::gameplay::CraftOutputKind::AmmoTracer:
       default: {
@@ -1405,7 +1509,7 @@ struct SandboxApp {
     hud_state.gas_mask_filter = std::clamp(gas_mask.filter_ratio, 0.0, 1.0);
   }
 
-  /** F4: cycles `CLASSIC -> GI+BLOOM -> ULTRA+FXAA` and logs the new preset. */
+  /** `F4`: cycles `CLASSIC -> GI+BLOOM -> ULTRA+FXAA` and logs the new preset. */
   /**
    * `[9]`: toggles the laser rangefinder binoculars. While they are raised the
    * look direction drives a live BVH laser measurement and the mouse wheel or
@@ -1575,6 +1679,8 @@ struct SandboxApp {
       for (const shooter::gameplay::GadgetDetonationEvent& det : out.detonations) {
         pe_scene.vfx.spawnExplosion(det.position, det.radius_m);
         addCameraShake(0.72);
+        // Step 16: the same charge also cooks every mob and mob lair in the blast.
+        applyExplosionToMobs(det.position, det.radius_m, 120.0);
         std::string line = det.summary;
         if (!line.empty()) {
           hud_state.pushKillFeed(line);
@@ -1909,8 +2015,10 @@ struct SandboxApp {
       return true;
     }
 
-    // Four mode buttons: CO-OP RAID / PvPvE EXTRACTION / 4v4 DOMINATION / SNIPER DUEL.
-    for (int i = 0; i < 4; ++i) {
+    // Five mode buttons: CO-OP RAID / PvPvE EXTRACTION / 4v4 DOMINATION /
+    // SNIPER DUEL / LAIR PURGE. The fifth mode re-authors the full mob nest set
+    // hot, so the lair-clear objective is live the instant the lobby closes.
+    for (int i = 0; i < 5; ++i) {
       if (!layout.btn_mode[i].contains(cx, cy)) {
         continue;
       }
@@ -1919,6 +2027,23 @@ struct SandboxApp {
       hud_state.selected_online_mode = i;
       if (!log.empty()) {
         hud_state.pushKillFeed(log);
+      }
+      if (mode == shooter::gameplay::OnlineMatchMode::LairPurge) {
+        std::vector<double> lair_floor_ys{spawn_safe_pos.y,
+                                          spawn_safe_pos.y + 3.85,
+                                          spawn_safe_pos.y + 6.85};
+        if (use_parkhaus && !parkhaus_info.floor_y_m.empty()) {
+          lair_floor_ys = parkhaus_info.floor_y_m;
+        }
+        mobs_sys.initForArena(spawn_safe_pos, lair_floor_ys,
+                              /*lair_purge_mode=*/true);
+        pe_scene.syncMobsAndLairs(mobs_sys, hud_state.thermal_active, sim_time_s, 0.016);
+        syncStep16Hud();
+        hud_state.pushKillFeed("[ONLINE] LAIR PURGE LIVE - PURGE " +
+                               std::to_string(mobs_sys.activeLairCount()) +
+                               " MOB NESTS");
+        play2dUiChime("hm_kill", 0.86);
+        return true;
       }
       play2dUiChime("hm_body", 0.60);
       return true;
@@ -1999,6 +2124,301 @@ struct SandboxApp {
     pe_scene.syncSquadAndContracts(squad_contracts, sim_time_s);
   }
 
+  // --------------------------------------------------------------------------
+  // Step 16: live mob combat glue (bullet rays, explosions, optical scanning,
+  // per-frame tick, HUD mirror).
+  // --------------------------------------------------------------------------
+
+  /**
+   * Step 16: sweeps one local round through every live mob, hovering Kinetic
+   * debris, an AegisBreacher front shield, and the pulsing mob lairs.
+   *
+   * Hit feedback follows the counter the shot actually needs: a weakpoint strike
+   * raises the `Headshot` marker, a front-shield ricochet raises `Armor` (and
+   * tells the player to swap to AP), and a kill raises `Kill`. Credits and XP
+   * flow into the live backpack tally and the persistent fighter profile.
+   */
+  void applyLocalShotToMobs(const shooter::Vec3& muzzle, const shooter::Vec3& dir) {
+    const double shot_damage =
+        std::max(8.0, active_primary_spec.base_damage * (ammo_type ==
+        shooter::gameplay::AmmoType::AP
+                                                            ? 1.15
+                                                            : 1.0));
+    const shooter::gameplay::MobShotHitResult hit = mobs_sys.applyBulletRay(
+        muzzle, dir, 140.0, shot_damage, ammo_type,
+        (udp_client && udp_client->isSocketOpen()) ? nullptr : &server);
+    if (!hit.hit) {
+      return;
+    }
+
+    if (hit.killed) {
+      hud_state.triggerHitMarker(shooter::render::HitMarkerKind::Kill, 0.34);
+      play2dUiChime("hm_kill", 0.92);
+      addCameraShake(0.14);
+    } else if (hit.weakpoint_hit) {
+      hud_state.triggerHitMarker(shooter::render::HitMarkerKind::Headshot, 0.24);
+      play2dUiChime("hm_headshot", 0.88);
+    } else if (hit.shield_ricochet) {
+      hud_state.triggerHitMarker(shooter::render::HitMarkerKind::Armor, 0.24);
+      play2dUiChime("hm_armor", 0.84);
+    } else {
+      hud_state.triggerHitMarker(shooter::render::HitMarkerKind::Body, 0.20);
+      play2dUiChime("hm_body", 0.74);
+    }
+
+    // Credits + fighter XP land on the kill, plus a trophy into the bestiary rack.
+    if (hit.credits_awarded > 0u) {
+      mob_bounty_credits += hit.credits_awarded;
+      hud_state.backpack_credits += hit.credits_awarded;
+      hideout_econ.profileMut().addXp(hit.xp_awarded > 0u ? hit.xp_awarded : 25u);
+      syncStep13UiLists();
+    }
+
+    if (!hit.feedback_message.empty()) {
+      hud_state.pushKillFeed(hit.feedback_message, hit.killed && hit.weakpoint_hit);
+    }
+
+    // Kinetic debris shot out of the air pops a visible shard burst on the spot.
+    // The system already emits the KINETIC DEBRIS INTERCEPTED feedback line.
+    if (hit.hit_kinetic_debris) {
+      pe_scene.vfx.spawnExplosion(hit.hit_point, 1.6);
+    }
+    if (hit.hit_lair) {
+      pe_scene.vfx.spawnExplosion(hit.hit_point, 2.2);
+    }
+
+    // When a shield ricochet happened on plain FMJ/HP, spell out the counter.
+    if (hit.shield_ricochet && ammo_type != shooter::gameplay::AmmoType::AP) {
+      hud_state.pushKillFeed("SHIELD RICOCHET! Use AP (Y)");
+    }
+
+    syncStep16Hud();
+  }
+
+  /**
+   * Step 16: applies one explosive blast to every mob and mob lair. Wired into the
+   * frag grenade / remote C4 / 40 mm HE detonation paths so demolition actually
+   * clears nests instead of only scorching the floor.
+   */
+  void applyExplosionToMobs(const shooter::Vec3& center,
+                            double radius_m,
+                            double max_damage) {
+    const std::vector<std::string> log = mobs_sys.applyExplosion(
+        center, radius_m, max_damage,
+        (udp_client && udp_client->isSocketOpen()) ? nullptr : &server);
+    if (log.empty()) {
+      return;
+    }
+    for (const std::string& line : log) {
+      hud_state.pushKillFeed(line);
+    }
+    play2dUiChime("hm_kill", 0.88);
+    syncStep16Hud();
+  }
+
+  /**
+   * Step 16: periodic optical scan through the Binoculars (9), the FPV drone (0),
+   * or the Optiwand (U). Every newly scanned archetype pushes a `[CODEX]` line so
+   * the player never has to open the modal to learn a weakpoint.
+   */
+  void stepMobOpticalScan(double dt_s) {
+    mob_scan_cooldown_s = std::max(0.0, mob_scan_cooldown_s - std::max(0.0, dt_s));
+    const bool scanning = hud_state.binoculars_active || gadgets.drone().active ||
+                          hud_state.optiwand_active;
+    if (!scanning || mob_scan_cooldown_s > 0.0) {
+      return;
+    }
+    // Two scans per second per device is plenty: the scanner is cone-based, so a
+    // held optic sweeps the roster instead of hammering the same target.
+    mob_scan_cooldown_s = 0.5;
+
+    const shooter::Vec3 player = getLocalPlayerPos();
+    shooter::Vec3 eye{player.x, player.y + 1.62, player.z};
+    if (gadgets.drone().active) {
+      const shooter::gameplay::FpvReconDrone& drone = gadgets.drone();
+      eye = shooter::Vec3{drone.position.x, drone.position.y, drone.position.z};
+    }
+    const shooter::Vec3 look = shooter::lookDirection(
+        static_cast<double>(yaw_rad), static_cast<double>(pitch_rad));
+
+    shooter::gameplay::MobBestiaryEntry scanned{};
+    if (!mobs_sys.scanMobWithOpticalDevice(eye, look, 90.0, bvh, &scanned)) {
+      return;
+    }
+    hud_state.pushKillFeed("[CODEX] Scanned " + scanned.name +
+                           " - Weakpoint: " + scanned.weakpoint_hint);
+    hud_state.pushKillFeed("[CODEX] Counterplay: " + scanned.counterplay_hint);
+    play2dUiChime("hm_body", 0.70);
+    syncStep16Hud();
+  }
+
+  /**
+   * Step 16 per-frame driver: advances all mob AI, abilities, boss phases and
+   * lairs, applies the incoming damage / knockback, spawns the 3D shockwave VFX,
+   * re-syncs the mob renderer, and mirrors every `CombatHudState` field.
+   */
+  void stepStep16Mobs(double dt_s) {
+    const double scaled_dt = std::max(0.0, dt_s);
+    if (!(scaled_dt > 0.0)) {
+      return;
+    }
+    const shooter::Vec3 player_pos = getLocalPlayerPos();
+    const shooter::Vec3 look = shooter::lookDirection(
+        static_cast<double>(yaw_rad), static_cast<double>(pitch_rad));
+    const bool player_alive = !hud_state.player_dead && !hud_state.player_downed;
+    shooter::net::AuthoritativeCellWorld* mob_world_ptr =
+        (udp_client && udp_client->isSocketOpen()) ? nullptr : &server;
+
+    // Gravity pull queued by last tick's Behemoth phase rides in as acceleration.
+    if (shooter::length(mob_gravity_pull) > 1e-4) {
+      if (shooter::CharacterProxyState* ch = findLocalCharacterMut()) {
+        ch->velocity.x += mob_gravity_pull.x * scaled_dt;
+        ch->velocity.y += mob_gravity_pull.y * scaled_dt;
+        ch->velocity.z += mob_gravity_pull.z * scaled_dt;
+      }
+      mob_gravity_pull = shooter::Vec3{};
+    }
+
+    mob_tick = mobs_sys.step(
+        scaled_dt, player_pos, look, player_alive, hud_state.in_safe_zone,
+        hud_state.flashlight_on, hud_state.gas_mask_on, hud_state.surface_wetness,
+        bvh, mob_world_ptr, local_player_id);
+
+    // --- Incoming mob damage: Safe Zone + God Mode both short-circuit it. ---
+    if (mob_tick.player_damage > 0.0 && player_alive && !dev_state.god_mode &&
+        !hud_state.in_safe_zone) {
+      if (shooter::CharacterProxyState* ch = findLocalCharacterMut()) {
+        // Gas mask halves the toxic acid damage, mirroring the hazard rules.
+        double dmg = mob_tick.player_damage;
+        if (hud_state.gas_mask_on) {
+          dmg *= 0.5;
+        }
+        const double armor_absorb = std::min<double>(ch->armor, dmg * 0.55);
+        ch->armor = static_cast<float>(std::max(0.0, ch->armor - armor_absorb));
+        const double hp_dmg = dmg - armor_absorb;
+        const double new_health =
+            std::max(0.0, static_cast<double>(ch->health) - hp_dmg);
+        ch->health = static_cast<float>(new_health);
+        if (!(new_health > 0.0)) {
+          ch->alive = false;
+        }
+        hud_state.addDamageDirection(static_cast<double>(std::sin(mob_clock_s)),
+                                     std::clamp(dmg / 45.0, 0.30, 1.0));
+      }
+      addCameraShake(std::clamp(mob_tick.player_damage / 80.0, 0.10, 0.55));
+    }
+
+    // --- Queued movement / countermeasure state for the next tick. ---
+    mob_gravity_pull = mob_tick.gravity_pull_accel;
+    mob_strobe_flash_alpha = std::clamp(mob_tick.strobe_flash_alpha, 0.0, 1.0);
+
+    // --- 3D VFX: one shockwave ring per spawned wave, plus spore bursts. ---
+    mob_shockwave_vfx_cooldown_s =
+        std::max(0.0, mob_shockwave_vfx_cooldown_s - scaled_dt);
+    if (!mob_tick.shockwave_spawn_points.empty() &&
+        mob_shockwave_vfx_cooldown_s <= 0.0) {
+      mob_shockwave_vfx_cooldown_s = 0.15;
+      for (const shooter::Vec3& p : mob_tick.shockwave_spawn_points) {
+        pe_scene.mob_renderer.spawnShockwaveRing(p, 15.0, 0xf0a03cu, 1.1);
+      }
+    }
+    for (const shooter::Vec3& p : mob_tick.spore_explosion_points) {
+      pe_scene.vfx.spawnExplosion(p, 3.2);
+      addCameraShake(0.10);
+    }
+
+    // Subtle psychic camera wobble scaled by the live disorientation field, so the
+    // Psy-Weaver reads as an unstable view instead of a flat colour wash.
+    const double mob_disorient = std::clamp(mob_tick.psy_disorient_alpha, 0.0, 1.0);
+    if (mob_disorient > 0.05 && mobs_sys.psyBlockerRemainingSec() <= 0.0) {
+      addCameraShake(0.06 * mob_disorient);
+    }
+
+    for (const std::string& line : mob_tick.log_messages) {
+      hud_state.pushKillFeed(line);
+    }
+
+    // --- Optical scan cadence (binos / drone / optiwand). ---
+    stepMobOpticalScan(scaled_dt);
+
+    // --- Mirror the whole mob layer into the 3D renderer. ---
+    pe_scene.syncMobsAndLairs(mobs_sys, hud_state.thermal_active, sim_time_s,
+                              scaled_dt);
+
+    syncStep16Hud();
+  }
+
+  /** Mirrors every Step-16 `CombatHudState` field from the live mob controller. */
+  void syncStep16Hud() {
+    const shooter::gameplay::MobSystemTickOutput& tick = mob_tick;
+
+    hud_state.psy_lock_progress =
+        std::clamp(tick.psy_lock_progress, 0.0, 1.0) * hs_psy_blocker_scale();
+    hud_state.psy_disorient_alpha =
+        std::clamp(tick.psy_disorient_alpha, 0.0, 1.0) * hs_psy_blocker_scale();
+    hud_state.emp_disrupt_alpha =
+        std::clamp(tick.emp_disrupt_alpha, 0.0, 1.0) * hs_anti_shock_scale();
+    hud_state.acid_pool_intensity = std::clamp(tick.acid_pool_intensity, 0.0, 1.0);
+
+    // The AegisBreacher strobe is folded into `flash_blind_alpha` by
+    // `updateHudState`, which takes the heavier of the strobe and the Step-12
+    // tactical flashbang so neither channel ever cancels the other.
+
+    hud_state.mob_boss_active = tick.boss_active;
+    hud_state.mob_boss_name = tick.boss_active
+                                  ? (tick.boss_name.empty()
+                                         ? std::string("GRAV-BEHEMOTH")
+                                         : tick.boss_name)
+                                  : std::string();
+    hud_state.mob_boss_hp_ratio =
+        tick.boss_active ? std::clamp(tick.boss_hp_ratio, 0.0f, 1.0f) : 0.0f;
+    hud_state.mob_boss_phase = static_cast<std::uint8_t>(
+        std::clamp<int>(static_cast<int>(tick.boss_phase), 1, 3));
+    hud_state.mob_warning_banner = tick.active_warning_banner;
+
+    hud_state.alive_mob_count = mobs_sys.aliveMobCount();
+    hud_state.active_lair_count = mobs_sys.activeLairCount();
+    hud_state.total_mob_trophies = mobs_sys.totalTrophyCount();
+    hud_state.psy_blocker_s = mobs_sys.psyBlockerRemainingSec();
+    hud_state.anti_shock_s = mobs_sys.antiShockRemainingSec();
+
+    // Bestiary codex rows: one per archetype, ready for the eighth modal tab.
+    const auto& entries = mobs_sys.bestiary();
+    const auto& trophies = mobs_sys.trophies();
+    hud_state.bestiary_rows.clear();
+    hud_state.bestiary_rows.reserve(entries.size());
+    for (std::size_t i = 0; i < entries.size(); ++i) {
+      const shooter::gameplay::MobBestiaryEntry& src = entries[i];
+      shooter::render::HudBestiaryRow row{};
+      row.name = src.name.empty() ? std::string(shooter::gameplay::mobKindName(src.kind))
+                                  : src.name;
+      row.ability_summary = src.ability_summary;
+      row.weakpoint_hint = src.weakpoint_hint;
+      row.counterplay_hint = src.counterplay_hint;
+      row.trophy_name = src.trophy_name.empty()
+                            ? std::string(shooter::gameplay::mobTrophyName(src.kind))
+                            : src.trophy_name;
+      row.trophy_credits = src.trophy_credits > 0u
+                               ? src.trophy_credits
+                               : shooter::gameplay::mobTrophyValueCredits(src.kind);
+      row.kills = src.kills;
+      row.trophy_count = trophies[i];
+      row.discovered = src.discovered;
+      row.scanned = src.scanned;
+      hud_state.bestiary_rows.push_back(std::move(row));
+    }
+  }
+
+  /** `1.0` while no PSY-BLOCKER is up, `0.15` while the injector is active. */
+  [[nodiscard]] double hs_psy_blocker_scale() const noexcept {
+    return mobs_sys.psyBlockerRemainingSec() > 0.0 ? 0.15 : 1.0;
+  }
+
+  /** `1.0` while no ANTI-SHOCK patch is up, `0.15` while it is active. */
+  [[nodiscard]] double hs_anti_shock_scale() const noexcept {
+    return mobs_sys.antiShockRemainingSec() > 0.0 ? 0.15 : 1.0;
+  }
+
   /**
    * Step 13 per-frame driver: steps the gadgets (tripwire triggers, drone
    * battery), the allied squadmate (order follow / revive), the market price
@@ -2037,6 +2457,7 @@ struct SandboxApp {
     for (const shooter::gameplay::GadgetDetonationEvent& det :
          gadget_out.detonations) {
       pe_scene.vfx.spawnExplosion(det.position, det.radius_m);
+      applyExplosionToMobs(det.position, det.radius_m, 120.0);
       if (!det.summary.empty()) {
         hud_state.pushKillFeed(det.summary);
       }
@@ -2355,7 +2776,7 @@ struct SandboxApp {
     }
   }
 
-  /** F4: cycles `CLASSIC -> GI+BLOOM -> ULTRA+FXAA` and logs the new preset. */
+  /** `F4`: cycles `CLASSIC -> GI+BLOOM -> ULTRA+FXAA` and logs the new preset. */
   void cyclePostFxPreset() {
     postfx_ctrl.cyclePreset();
     hud_state.postfx_label = postfx_ctrl.presetName();
@@ -2894,6 +3315,55 @@ struct SandboxApp {
         hud_state.pushKillFeed(zipline_buf);
         break;
       }
+      case shooter::gameplay::ScenarioPropKind::MobLair: {
+        // Step 16: an authored `MobLair` brush spawns a real pulsing nest that
+        // keeps respawning its primary/secondary archetypes until it is destroyed.
+        const shooter::gameplay::MobKind primary =
+            static_cast<shooter::gameplay::MobKind>(obj.subtype % 7u);
+        const shooter::gameplay::MobKind secondary =
+            static_cast<shooter::gameplay::MobKind>((obj.subtype + 3u) % 7u);
+        const std::uint32_t lair_id = mobs_sys.addLair(
+            pos, primary, secondary,
+            obj.label.empty() ? std::string("AUTHORED MOB LAIR") : obj.label);
+        char lair_buf[160];
+        std::snprintf(lair_buf, sizeof(lair_buf),
+                      "[EDITOR] MOB LAIR #%u (%s / %s) - PURGE IT",
+                      static_cast<unsigned>(lair_id),
+                      shooter::gameplay::mobKindName(primary),
+                      shooter::gameplay::mobKindName(secondary));
+        hud_state.pushKillFeed(lair_buf);
+        break;
+      }
+      case shooter::gameplay::ScenarioPropKind::MobPhantom: {
+        const std::uint32_t mob_id =
+            mobs_sys.spawnMob(shooter::gameplay::MobKind::Phantom, pos);
+        hud_state.pushKillFeed(std::string("[EDITOR] PHANTOM #") +
+                               std::to_string(mob_id) + " - F9 THERMAL TO SEE IT");
+        break;
+      }
+      case shooter::gameplay::ScenarioPropKind::MobKineticPsy: {
+        // Step 16: the shared Kinetic/Psy brush spawns a telekinetic hurler, and
+        // every other placement spawns the psychic suppressor so both archetypes
+        // are reachable from a single authored brush.
+        const shooter::gameplay::MobKind kind =
+            (obj.object_id % 2u == 0u) ? shooter::gameplay::MobKind::PsyWeaver
+                                       : shooter::gameplay::MobKind::Kinetic;
+        const std::uint32_t mob_id = mobs_sys.spawnMob(kind, pos);
+        hud_state.pushKillFeed(std::string("[EDITOR] ") +
+                               shooter::gameplay::mobKindName(kind) + " #" +
+                               std::to_string(mob_id) + " - " +
+                               shooter::gameplay::mobKindRoleTag(kind));
+        break;
+      }
+      case shooter::gameplay::ScenarioPropKind::MobHeavyBoss: {
+        const std::uint32_t mob_id =
+            mobs_sys.spawnMob(shooter::gameplay::MobKind::GravBehemoth, pos);
+        hud_state.mob_warning_banner = "[! GRAV-BEHEMOTH ! JUMP THE WAVES]";
+        hud_state.pushKillFeed(std::string("[EDITOR] GRAV-BEHEMOTH #") +
+                               std::to_string(mob_id) +
+                               " DEPLOYED - 3 PHASE APEX FIGHT");
+        break;
+      }
       case shooter::gameplay::ScenarioPropKind::BotSpawn:
       case shooter::gameplay::ScenarioPropKind::SafeZoneAnchor:
       default:
@@ -3237,6 +3707,86 @@ struct SandboxApp {
     play2dUiChime("hm_body", 0.62);
   }
 
+  /**
+   * Step 16: `SPAWN MOB PACK` cycles through all seven archetypes and drops one
+   * live specimen 16 m ahead along the aim yaw. The spawn point is pushed outside
+   * the Safe Zone guard so the dev panel can never smuggle a mob onto the pad.
+   */
+  void spawnDevMobAhead() {
+    static constexpr shooter::gameplay::MobKind kCycle[7] = {
+        shooter::gameplay::MobKind::Phantom,
+        shooter::gameplay::MobKind::Kinetic,
+        shooter::gameplay::MobKind::PsyWeaver,
+        shooter::gameplay::MobKind::VoltPack,
+        shooter::gameplay::MobKind::AcidHusk,
+        shooter::gameplay::MobKind::AegisBreacher,
+        shooter::gameplay::MobKind::GravBehemoth,
+    };
+    const shooter::gameplay::MobKind kind =
+        kCycle[static_cast<std::size_t>(std::clamp(dev_mob_cycle_idx, 0, 6)) % 7u];
+    dev_mob_cycle_idx = (dev_mob_cycle_idx + 1) % 7;
+
+    const shooter::Vec3 spawn = mobSpawnPointAhead(16.0);
+    const std::uint32_t mob_id = mobs_sys.spawnMob(kind, spawn);
+    if (kind == shooter::gameplay::MobKind::VoltPack) {
+      mobs_sys.spawnVoltPack(spawn);
+    }
+
+    char buf[160];
+    std::snprintf(buf, sizeof(buf),
+                  "[DEV] SPAWNED %s #%u @16m - %s",
+                  shooter::gameplay::mobKindName(kind),
+                  static_cast<unsigned>(mob_id),
+                  shooter::gameplay::mobKindRoleTag(kind));
+    hud_state.pushKillFeed(buf);
+    pe_scene.syncMobsAndLairs(mobs_sys, hud_state.thermal_active, sim_time_s, 0.016);
+    play2dUiChime("hm_body", 0.66);
+  }
+
+  /** Step 16: `SPAWN BEHEMOTH` drops the 3-phase apex boss 22 m ahead. */
+  void spawnDevBehemoth() {
+    const shooter::Vec3 spawn = mobSpawnPointAhead(22.0);
+    const std::uint32_t mob_id =
+        mobs_sys.spawnMob(shooter::gameplay::MobKind::GravBehemoth, spawn);
+    hud_state.mob_warning_banner = "[! SEISMIC WAVE ! JUMP (SPACE)]";
+    char buf[160];
+    std::snprintf(buf, sizeof(buf),
+                  "[DEV] GRAV-BEHEMOTH #%u DEPLOYED @22m - 3 PHASE APEX",
+                  static_cast<unsigned>(mob_id));
+    hud_state.pushKillFeed(buf);
+    pe_scene.syncMobsAndLairs(mobs_sys, hud_state.thermal_active, sim_time_s, 0.016);
+    play2dUiChime("hm_barrel", 0.95);
+  }
+
+  /**
+   * Step 16: resolves a spawn point `dist_m` ahead of the operator on the same
+   * floor, then slides it outward until it clears the 10.5 m Safe Zone guard so a
+   * debug spawn can never ambush the player inside the protected pad.
+   */
+  shooter::Vec3 mobSpawnPointAhead(double dist_m) const {
+    const shooter::Vec3 player = getLocalPlayerPos();
+    const double ax = std::sin(static_cast<double>(yaw_rad));
+    const double az = std::cos(static_cast<double>(yaw_rad));
+    shooter::Vec3 p{player.x - ax * dist_m, player.y, player.z - az * dist_m};
+
+    // Safe Zone guard (10.5 m) plus a 1.5 m margin, measured on the XZ plane.
+    const double guard = 12.0;
+    for (int i = 0; i < 6; ++i) {
+      const double dx = p.x - spawn_safe_pos.x;
+      const double dz = p.z - spawn_safe_pos.z;
+      const double d = std::hypot(dx, dz);
+      if (d >= guard) {
+        break;
+      }
+      const double push = guard + 0.5 - d;
+      const double nx = d > 1e-4 ? dx / d : -ax;
+      const double nz = d > 1e-4 ? dz / d : -az;
+      p.x += nx * push;
+      p.z += nz * push;
+    }
+    return p;
+  }
+
   /** Hit-tests every clickable Dev Sandbox panel button at cursor `(cx, cy)`. */
   bool handleDevPanelMouseClick(int button, double cx, double cy) {
     if (!dev_state.panel_open) {
@@ -3307,6 +3857,14 @@ struct SandboxApp {
     }
     if (layout.btn_mount_chest.contains(cx, cy)) {
       applyDevMountSlot(shooter::gameplay::WeaponMountSlot::ChestRig);
+      return true;
+    }
+    if (layout.btn_spawn_mob.contains(cx, cy)) {
+      spawnDevMobAhead();
+      return true;
+    }
+    if (layout.btn_spawn_boss.contains(cx, cy)) {
+      spawnDevBehemoth();
       return true;
     }
     return true;
@@ -4467,12 +5025,37 @@ struct SandboxApp {
       hud_state.inventory_tab = 6;
       return;
     }
+    if (layout.tab_bestiary.contains(cx, cy)) {
+      hud_state.inventory_tab = 7;
+      return;
+    }
     if (layout.close_button.contains(cx, cy)) {
       closeInventoryModal(true);
       return;
     }
 
-    // Bottom utility action bar buttons: CLEAN / REPAIR / INSURE / SEND MAIL.
+    // Bottom utility action bar: SELL TROPHIES / CLEAN / REPAIR / INSURE / SEND MAIL.
+    if (layout.btn_sell_trophies.contains(cx, cy)) {
+      // Step 16: the bestiary footer liquidates every mob trophy into credits.
+      // `sellAllTrophies` credits the supplied ledger and returns the total CR
+      // earned, so it is called exactly once and the ledger is banked afterwards.
+      mob_sell_ledger = 0u;
+      const std::uint32_t earned = mobs_sys.sellAllTrophies(mob_sell_ledger);
+      wallet_credits += mob_sell_ledger;
+      if (earned > 0u) {
+        mob_bounty_credits += earned;
+        hud_state.backpack_credits += earned;
+        syncStep16Hud();
+        hud_state.pushKillFeed("[BESTIARY] SOLD TROPHIES FOR " +
+                               std::to_string(earned) + " CR");
+        play2dUiChime("hm_kill", 0.90);
+      } else {
+        hud_state.pushKillFeed("[BESTIARY] NO TROPHIES TO SELL - HUNT A MOB");
+        play2dUiChime("hm_body", 0.42);
+      }
+      mob_sell_ledger = 0u;
+      return;
+    }
     if (layout.btn_clean_weapon.contains(cx, cy)) {
       if (shooter::weapons::WeaponState* wp = activeLocalWeaponStateMut()) {
         const auto res = gunsmith.fieldCleanWeapon(*wp, wallet_credits);
@@ -6512,6 +7095,9 @@ struct SandboxApp {
         // Step 15: each round dumps thermal energy into the barrel / suppressor, so
         // the heat bar climbs and the F9 FLIR signature blooms with it.
         optics_ctrl.onShotFired(shot.weapon_id, active_loadout_mods.suppressed);
+        // Step 16: the same round sweeps every live mob, hovering Kinetic debris,
+        // AegisBreacher front shield, and mob lair before the generic world hit.
+        applyLocalShotToMobs(shot.muzzle_pos, shot.dir);
         // Step 12: EVERY operator round sweeps the security hardware, so a burst
         // never lets a camera or turret escape the hit registration.
         forwardLocalShotToSecurity(shot.muzzle_pos, shot.dir);
@@ -6531,6 +7117,7 @@ struct SandboxApp {
           for (const shooter::gameplay::GadgetDetonationEvent& det :
                gadget_hit.detonations) {
             pe_scene.vfx.spawnExplosion(det.position, det.radius_m);
+            applyExplosionToMobs(det.position, det.radius_m, 120.0);
             addReplayMarker("tripwire", det.summary, 2);
           }
         }
@@ -6566,6 +7153,12 @@ struct SandboxApp {
       recordHitFeedback(local_state, local_player_id, imp, target_died, headshot);
     }
     prev_local_health = local_state.health;
+    // Step 16: frag grenades, 40 mm HE rounds, and every other authoritative
+    // detonation in this tick blast the live mob layer too.
+    for (const shooter::combat::GrenadeDetonationEvent& det :
+         server.lastTickDetonations()) {
+      applyExplosionToMobs(det.position, det.blast_radius_m, det.max_damage);
+    }
     total_detonations += server.lastTickDetonations().size();
 
     // Feed local authoritative combat events into 3D VFX, spatial audio, and suppression.
@@ -7503,7 +8096,7 @@ struct SandboxApp {
         (stash_store.find(kLocalAccountId) != nullptr)
             ? stash_store.find(kLocalAccountId)->stash_credits
             : 0u;
-    hud_state.backpack_credits = bp_credits;
+    hud_state.backpack_credits = bp_credits + mob_bounty_credits;
     hud_state.extracted_credits = std::max(inventory.extracted_credits, stash_credits);
     hud_state.extraction_progress = 0.0;
     if (!is_domination && !game_modes.extractionZones().empty()) {
@@ -7518,7 +8111,8 @@ struct SandboxApp {
     // Step-6 Tactical Survival MMO HUD population.
     hud_state.cluster_cell_label = "CELL 0";
     hud_state.radar_range_m = 60.0;
-    hud_state.flash_blind_alpha = tactical.flashAlpha();
+    hud_state.flash_blind_alpha = std::max(tactical.flashAlpha(),
+                                           std::clamp(mob_strobe_flash_alpha, 0.0, 1.0));
     // Step 15: the hostile Squad AI 2.0 blackboard pressure composes with the local
     // tactical near-miss suppression, so a pinned-down operator reads the heavier
     // of the two vignettes instead of losing the squad-driven pressure entirely.
@@ -7680,6 +8274,10 @@ struct SandboxApp {
     // Step 15: optics / verticality / recon readouts, projected Optiwand tag
     // diamonds, 3D radio ping markers, and the sorted lobby scoreboard rows.
     syncStep15Hud();
+
+    // Step 16: mob / lair / trophy telemetry, boss phase, telegraph banner, psy /
+    // EMP / acid screen effects, and the seven-row bestiary codex mirror.
+    syncStep16Hud();
 
     // Step 13: gadget charges, replay transport, squad contract / killhouse
     // telemetry, the fighter profile, and the LOD streaming counters.
@@ -7852,6 +8450,10 @@ struct SandboxApp {
     // 2.0 coordinator, and the online raid UX BEFORE the camera / viewmodel / HUD
     // sample them, so the LPVO FOV, canted roll, and rig pose land on this frame.
     stepStep15Systems(dt_s);
+    // Step 16: advance every mob / lair / boss phase AFTER the Step-15 layer so the
+    // gravity pull and status effects land on this frame's camera and HUD.
+    mob_clock_s += dt_s;
+    stepStep16Mobs(dt_s);
     const bool has_magnified_optic =
         std::find(inventory.primary_attachments.begin(),
                   inventory.primary_attachments.end(),

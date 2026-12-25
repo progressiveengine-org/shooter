@@ -658,6 +658,9 @@
     <button id="weather-btn" class="util-btn" type="button" aria-label="Cycle Dynamic Weather">Weather [F6]</button>
     <button id="gas-mask-btn" class="util-btn" type="button" aria-label="Toggle Wearable Gas Mask">Mask [F7]</button>
     <button id="step15-lobby" class="util-btn" type="button" aria-label="Open Squad Lobby and Scoreboard">Lobby / Score</button>
+    <button id="step16-spawn-mob" class="util-btn" type="button" aria-label="Spawn the next unique-ability mob ahead">Spawn Mob</button>
+    <button id="step16-spawn-boss" class="util-btn" type="button" aria-label="Spawn the Grav-Behemoth boss ahead">Spawn Boss</button>
+    <button id="step16-bestiary" class="util-btn" type="button" aria-label="Open the Mob Bestiary codex and trophy vault">Bestiary</button>
   </div>
 
   <div id="chat-bar" aria-label="Live chat">
@@ -672,6 +675,8 @@
   <details id="controls-panel">
     <summary>Controls</summary>
     <div id="controls-grid">
+      <span><strong>Tab &rarr; Bestiary</strong> Mob Codex &amp; Trophy Sale</span>
+      <span><strong>F3</strong> 18 Brushes incl. Mobs &amp; Lairs</span>
       <span><strong>F1</strong> Dev Mode Sandbox Panel</span>
       <span><strong>F2</strong> 3D Gunsmith Inspect &amp; Hardpoints</span>
       <span><strong>F3</strong> Scenario Map Editor (Place / Undo / JSON)</span>
@@ -1344,6 +1349,46 @@
             result = callExport('_sh_toggle_lobby_scoreboard');
           }
           flashPill(step15LobbyBtn, result === 1);
+        });
+      }
+
+      // Step 16: Mob / Boss spawn + Bestiary pills. Each pill is wired ONLY here in
+      // JS and calls one exported WASM function, so no DOM button ever carries a
+      // second C++ `onclick` handler.
+      const step16SpawnMobBtn = document.getElementById('step16-spawn-mob');
+      const step16SpawnBossBtn = document.getElementById('step16-spawn-boss');
+      const step16BestiaryBtn = document.getElementById('step16-bestiary');
+
+      function flashStep16(btn, on) {
+        if (!btn) return;
+        btn.classList.toggle('active', !!on);
+        if (!on) return;
+        window.setTimeout(function () { btn.classList.remove('active'); }, 260);
+      }
+
+      function callStep16Export(name) {
+        if (typeof Module !== 'undefined' && Module && typeof Module[name] === 'function') {
+          return Module[name]();
+        }
+        return callExport(name);
+      }
+
+      if (step16SpawnMobBtn) {
+        step16SpawnMobBtn.addEventListener('click', function () {
+          const alive = callStep16Export('_sh_spawn_next_mob');
+          flashStep16(step16SpawnMobBtn, typeof alive === 'number' && alive > 0);
+        });
+      }
+      if (step16SpawnBossBtn) {
+        step16SpawnBossBtn.addEventListener('click', function () {
+          const alive = callStep16Export('_sh_spawn_behemoth_boss');
+          flashStep16(step16SpawnBossBtn, typeof alive === 'number' && alive > 0);
+        });
+      }
+      if (step16BestiaryBtn) {
+        step16BestiaryBtn.addEventListener('click', function () {
+          const tab = callStep16Export('_sh_open_bestiary');
+          flashStep16(step16BestiaryBtn, tab === 7);
         });
       }
     })();

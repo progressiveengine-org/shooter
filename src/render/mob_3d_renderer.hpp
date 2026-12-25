@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <unordered_map>
+#include <vector>
+
+#include "gameplay/mobs_and_lairs.hpp"
+
+#ifndef SH_HAS_PROGRESSIVE_ENGINE
+#define SH_HAS_PROGRESSIVE_ENGINE 0
+#endif
+
+#if SH_HAS_PROGRESSIVE_ENGINE
+#include "engine/engine.h"
+#include "engine/procedural_vfx.h"
+#endif
+
+namespace shooter::render {
+
+#if SH_HAS_PROGRESSIVE_ENGINE
+
+/**
+ * Renders all 7 distinct Step-16 Mob silhouettes, pulsing Mob Lairs, hovering
+ * Kinetic debris, flying Acid globs, bubbling Acid pools, chain-lightning /
+ * psychic / telekinetic beams (`fs::vfx::BeamArcPool`), and expanding jumpable
+ * Seismic Shockwave rings (`fs::vfx::ShockwaveRingPool`).
+ *
+ * Uses zero dynamic `fs::Light` objects so WebGL 2 and GLES3 never stall.
+ */
+class Mob3DRenderer {
+ public:
+  void init(const std::shared_ptr<fs::Scene>& scene);
+  void clear();
+
+  void sync(const gameplay::MobsAndLairsSystem& sys,
+            bool thermal_active,
+            double elapsed_s,
+            double dt_s);
+
+  void spawnShockwaveRing(const Vec3& center,
+                          double end_radius_m,
+                          std::uint32_t color_hex,
+                          double duration_s = 1.1);
+
+  [[nodiscard]] bool isInitialized() const noexcept { return root_ != nullptr; }
+  [[nodiscard]] std::size_t activeMobRigCount() const noexcept { return mob_rigs_.size(); }
+  [[nodiscard]] std::size_t lairMeshCount() const noexcept { return lair_groups_.size(); }
+  [[nodiscard]] std::size_t activeBeamSegmentCount() const noexcept {
+    return beam_pool_.activeSegmentCount();
+  }
+  [[nodiscard]] std::size_t activeShockwaveCount() const noexcept {
+    return shockwave_pool_.activeCount();
+  }
+
+ private:
+  struct MobVisualRig {
+    gameplay::MobKind kind = gameplay::MobKind::Phantom;
+    std::shared_ptr<fs::Group> root;
+    std::shared_ptr<fs::Group> body;
+    std::shared_ptr<fs::Group> limb_l;
+    std::shared_ptr<fs::Group> limb_r;
+    std::shared_ptr<fs::Mesh> weakpoint_glow;
+    std::shared_ptr<fs::Mesh> shield_or_aura;
+    std::vector<std::shared_ptr<fs::Material>> cloak_materials;
+  };
+
+  std::shared_ptr<fs::Scene> scene_;
+  std::shared_ptr<fs::Group> root_;
+  std::unordered_map<std::uint32_t, MobVisualRig> mob_rigs_;
+  std::vector<std::shared_ptr<fs::Group>> lair_groups_;
+  std::vector<std::shared_ptr<fs::Mesh>> debris_meshes_;
+  std::vector<std::shared_ptr<fs::Mesh>> acid_glob_meshes_;
+  std::vector<std::shared_ptr<fs::Mesh>> acid_pool_meshes_;
+  fs::vfx::BeamArcPool beam_pool_;
+  fs::vfx::ShockwaveRingPool shockwave_pool_;
+
+  [[nodiscard]] MobVisualRig buildMobRig(gameplay::MobKind kind);
+};
+
+#endif  // SH_HAS_PROGRESSIVE_ENGINE
+
+}  // namespace shooter::render

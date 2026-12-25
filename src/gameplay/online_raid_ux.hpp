@@ -15,6 +15,7 @@ enum class OnlineMatchMode : std::uint8_t {
   PvPvEExtraction = 1,
   Domination4v4 = 2,
   SniperDuel = 3,
+  LairPurge = 4,
 };
 
 [[nodiscard]] const char* onlineMatchModeName(OnlineMatchMode mode) noexcept;

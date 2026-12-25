@@ -82,6 +82,7 @@ struct ArenaBuilder {
       pe_scene->bot_flashlight_groups.clear();
       pe_scene->optiwand_marker_meshes.clear();
       pe_scene->radio_ping_groups.clear();
+      pe_scene->mob_renderer.clear();
       pe_scene->recent_tracers_.clear();
       pe_scene->last_synced_tick_ = 0xFFFFFFFFu;
       pe_scene->target_geometry = nullptr;
@@ -139,6 +140,9 @@ struct ArenaBuilder {
 
       pe_scene->vfx.clear();
       pe_scene->vfx.attachToScene(*pe_scene->scene);
+
+      // Step 16: dedicated mob / lair / projectile / beam / shockwave renderer.
+      pe_scene->mob_renderer.init(pe_scene->scene);
     }
   }
 #else
@@ -4838,6 +4842,22 @@ void ShooterPeScene::syncOptiwandAndRadioPings(
   dynamic_group->updateMatrixWorld(true);
 }
 
+void ShooterPeScene::syncMobsAndLairs(const gameplay::MobsAndLairsSystem& mobs,
+                                     bool thermal_active,
+                                     double elapsed_s,
+                                     double dt_s) {
+  if (!scene) {
+    return;
+  }
+  if (!mob_renderer.isInitialized()) {
+    mob_renderer.init(scene);
+  }
+  mob_renderer.sync(mobs, thermal_active, elapsed_s, dt_s);
+  if (dynamic_group) {
+    dynamic_group->updateMatrixWorld(true);
+  }
+}
+
 void ShooterPeScene::syncFromReplayPlayback(const fs::replay::ReplayPlayback& playback,
                                             double dt_s) {
   if (!playback.active() || !camera || !scene) {
@@ -5615,6 +5635,11 @@ ArenaGeometrySpec buildMultiStoryRangeArena(spatial::Bvh3D& out_bvh,
                 ++builder.spec.pe_static_mesh_count;
               }
             }
+            // Step 16: the GLB path re-anchors the mob renderer onto the same
+            // scene so mobs, lairs, beams and shockwaves also draw over props.
+            if (out_scene != nullptr) {
+              out_scene->mob_renderer.init(out_scene->scene);
+            }
           }
         }
       }
@@ -5626,6 +5651,8 @@ ArenaGeometrySpec buildMultiStoryRangeArena(spatial::Bvh3D& out_bvh,
   out_bvh.build(std::move(builder.tris));
 
   if (out_scene != nullptr && out_scene->scene) {
+    // Step 16: guarantees the mob / lair renderer exists on the synthetic path too.
+    out_scene->mob_renderer.init(out_scene->scene);
     out_scene->scene->updateMatrixWorld(true);
   }
   return builder.spec;

@@ -22,10 +22,10 @@ constexpr double kMaxOrbitPitchRad = 1.05;
 constexpr double kGridSnapXZ = 0.25;
 constexpr double kGridSnapY = 0.05;
 
-// Total number of ScenarioPropKind values (ExplosiveBarrel .. Zipline).
-constexpr std::uint8_t kScenarioPropKindCount = 14u;
+// Total number of ScenarioPropKind values (ExplosiveBarrel .. MobHeavyBoss).
+constexpr std::uint8_t kScenarioPropKindCount = 18u;
 // Highest accepted numeric `kind` value in persisted scenario JSON.
-constexpr int kScenarioPropKindMaxIndex = 13;
+constexpr int kScenarioPropKindMaxIndex = 17;
 
 [[nodiscard]] bool containsAttachment(const std::vector<AttachmentKind>& attachments,
                                       AttachmentKind kind) {
@@ -73,6 +73,14 @@ void addAttachmentUnique(std::vector<AttachmentKind>& attachments, AttachmentKin
       return "ladder";
     case ScenarioPropKind::Zipline:
       return "zipline";
+    case ScenarioPropKind::MobLair:
+      return "mob_lair";
+    case ScenarioPropKind::MobPhantom:
+      return "mob_phantom";
+    case ScenarioPropKind::MobKineticPsy:
+      return "mob_kinetic_psy";
+    case ScenarioPropKind::MobHeavyBoss:
+      return "mob_heavy_boss";
   }
   return "explosive_barrel";
 }
@@ -133,6 +141,22 @@ void addAttachmentUnique(std::vector<AttachmentKind>& attachments, AttachmentKin
   }
   if (text == "zipline") {
     out = ScenarioPropKind::Zipline;
+    return true;
+  }
+  if (text == "mob_lair") {
+    out = ScenarioPropKind::MobLair;
+    return true;
+  }
+  if (text == "mob_phantom") {
+    out = ScenarioPropKind::MobPhantom;
+    return true;
+  }
+  if (text == "mob_kinetic_psy") {
+    out = ScenarioPropKind::MobKineticPsy;
+    return true;
+  }
+  if (text == "mob_heavy_boss") {
+    out = ScenarioPropKind::MobHeavyBoss;
     return true;
   }
   return false;
@@ -605,7 +629,7 @@ class JsonParser {
 
 /**
  * Reads a scenario prop kind: either a symbolic key (for example `auto_turret`) or
- * an integer enum value in the closed range `0..13` (brush payloads).
+ * an integer enum value in the closed range `0..17` (brush payloads).
  */
 [[nodiscard]] bool readScenarioPropKindField(const JsonValue& obj,
                                              ScenarioPropKind& out,
@@ -875,6 +899,14 @@ const char* scenarioPropKindName(ScenarioPropKind kind) noexcept {
       return "LADDER";
     case ScenarioPropKind::Zipline:
       return "ZIPLINE";
+    case ScenarioPropKind::MobLair:
+      return "MOB LAIR";
+    case ScenarioPropKind::MobPhantom:
+      return "MOB PHANTOM";
+    case ScenarioPropKind::MobKineticPsy:
+      return "MOB KINETIC/PSY";
+    case ScenarioPropKind::MobHeavyBoss:
+      return "MOB BEHEMOTH";
   }
   return "UNKNOWN PROP";
 }

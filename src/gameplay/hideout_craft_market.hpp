@@ -74,6 +74,9 @@ enum class CraftOutputKind : std::uint8_t {
   Medkit = 3,
   TripwireMine = 4,
   RemoteC4 = 5,
+  PsyBlocker = 6,
+  AntiShock = 7,
+  EliteApRounds = 8,
 };
 
 struct CraftRecipe {

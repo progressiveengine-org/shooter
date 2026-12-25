@@ -158,6 +158,31 @@ void drawBar(fs::Ctx2D& g, double x, double y, double w, double h,
   g.stroke();
 }
 
+// Step 16: the apex boss bar and the telegraph warning banner form one compact
+// top-center combat stack docked directly under the compass bearing readout.
+constexpr double kMobStackTopY = 70.0;
+constexpr double kMobBossBarH = 40.0;
+constexpr double kMobWarnBarH = 26.0;
+constexpr double kMobTopGap = 6.0;
+
+/** Vertical space the Step-16 top-center combat stack steals from other panels. */
+double mobTopStackOffset(const CombatHudState& s) noexcept {
+  double off = 0.0;
+  if (s.mob_boss_active) {
+    off += kMobBossBarH + kMobTopGap;
+  }
+  if (!s.mob_warning_banner.empty()) {
+    off += kMobWarnBarH + kMobTopGap;
+  }
+  return off;
+}
+
+// Step 16: forward declaration - the BESTIARY countermeasure strip inside the
+// inventory modal reuses the shared tactical status pill defined further down.
+double drawTacticalStatusPill(fs::Ctx2D& g, double x, double y,
+                              const std::string& label, int r, int gr, int b,
+                              bool bright, double pulse);
+
 void drawNvgOverlay(fs::Ctx2D& g, int w, int h) {
   const double fw = static_cast<double>(w);
   const double fh = static_cast<double>(h);
@@ -329,6 +354,34 @@ void drawTopTacticalTelemetry(fs::Ctx2D& g, const CombatHudState& s, int w) {
     step15_badge += "[LOBBY]";
   }
 
+  // Step 16: live mob / lair / trophy telemetry plus the active crafted
+  // countermeasure badges, folded into the same compact top strip.
+  std::string step16_badge;
+  if (s.alive_mob_count > 0u || s.active_lair_count > 0u ||
+      s.total_mob_trophies > 0u) {
+    step16_badge = "[MOBS:" + std::to_string(s.alive_mob_count) + " LAIRS:" +
+                   std::to_string(s.active_lair_count) + " TROPHIES:" +
+                   std::to_string(s.total_mob_trophies) + "]";
+  }
+  if (s.psy_blocker_s > 0.0) {
+    char psy_buf[32];
+    std::snprintf(psy_buf, sizeof(psy_buf), "[PSY-BLK %ds]",
+                  static_cast<int>(std::lround(std::max(0.0, s.psy_blocker_s))));
+    if (!step16_badge.empty()) {
+      step16_badge += " ";
+    }
+    step16_badge += psy_buf;
+  }
+  if (s.anti_shock_s > 0.0) {
+    char shock_buf[32];
+    std::snprintf(shock_buf, sizeof(shock_buf), "[ANTI-SHK %ds]",
+                  static_cast<int>(std::lround(std::max(0.0, s.anti_shock_s))));
+    if (!step16_badge.empty()) {
+      step16_badge += " ";
+    }
+    step16_badge += shock_buf;
+  }
+
   // Step 12: compact environment badge (post-FX preset, acoustic zone, wetness
   // sheen, and live powered security hardware) folded into the top status strip.
   std::string env_badge;
@@ -374,6 +427,9 @@ void drawTopTacticalTelemetry(fs::Ctx2D& g, const CombatHudState& s, int w) {
   }
   if (!step15_badge.empty()) {
     line += " | " + step15_badge;
+  }
+  if (!step16_badge.empty()) {
+    line += " | " + step16_badge;
   }
   if (!nvg_badge.empty()) {
     line += " | " + nvg_badge;
@@ -1070,7 +1126,8 @@ void drawSafeZoneBadge(fs::Ctx2D& g, const CombatHudState& s, int w) {
   const double raid_banner_offset = s.raid_event_banner.empty() ? 0.0 : 28.0;
   const double by =
       (((!s.zones.empty() && s.winner_team >= 0) ? 172.0 : 148.0) +
-       raid_banner_offset);
+       raid_banner_offset) +
+      mobTopStackOffset(s);
 
   const int emerald_r = 52;
   const int emerald_g = 188;
@@ -1530,7 +1587,7 @@ void drawCompassAndObjective(fs::Ctx2D& g, const CombatHudState& s, int w) {
   // Step 12: a live raid event banner occupies the slot right under the compass,
   // so the objective / mode bar slides down cleanly beneath it.
   const double raid_banner_offset = s.raid_event_banner.empty() ? 0.0 : 28.0;
-  const double obj_y = 68.0 + raid_banner_offset;
+  const double obj_y = 68.0 + raid_banner_offset + mobTopStackOffset(s);
   const double pad_x = 10.0;
   const double pad_y = 6.0;
   const double header_h = 18.0;
@@ -2407,7 +2464,14 @@ void drawInventoryModal(fs::Ctx2D& g,
   // Show faction reputation summary right in the modal header when non-empty.
   // On the CRAFT/MKT tab the career + parts line replaces it so the player can
   // always read LVL / clan / SCRAP / ELEC next to the recipes and live prices.
-  const int active_tab = std::clamp(s.inventory_tab, 0, 6);
+  // The Step-16 BESTIARY tab swaps in the codex / trophy / countermeasure readout.
+  std::size_t scanned_count = 0u;
+  for (const HudBestiaryRow& row : s.bestiary_rows) {
+    if (row.scanned) {
+      ++scanned_count;
+    }
+  }
+  const int active_tab = std::clamp(s.inventory_tab, 0, 7);
   std::string header_right = s.faction_summary;
   if (active_tab == 6) {
     const std::string clan_lbl = "[" + (s.clan_tag.empty() ? "PE-LAB" : s.clan_tag) + "]";
@@ -2417,13 +2481,23 @@ void drawInventoryModal(fs::Ctx2D& g,
                   static_cast<unsigned>(s.scrap_parts),
                   static_cast<unsigned>(s.electronics_parts));
     header_right = econ_buf;
+  } else if (active_tab == 7) {
+    char codex_buf[128];
+    std::snprintf(codex_buf, sizeof(codex_buf),
+                  "TROPHIES %u | PSY-BLK %.0fs | ANTI-SHK %.0fs",
+                  static_cast<unsigned>(s.total_mob_trophies),
+                  std::max(0.0, s.psy_blocker_s),
+                  std::max(0.0, s.anti_shock_s));
+    header_right = codex_buf;
   }
   if (!header_right.empty()) {
     g.font(mw < 520.0 ? "600 8px ui-monospace, monospace"
                       : "700 9px ui-monospace, monospace");
     g.textAlign("right");
     g.fillStyle(active_tab == 6 ? rgbaCss(kCyanR, kCyanG, kCyanB, 0.98)
-                                : rgbaCss(228, 198, 114, 0.96));
+                                : (active_tab == 7
+                                       ? rgbaCss(206, 150, 246, 0.98)
+                                       : rgbaCss(228, 198, 114, 0.96)));
     const double fx = close_x - 8.0;
     g.fillText(header_right, fx, my + header_h * 0.5 + 0.5,
                std::max(80.0, fx - (mx + 20.0)));
@@ -2446,8 +2520,9 @@ void drawInventoryModal(fs::Ctx2D& g,
   g.fillStyle(rgbaCss(246, 214, 208, 0.98));
   g.fillText("[CLOSE]", close.x + close.w * 0.5, close.y + close.h * 0.5 + 0.5);
 
-  // Seven clickable header tabs side-by-side (Step 13 adds HIDEOUT and
-  // CRAFT/MKT): BACKPACK / STASH / TRADER / MAIL / QUESTS / HIDEOUT / CRAFT/MKT.
+  // Eight clickable header tabs side-by-side (Step 13 adds HIDEOUT and
+  // CRAFT/MKT, Step 16 adds BESTIARY): BACKPACK / STASH / TRADER / MAIL /
+  // QUESTS / HIDEOUT / CRAFT-MKT / BESTIARY.
   auto drawHeaderTab = [&](const HudRect& r,
                            const std::string& label,
                            bool active,
@@ -2501,6 +2576,13 @@ void drawInventoryModal(fs::Ctx2D& g,
                 kAmberR, kAmberG, kAmberB);
   drawHeaderTab(layout.tab_market, "[CRAFT/MKT]", active_tab == 6,
                 kBlueR, kBlueG, kBlueB);
+  const std::string bestiary_tab_label =
+      (scanned_count > 0u)
+          ? ("[CODEX " + std::to_string(scanned_count) + "/" +
+             std::to_string(std::max<std::size_t>(7u, s.bestiary_rows.size())) + "]")
+          : std::string("[BESTIARY]");
+  drawHeaderTab(layout.tab_bestiary, bestiary_tab_label, active_tab == 7, 186, 110,
+                232);
 
   if (s.unread_mail_count > 0u) {
     const double bw = 18.0;
@@ -2541,7 +2623,141 @@ void drawInventoryModal(fs::Ctx2D& g,
   int hovered_idx = -1;
   std::string hovered_tooltip;
 
-  for (int idx = 0; idx < kCols * kRows; ++idx) {
+  // Step 16: the BESTIARY CODEX owns a full-width row list instead of the 5x4 item
+  // grid, so each archetype gets a readable name / kills / trophy / weakpoint /
+  // counterplay line without being squeezed into a 60 px cell.
+  if (active_tab == 7) {
+    const double list_x = mx + 12.0;
+    const double list_w = std::max(60.0, mw - 24.0);
+    const double list_top = layout.grid_cells[0].y;
+    const double list_bottom = layout.btn_sell_trophies.y - 10.0;
+    const double list_h = std::max(40.0, list_bottom - list_top);
+    const std::size_t row_count = s.bestiary_rows.size();
+    const std::size_t slots =
+        row_count > 0u ? std::min<std::size_t>(row_count, 7u) : 0u;
+    const double row_gap = 3.0;
+    const double row_h = slots > 0u
+                             ? std::max(18.0, (list_h - row_gap * static_cast<double>(
+                                                     slots > 0u ? slots - 1u : 0u)) /
+                                                  static_cast<double>(slots))
+                             : list_h;
+
+    if (row_count == 0u) {
+      g.font("700 10px ui-monospace, monospace");
+      g.textAlign("center");
+      g.textBaseline("middle");
+      g.fillStyle(rgbaCss(206, 150, 246, 0.92));
+      g.fillText("NO SPECIMENS LOGGED - HUNT A MOB LAIR", list_x + list_w * 0.5,
+                 list_top + list_h * 0.5);
+      g.textAlign("left");
+    }
+
+    for (std::size_t i = 0; i < slots; ++i) {
+      const HudBestiaryRow& row = s.bestiary_rows[i];
+      const bool known = row.discovered || row.scanned;
+      const double ry = list_top + static_cast<double>(i) * (row_h + row_gap);
+
+      int cr = 186;
+      int cg = 110;
+      int cb = 232;
+      if (!known) {
+        cr = kMutedR;
+        cg = kMutedG;
+        cb = kMutedB;
+      } else if (row.scanned) {
+        cr = kGreenR;
+        cg = kGreenG;
+        cb = kGreenB;
+      }
+
+      const bool hovered_row = (s.hovered_grid_slot == static_cast<int>(i));
+      g.fillStyle(hovered_row ? rgbaCss(cr, cg, cb, 0.20)
+                              : "rgba(20, 27, 23, 0.92)");
+      g.beginPath();
+      g.roundRect(list_x, ry, list_w, row_h, 3.5);
+      g.fill();
+      g.strokeStyle(hovered_row ? rgbaCss(cr, cg, cb, 0.98)
+                                : "rgba(116, 134, 102, 0.40)");
+      g.lineWidth(hovered_row ? 1.8 : 1.0);
+      g.beginPath();
+      g.roundRect(list_x, ry, list_w, row_h, 3.5);
+      g.stroke();
+
+      // Accent tick on the left edge carries the discovered / scanned state.
+      g.fillStyle(rgbaCss(cr, cg, cb, 0.94));
+      g.beginPath();
+      g.roundRect(list_x + 2.0, ry + 3.0, 3.2, row_h - 6.0, 1.4);
+      g.fill();
+
+      // Name + state badge on the first line.
+      const std::string name_lbl =
+          row.name.empty() ? ("MOB #" + std::to_string(i + 1u)) : row.name;
+      g.font("700 9px ui-monospace, monospace");
+      g.textAlign("left");
+      g.textBaseline("middle");
+      g.fillStyle(rgbaCss(kTextR, kTextG, kTextB, 0.99));
+      g.fillText(known ? name_lbl : "UNKNOWN SPECIMEN", list_x + 10.0, ry + 11.0,
+                 list_w - 106.0);
+
+      const char* badge =
+          row.scanned ? "SCANNED" : (row.discovered ? "DISCOVERED" : "UNKNOWN");
+      char stat_buf[96];
+      std::snprintf(stat_buf, sizeof(stat_buf), "%s  K%u  x%u  %uCR", badge,
+                    static_cast<unsigned>(row.kills),
+                    static_cast<unsigned>(row.trophy_count),
+                    static_cast<unsigned>(row.trophy_credits));
+      g.font("700 8px ui-monospace, monospace");
+      g.textAlign("right");
+      g.fillStyle(rgbaCss(cr, cg, cb, 0.96));
+      g.fillText(stat_buf, list_x + list_w - 8.0, ry + 11.0, list_w * 0.52);
+      g.textAlign("left");
+
+      // Ability / weakpoint / counterplay lines, only in the tall-enough layout.
+      if (row_h >= 42.0) {
+        g.font("600 7.5px ui-monospace, monospace");
+        g.fillStyle(rgbaCss(cr, cg, cb, 0.90));
+        g.fillText(known && !row.ability_summary.empty()
+                       ? ("ABILITY: " + row.ability_summary)
+                       : std::string("ABILITY: UNSCANNED - USE 9 / 0 / U"),
+                   list_x + 10.0, ry + 23.5, list_w - 18.0);
+        g.fillStyle(rgbaCss(kCrimsonR, kCrimsonG, kCrimsonB, 0.94));
+        g.fillText(row.scanned && !row.weakpoint_hint.empty()
+                       ? ("WEAKPOINT: " + row.weakpoint_hint)
+                       : std::string("WEAKPOINT: SCAN TO REVEAL"),
+                   list_x + 10.0, ry + 34.0, list_w - 18.0);
+      }
+      if (row_h >= 54.0) {
+        g.fillStyle(rgbaCss(kGreenR, kGreenG, kGreenB, 0.92));
+        g.fillText(row.scanned && !row.counterplay_hint.empty()
+                       ? ("COUNTER: " + row.counterplay_hint)
+                       : std::string("COUNTER: HOLD FIRE - SCAN FIRST"),
+                   list_x + 10.0, ry + row_h - 9.0, list_w - 18.0);
+      }
+
+      if (hovered_row) {
+        hovered_idx = static_cast<int>(i);
+        std::string tip = name_lbl + " | " + badge + " | KILLS " +
+                          std::to_string(row.kills) + " | " +
+                          (row.trophy_name.empty() ? std::string("TROPHY")
+                                                   : row.trophy_name) +
+                          " x" + std::to_string(row.trophy_count) + " (" +
+                          std::to_string(row.trophy_credits) + " CR)";
+        if (!row.ability_summary.empty()) {
+          tip += " | " + row.ability_summary;
+        }
+        if (!row.weakpoint_hint.empty()) {
+          tip += " | WEAK: " + row.weakpoint_hint;
+        }
+        if (!row.counterplay_hint.empty()) {
+          tip += " | " + row.counterplay_hint;
+        }
+        hovered_tooltip = tip;
+      }
+    }
+  }
+
+  // The 5x4 item grid is suppressed on the BESTIARY tab; every other tab keeps it.
+  for (int idx = 0; active_tab != 7 && idx < kCols * kRows; ++idx) {
     const HudRect& r = layout.grid_cells[idx];
     const double cx = r.x;
     const double cy = r.y;
@@ -3095,6 +3311,46 @@ void drawInventoryModal(fs::Ctx2D& g,
     }
   }
 
+  if (active_tab == 7) {
+    // Step 16: the BESTIARY view keeps the active crafted countermeasures
+    // readable above the grid so the operator always knows how long the
+    // PSY-BLOCKER / ANTI-SHOCK window lasts before the next psychic or EMP hit.
+    const double strip_h = 18.0;
+    const double strip_y = layout.grid_cells[0].y - strip_h - 5.0;
+    if (strip_y > layout.tab_bestiary.y + layout.tab_bestiary.h) {
+      double sx = mx + 12.0;
+      const double strip_right = mx + mw - 12.0;
+      if (s.psy_blocker_s > 0.0) {
+        char psy_buf[48];
+        std::snprintf(psy_buf, sizeof(psy_buf), "[PSY-BLOCKER %.0fs]",
+                      std::max(0.0, s.psy_blocker_s));
+        sx += drawTacticalStatusPill(g, sx, strip_y, psy_buf, 168, 96, 232, true,
+                                     0.6) +
+              6.0;
+      }
+      if (s.anti_shock_s > 0.0) {
+        char shk_buf[48];
+        std::snprintf(shk_buf, sizeof(shk_buf), "[ANTI-SHOCK %.0fs]",
+                      std::max(0.0, s.anti_shock_s));
+        sx += drawTacticalStatusPill(g, sx, strip_y, shk_buf, kCyanR, kCyanG,
+                                     kCyanB, true, 0.6) +
+              6.0;
+      }
+      if (sx > mx + 12.0 && sx < strip_right) {
+        char tot_buf[72];
+        std::snprintf(tot_buf, sizeof(tot_buf), "TROPHIES %u | MOBS %zu | LAIRS %zu",
+                      static_cast<unsigned>(s.total_mob_trophies),
+                      s.alive_mob_count, s.active_lair_count);
+        g.font("700 8px ui-monospace, monospace");
+        g.textAlign("right");
+        g.textBaseline("middle");
+        g.fillStyle(rgbaCss(kCrimsonR, kCrimsonG + 30, kCrimsonB + 30, 0.94));
+        g.fillText(tot_buf, strip_right, strip_y + 9.0, strip_right - sx);
+        g.textAlign("left");
+      }
+    }
+  }
+
   // Bottom utility action bar inside the modal: CLEAN / REPAIR / INSURE / SEND MAIL.
   auto drawActionButton = [&](const HudRect& r,
                               const std::string& label,
@@ -3121,6 +3377,9 @@ void drawInventoryModal(fs::Ctx2D& g,
     g.fillText(label, r.x + r.w * 0.5, r.y + r.h * 0.5 + 0.5, r.w - 8.0);
   };
 
+  drawActionButton(layout.btn_sell_trophies,
+                   "SELL TROPHIES " + std::to_string(s.total_mob_trophies), true,
+                   186, 110, 232);
   drawActionButton(layout.btn_clean_weapon,
                    "CLEAN " + std::to_string(s.clean_cost_credits) + " CR", true,
                    kAmberR, kAmberG, kAmberB);
@@ -3143,12 +3402,16 @@ void drawInventoryModal(fs::Ctx2D& g,
   g.font("600 9px ui-monospace, monospace");
   g.textAlign("center");
   g.textBaseline("middle");
-  if (hovered_idx >= 0) {
+  if (active_tab == 7 && s.bestiary_rows.empty()) {
+    g.fillStyle(rgbaCss(206, 150, 246, 0.98));
+    g.fillText("BESTIARY EMPTY - HUNT A MOB LAIR, THEN SCAN THE SPECIMEN",
+               mx + mw * 0.5, foot_y, mw - 24.0);
+  } else if (hovered_idx >= 0) {
     g.fillStyle(rgbaCss(246, 226, 166, 0.98));
     g.fillText(hovered_tooltip, mx + mw * 0.5, foot_y, mw - 24.0);
   } else {
     g.fillStyle(rgbaCss(kMutedR, kMutedG, kMutedB, 0.94));
-    g.fillText("TAB/I CLOSE  |  LMB: USE/STASH/BUY/CLAIM/UPGRADE/CRAFT",
+    g.fillText("TAB/I CLOSE | LMB: USE/STASH/BUY/CLAIM/CRAFT | [9/0/U] SCAN MOBS | SELL TROPHIES",
                mx + mw * 0.5, foot_y, mw - 24.0);
   }
   g.textAlign("left");
@@ -3884,7 +4147,7 @@ void drawRaidEventBanner(fs::Ctx2D& g, const CombatHudState& s, int w) {
   const double bh = 24.0;
   const double bx = (fw - bw) * 0.5;
   // Clears the compass panel and its numeric bearing readout above.
-  const double by = 70.0;
+  const double by = 70.0 + mobTopStackOffset(s);
 
   static double banner_clock = 0.0;
   banner_clock += 0.20;
@@ -4300,8 +4563,27 @@ void drawDevSandboxPanel(fs::Ctx2D& g, const CombatHudState& s, int w, int h) {
   drawDevButton(layout.btn_mount_chest, "CHEST RIG", s.dev_mount_slot == 4,
                 emerald_r, emerald_g, emerald_b);
 
+  // Step 16: mob spawn section - a cycling mob-pack spawn plus the apex behemoth.
+  const double spawn_sec_y = layout.btn_spawn_mob.y - 14.0;
+  g.font("700 8px ui-monospace, monospace");
+  g.textAlign("left");
+  g.textBaseline("middle");
+  g.fillStyle(rgbaCss(kCrimsonR, kCrimsonG + 24, kCrimsonB + 18, 0.94));
+  g.fillText("STEP-16 MOB SPAWN", p.x + 10.0, spawn_sec_y);
+  g.strokeStyle(kBorderOliveSoft);
+  g.lineWidth(0.9);
+  g.beginPath();
+  g.moveTo(p.x + 126.0, spawn_sec_y);
+  g.lineTo(p.x + p.w - 10.0, spawn_sec_y);
+  g.stroke();
+
+  drawDevButton(layout.btn_spawn_mob, "SPAWN MOB PACK",
+                s.alive_mob_count > 0u, orange_r, orange_g, orange_b);
+  drawDevButton(layout.btn_spawn_boss, "SPAWN BEHEMOTH", s.mob_boss_active,
+                kCrimsonR, kCrimsonG, kCrimsonB);
+
   // Footer controls legend.
-  const double foot_y = layout.btn_mount_pack_side.y + layout.btn_mount_pack_side.h + 14.0;
+  const double foot_y = layout.btn_spawn_mob.y + layout.btn_spawn_mob.h + 14.0;
   g.strokeStyle(kBorderOliveSoft);
   g.lineWidth(0.9);
   g.beginPath();
@@ -4314,9 +4596,9 @@ void drawDevSandboxPanel(fs::Ctx2D& g, const CombatHudState& s, int w, int h) {
   g.fillStyle(rgbaCss(kMutedR, kMutedG, kMutedB, 0.94));
   g.fillText("[F1] PANEL  [F5] 1P/3P  [F] PICKUP", p.x + 10.0, foot_y + 8.0,
              p.w - 20.0);
-  g.fillText("[SPACE] VAULT FENCE  [Q/E] ORBIT", p.x + 10.0, foot_y + 22.0,
+  g.fillText("[SPACE] VAULT FENCE  [Q/E] ORBIT", p.x + 10.0, foot_y + 21.0,
              p.w - 20.0);
-  g.fillText("[RMB DRAG] 360 CAMERA ORBIT", p.x + 10.0, foot_y + 36.0,
+  g.fillText("[RMB DRAG] 360 CAMERA ORBIT", p.x + 10.0, foot_y + 34.0,
              p.w - 20.0);
   g.textAlign("left");
 }
@@ -5259,7 +5541,7 @@ void drawAiRadioCallout(fs::Ctx2D& g, const CombatHudState& s, int w) {
 
   // Top-center-low: clear of the compass, objective card, and safe-zone chip.
   const double raid_offset = s.raid_event_banner.empty() ? 0.0 : 28.0;
-  const double by = 186.0 + raid_offset;
+  const double by = 186.0 + raid_offset + mobTopStackOffset(s);
 
   static double callout_clock = 0.0;
   callout_clock += 0.2;
@@ -5514,9 +5796,449 @@ void drawCommoRose(fs::Ctx2D& g, const CombatHudState& s, int w, int h) {
 }
 
 /**
+ * Step 16: Apex boss health bar plus the pulsing telegraph warning banner,
+ * stacked top-center directly beneath the compass bearing readout. The crimson
+ * bar carries the boss name, the `PHASE I/II/III` pips and the live HP percent;
+ * the banner is a high-contrast combat alert so the correct counter never gets
+ * lost in the middle of a boss phase transition.
+ */
+void drawMobTopCombatStack(fs::Ctx2D& g, const CombatHudState& s, int w) {
+  const double fw = static_cast<double>(w);
+  // Stacks under the compass bearing readout, and under the Step-12 raid event
+  // banner whenever that banner owns the slot immediately below the compass.
+  const double raid_offset = s.raid_event_banner.empty() ? 0.0 : 28.0;
+  double y = kMobStackTopY + raid_offset;
+
+  static double mob_clock = 0.0;
+  mob_clock += 0.18;
+  const double pulse = 0.5 + 0.5 * std::sin(mob_clock);
+
+  if (s.mob_boss_active) {
+    const double bw = std::min(fw - 24.0, std::max(260.0, fw * 0.52));
+    const double bh = kMobBossBarH;
+    const double bx = (fw - bw) * 0.5;
+    const double hp = std::clamp(static_cast<double>(s.mob_boss_hp_ratio), 0.0, 1.0);
+    const std::string boss_name =
+        s.mob_boss_name.empty() ? std::string("GRAV-BEHEMOTH") : s.mob_boss_name;
+
+    // Menacing crimson/amber slab with a heavy double stroke.
+    g.fillStyle("rgba(26, 10, 10, 0.94)");
+    g.beginPath();
+    g.roundRect(bx, y, bw, bh, 5.0);
+    g.fill();
+    g.strokeStyle(rgbaCss(kCrimsonR, kCrimsonG, kCrimsonB, 0.78 + 0.20 * pulse));
+    g.lineWidth(1.8);
+    g.beginPath();
+    g.roundRect(bx, y, bw, bh, 5.0);
+    g.stroke();
+    g.strokeStyle(rgbaCss(kAmberR, kAmberG, kAmberB, 0.42));
+    g.lineWidth(1.0);
+    g.beginPath();
+    g.roundRect(bx + 2.5, y + 2.5, bw - 5.0, bh - 5.0, 4.0);
+    g.stroke();
+
+    // Left apex tag block.
+    g.fillStyle(rgbaCss(kCrimsonR, kCrimsonG, kCrimsonB, 0.94));
+    g.beginPath();
+    g.roundRect(bx + 6.0, y + 6.0, 4.0, bh - 12.0, 2.0);
+    g.fill();
+
+    g.font("700 11px ui-monospace, monospace");
+    g.textAlign("left");
+    g.textBaseline("middle");
+    g.fillStyle(rgbaCss(252, 226, 208, 0.99));
+    g.fillText("APEX // " + boss_name, bx + 15.0, y + 12.0, bw - 118.0);
+
+    // `PHASE I / II / III` pips on the right of the title row.
+    const std::uint8_t phase =
+        static_cast<std::uint8_t>(std::clamp<int>(static_cast<int>(s.mob_boss_phase), 1, 3));
+    const double pip_w = 44.0;
+    const double pip_h = 12.0;
+    const double pip_gap = 4.0;
+    double pip_x = bx + bw - 8.0 - (pip_w * 3.0 + pip_gap * 2.0);
+    static const char* const kPhaseLabel[3] = {"I", "II", "III"};
+    for (int i = 0; i < 3; ++i) {
+      const bool lit = (static_cast<int>(phase) >= i + 1);
+      g.fillStyle(lit ? rgbaCss(kAmberR, kAmberG, kAmberB, 0.30)
+                      : "rgba(24, 18, 16, 0.80)");
+      g.beginPath();
+      g.roundRect(pip_x, y + 6.0, pip_w, pip_h, 2.5);
+      g.fill();
+      g.strokeStyle(lit ? rgbaCss(kAmberR, kAmberG, kAmberB, 0.96)
+                        : "rgba(120, 104, 96, 0.44)");
+      g.lineWidth(lit ? 1.2 : 0.9);
+      g.beginPath();
+      g.roundRect(pip_x, y + 6.0, pip_w, pip_h, 2.5);
+      g.stroke();
+      g.font("700 8px ui-monospace, monospace");
+      g.textAlign("center");
+      g.fillStyle(lit ? rgbaCss(252, 236, 186, 0.99)
+                      : rgbaCss(kMutedR, kMutedG, kMutedB, 0.80));
+      g.fillText(std::string("PHASE ") + kPhaseLabel[i], pip_x + pip_w * 0.5,
+                 y + 6.0 + pip_h * 0.5 + 0.5, pip_w - 3.0);
+      pip_x += pip_w + pip_gap;
+    }
+    g.textAlign("left");
+
+    // Heavy HP rail: crimson body, amber-hot leading edge, tick marks per decile.
+    const double rail_x = bx + 15.0;
+    const double rail_w = bw - 78.0;
+    const double rail_y = y + bh - 17.0;
+    const double rail_h = 11.0;
+    g.fillStyle("rgba(255, 255, 255, 0.08)");
+    g.beginPath();
+    g.roundRect(rail_x, rail_y, rail_w, rail_h, 2.5);
+    g.fill();
+    if (hp > 0.0) {
+      const double fill_w = std::max(2.0, rail_w * hp);
+      const fs::CanvasGradient rail =
+          g.createLinearGradient(rail_x, rail_y, rail_x + rail_w, rail_y);
+      rail.addColorStop(0.0, rgbaCss(kCrimsonR, kCrimsonG, kCrimsonB, 0.98));
+      rail.addColorStop(0.62, rgbaCss(226, 96, 52, 0.98));
+      rail.addColorStop(1.0, rgbaCss(kAmberR, kAmberG, kAmberB, 0.98));
+      g.fillStyle(rail);
+      g.beginPath();
+      g.roundRect(rail_x, rail_y, fill_w, rail_h, 2.5);
+      g.fill();
+      // Hot leading edge catches the eye on every chip of damage.
+      if (fill_w > 4.0) {
+        g.fillStyle(rgbaCss(255, 236, 190, 0.62 + 0.30 * pulse));
+        g.beginPath();
+        g.roundRect(rail_x + fill_w - 3.0, rail_y + 1.0, 3.0, rail_h - 2.0, 1.5);
+        g.fill();
+      }
+    }
+    g.strokeStyle(rgbaCss(kAmberR, kAmberG, kAmberB, 0.34));
+    g.lineWidth(0.9);
+    for (int tick = 1; tick < 10; ++tick) {
+      const double tx = rail_x + rail_w * (static_cast<double>(tick) / 10.0);
+      g.beginPath();
+      g.moveTo(tx, rail_y + 1.0);
+      g.lineTo(tx, rail_y + rail_h - 1.0);
+      g.stroke();
+    }
+
+    const int hp_pct = static_cast<int>(std::lround(hp * 100.0));
+    g.font("700 10px ui-monospace, monospace");
+    g.textAlign("right");
+    g.fillStyle(rgbaCss(252, 214, 176, 0.99));
+    g.fillText(std::to_string(hp_pct) + "%", bx + bw - 15.0, rail_y + rail_h * 0.5 + 0.5);
+    g.textAlign("left");
+
+    y += bh + kMobTopGap;
+  }
+
+  if (!s.mob_warning_banner.empty()) {
+    const double bh = kMobWarnBarH;
+    g.font("700 11.5px ui-monospace, monospace");
+    const double text_w = g.measureText(s.mob_warning_banner).width;
+    const double bw = std::min(fw - 24.0, std::max(250.0, text_w + 54.0));
+    const double bx = (fw - bw) * 0.5;
+
+    const int wr = static_cast<int>(std::lround(232.0 + 20.0 * pulse));
+    const int wg = static_cast<int>(std::lround(96.0 + 84.0 * pulse));
+    const int wb = static_cast<int>(std::lround(64.0 - 30.0 * pulse));
+
+    g.fillStyle(rgbaCss(30, 10, 8, 0.90 + 0.08 * pulse));
+    g.beginPath();
+    g.roundRect(bx, y, bw, bh, 4.5);
+    g.fill();
+    g.strokeStyle(rgbaCss(wr, wg, wb, 0.74 + 0.24 * pulse));
+    g.lineWidth(1.4 + 1.0 * pulse);
+    g.beginPath();
+    g.roundRect(bx, y, bw, bh, 4.5);
+    g.stroke();
+
+    // Paired pulsing hazard chevrons flanking the telegraph text.
+    g.fillStyle(rgbaCss(wr, wg, wb, 0.88 + 0.10 * pulse));
+    for (int side = 0; side < 2; ++side) {
+      const double cx = (side == 0) ? (bx + 13.0) : (bx + bw - 13.0);
+      const double dir = (side == 0) ? 1.0 : -1.0;
+      g.beginPath();
+      g.moveTo(cx - dir * 4.0, y + bh * 0.5 - 5.5);
+      g.lineTo(cx + dir * 2.0, y + bh * 0.5);
+      g.lineTo(cx - dir * 4.0, y + bh * 0.5 + 5.5);
+      g.closePath();
+      g.fill();
+    }
+
+    g.textAlign("center");
+    g.textBaseline("middle");
+    g.fillStyle(rgbaCss(255, 228, 202, 0.94 + 0.05 * pulse));
+    g.fillText(s.mob_warning_banner, bx + bw * 0.5, y + bh * 0.5 + 0.5, bw - 44.0);
+    g.textAlign("left");
+  }
+}
+
+/**
+ * Step 16: psychic + toxic + EMP screen-space interference.
+ *
+ * - Psy-Weaver lock / disorientation: pulsing magenta/violet edge vignette with a
+ *   central lock progress arc and a `[PSY-LOCK]` readout.
+ * - VoltPack EMP: brief cyan horizontal scanline interference plus `[EMP DISRUPTED]`.
+ * - Acid Husk pools: bubbling neon-green haze climbing the lower screen edge.
+ */
+void drawMobStatusInterference(fs::Ctx2D& g, const CombatHudState& s, int w, int h) {
+  const double fw = static_cast<double>(w);
+  const double fh = static_cast<double>(h);
+  if (fw <= 0.0 || fh <= 0.0) {
+    return;
+  }
+
+  static double psy_clock = 0.0;
+  psy_clock += 0.16;
+  const double psy_pulse = 0.5 + 0.5 * std::sin(psy_clock);
+
+  // --- Psy-Weaver lock & disorientation vignette (magenta / violet). ---
+  const double lock = std::clamp(s.psy_lock_progress, 0.0, 1.0);
+  const double disorient = std::clamp(s.psy_disorient_alpha, 0.0, 1.0);
+  if (lock > 0.0 || disorient > 0.0) {
+    const double strength = std::clamp(std::max(lock, disorient), 0.0, 1.0);
+    const double cx = fw * 0.5;
+    const double cy = fh * 0.5;
+    const double outer_r = std::hypot(fw * 0.5, fh * 0.5);
+
+    // Pulsing violet rim: the closer the psy-lock gets to release, the further in
+    // the tint creeps, so the player reads the danger closing in.
+    const double inner_r = std::min(fw, fh) * (0.42 - 0.16 * strength);
+    const fs::CanvasGradient vig =
+        g.createRadialGradient(cx, cy, inner_r, cx, cy, outer_r);
+    vig.addColorStop(0.0, rgbaCss(146, 52, 208, 0.0));
+    vig.addColorStop(0.58, rgbaCss(150, 48, 206, 0.14 * strength * (0.7 + 0.3 * psy_pulse)));
+    vig.addColorStop(1.0, rgbaCss(92, 20, 148, 0.68 * strength * (0.78 + 0.22 * psy_pulse)));
+    g.fillStyle(vig);
+    g.fillRect(0.0, 0.0, fw, fh);
+
+    // Magenta scanline shimmer that only shows while disoriented.
+    if (disorient > 0.05) {
+      g.fillStyle(rgbaCss(196, 86, 232, 0.10 * disorient));
+      for (double sy = 0.0; sy < fh; sy += 6.0) {
+        g.fillRect(0.0, sy, fw, 1.0);
+      }
+    }
+
+    if (lock > 0.0) {
+      // Central lock progress arc: an incomplete violet ring that closes as the
+      // psychic suppressant charges up, ringed by a tighter crimson warning arc.
+      const double ring_r = std::min(fw, fh) * 0.16;
+      g.strokeStyle(rgbaCss(58, 18, 82, 0.72));
+      g.lineWidth(5.0);
+      g.beginPath();
+      g.arc(cx, cy, ring_r, 0.0, kPi * 2.0, false);
+      g.stroke();
+
+      g.strokeStyle(rgbaCss(206, 96, 236, 0.90 + 0.08 * psy_pulse));
+      g.lineWidth(4.2);
+      g.beginPath();
+      g.arc(cx, cy, ring_r, -kPi * 0.5, -kPi * 0.5 + kPi * 2.0 * lock, false);
+      g.stroke();
+
+      if (lock > 0.72) {
+        g.strokeStyle(rgbaCss(kCrimsonR, kCrimsonG, kCrimsonB, 0.62 + 0.34 * psy_pulse));
+        g.lineWidth(1.8);
+        g.beginPath();
+        g.arc(cx, cy, ring_r + 7.0, 0.0, kPi * 2.0, false);
+        g.stroke();
+      }
+
+      // Crosshair tritium pips so the suppressed operator still knows where the
+      // weapon is pointing while the psychic field washes the screen.
+      g.fillStyle(rgbaCss(236, 172, 250, 0.86));
+      for (int side = 0; side < 4; ++side) {
+        const double ang = kPi * 0.5 * static_cast<double>(side);
+        const double px = cx + std::cos(ang) * (ring_r + 13.0);
+        const double py = cy + std::sin(ang) * (ring_r + 13.0);
+        g.beginPath();
+        g.arc(px, py, 1.8, 0.0, kPi * 2.0, false);
+        g.fill();
+      }
+
+      char lock_buf[48];
+      std::snprintf(lock_buf, sizeof(lock_buf), "%d%%",
+                    static_cast<int>(std::lround(lock * 100.0)));
+      g.font("700 11px ui-monospace, monospace");
+      g.textAlign("center");
+      g.textBaseline("middle");
+      g.fillStyle(rgbaCss(248, 216, 255, 0.98));
+      g.fillText(lock_buf, cx, cy + ring_r + 30.0);
+
+      g.font("700 9px ui-monospace, monospace");
+      g.fillText("[PSY-LOCK] BREAK LINE OF SIGHT",
+                 cx, std::max(96.0, cy - ring_r - 24.0), fw - 40.0);
+      g.textAlign("left");
+    }
+  }
+
+  // --- VoltPack EMP glitch bar: cyan horizontal scanline interference. ---
+  const double emp = std::clamp(s.emp_disrupt_alpha, 0.0, 1.0);
+  if (emp > 0.02) {
+    static double emp_clock = 0.0;
+    emp_clock += 0.37;
+    const double emp_pulse = 0.5 + 0.5 * std::sin(emp_clock * 1.7);
+
+    // Sparse torn scanlines, deliberately not a solid overlay so the operator can
+    // still fight through the disruption.
+    for (int i = 0; i < 14; ++i) {
+      const double t = static_cast<double>(i) / 14.0;
+      const double sy = std::fmod(t * fh + emp_clock * 31.0, fh);
+      const double sh = 1.0 + 2.6 * ((i % 3 == 0) ? 1.0 : 0.35);
+      const double sx = std::fmod(emp_clock * (7.0 + static_cast<double>(i)), fw);
+      const double sw = std::max(60.0, fw * (0.32 + 0.30 * ((i % 4) * 0.22)));
+      g.fillStyle(rgbaCss(kCyanR, kCyanG, kCyanB, (0.16 + 0.14 * emp_pulse) * emp));
+      if (sx + sw <= fw) {
+        g.fillRect(sx, sy, sw, sh);
+      } else {
+        g.fillRect(sx, sy, fw - sx, sh);
+        g.fillRect(0.0, sy, sw - (fw - sx), sh);
+      }
+    }
+
+    // Thin chromatic tear lines that sweep across the whole viewport.
+    g.fillStyle(rgbaCss(140, 246, 255, 0.10 * emp));
+    for (double sy = std::fmod(emp_clock * 19.0, 28.0); sy < fh; sy += 28.0) {
+      g.fillRect(0.0, sy, fw, 1.0);
+    }
+
+    const std::string emp_tag = "[EMP DISRUPTED]";
+    g.font("700 11px ui-monospace, monospace");
+    const double tag_w = g.measureText(emp_tag).width + 26.0;
+    const double tag_h = 22.0;
+    const double tag_x = (fw - tag_w) * 0.5;
+    const double tag_y = std::max(96.0, fh * 0.5 - 148.0);
+    g.fillStyle(rgbaCss(6, 32, 38, 0.90));
+    g.beginPath();
+    g.roundRect(tag_x, tag_y, tag_w, tag_h, 4.0);
+    g.fill();
+    g.strokeStyle(rgbaCss(kCyanR, kCyanG, kCyanB, 0.72 + 0.26 * emp_pulse));
+    g.lineWidth(1.4);
+    g.beginPath();
+    g.roundRect(tag_x, tag_y, tag_w, tag_h, 4.0);
+    g.stroke();
+    g.textAlign("center");
+    g.textBaseline("middle");
+    g.fillStyle(rgbaCss(198, 250, 255, 0.99));
+    g.fillText(emp_tag, tag_x + tag_w * 0.5, tag_y + tag_h * 0.5 + 0.5);
+    g.textAlign("left");
+  }
+
+  // --- Acid pool toxic haze: bubbling neon-green lower-edge vignette. ---
+  const double acid = std::clamp(s.acid_pool_intensity, 0.0, 1.0);
+  if (acid > 0.02) {
+    static double acid_clock = 0.0;
+    acid_clock += 0.13;
+    const double acid_pulse = 0.5 + 0.5 * std::sin(acid_clock);
+
+    const fs::CanvasGradient haze = g.createLinearGradient(0.0, fh, 0.0, fh * 0.52);
+    haze.addColorStop(0.0, rgbaCss(112, 226, 66, 0.46 * acid));
+    haze.addColorStop(0.42, rgbaCss(88, 208, 52, 0.22 * acid));
+    haze.addColorStop(1.0, rgbaCss(60, 168, 40, 0.0));
+    g.fillStyle(haze);
+    g.fillRect(0.0, fh * 0.52, fw, fh * 0.48);
+
+    // Rising bubbles: deterministic lattice so the haze never strobes randomly.
+    for (int i = 0; i < 18; ++i) {
+      const double seed = static_cast<double>((i * 2654435761u) % 997u) / 997.0;
+      const double bx = seed * fw;
+      const double speed = 22.0 + seed * 38.0;
+      const double by = fh - std::fmod(acid_clock * speed + seed * fh, fh * 0.42);
+      const double br = 1.6 + seed * 3.4 + acid_pulse * 0.8;
+      g.fillStyle(rgbaCss(168, 248, 116, (0.16 + 0.16 * acid_pulse) * acid));
+      g.beginPath();
+      g.arc(bx, by, br, 0.0, kPi * 2.0, false);
+      g.fill();
+    }
+
+    g.font("700 9px ui-monospace, monospace");
+    g.textAlign("center");
+    g.textBaseline("middle");
+    g.fillStyle(rgbaCss(198, 252, 158, 0.86 + 0.12 * acid_pulse));
+    g.fillText("[ACID POOL] MOVE OUT - F7 GAS MASK", fw * 0.5,
+               std::max(140.0, fh - 132.0), fw - 40.0);
+    g.textAlign("left");
+  }
+}
+
+/**
+ * Step 16: compact mob / lair / trophy telemetry chip plus the active crafted
+ * countermeasure badges. Docked in the bottom-left vitals band, one row above the
+ * Step-12 stance pills, so it never competes with a live panel for space.
+ */
+void drawMobCountermeasurePills(fs::Ctx2D& g, const CombatHudState& s, int w,
+                                int h) {
+  const bool has_mobs = (s.alive_mob_count > 0u || s.active_lair_count > 0u ||
+                         s.total_mob_trophies > 0u);
+  if (!has_mobs && !(s.psy_blocker_s > 0.0) && !(s.anti_shock_s > 0.0)) {
+    return;
+  }
+  const double fw = static_cast<double>(w);
+  const double fh = static_cast<double>(h);
+
+  // Anchored in the bottom-left vitals band, immediately to the right of the
+  // Step-12 stance pills row and left of the weapon box, so it shares the one
+  // horizontal strip that is already guaranteed clear of every other panel.
+  const double vw = 244.0;
+  const double vy = std::max(16.0, fh - 86.0 - 16.0);
+  const double row_x = std::max(320.0, 16.0 + vw + 12.0);
+  const double row_right = fw - 280.0 - 8.0;
+  if (row_right - row_x < 96.0) {
+    return;
+  }
+
+  static double cm_clock = 0.0;
+  cm_clock += 0.16;
+  const double pulse = 0.5 + 0.5 * std::sin(cm_clock);
+
+  const double gap = 6.0;
+  double x = row_x;
+  // Second line: the first line is owned by the stance pills, so the mob chips
+  // stack one band higher to stay readable without competing for the same slot.
+  const double y = vy + 4.0 - 22.0;
+  if (y < 8.0) {
+    return;
+  }
+
+  if (has_mobs) {
+    char chip_buf[96];
+    std::snprintf(chip_buf, sizeof(chip_buf), "[MOBS:%zu LAIRS:%zu TROPHIES:%u]",
+                  s.alive_mob_count, s.active_lair_count,
+                  static_cast<unsigned>(s.total_mob_trophies));
+    g.font("700 8.5px ui-monospace, monospace");
+    const double pill_w = g.measureText(chip_buf).width + 14.0;
+    if (x + pill_w <= row_right) {
+      x += drawTacticalStatusPill(g, x, y, chip_buf, kCrimsonR, kCrimsonG + 12,
+                                  kCrimsonB + 26, s.alive_mob_count > 0u,
+                                  s.alive_mob_count > 0u ? pulse : 0.0) +
+           gap;
+    }
+  }
+  if (s.psy_blocker_s > 0.0) {
+    char psy_buf[40];
+    std::snprintf(psy_buf, sizeof(psy_buf), "[PSY-BLK %.0fs]",
+                  std::max(0.0, s.psy_blocker_s));
+    g.font("700 8.5px ui-monospace, monospace");
+    const double pill_w = g.measureText(psy_buf).width + 14.0;
+    if (x + pill_w <= row_right) {
+      x += drawTacticalStatusPill(g, x, y, psy_buf, 168, 96, 232, true) + gap;
+    }
+  }
+  if (s.anti_shock_s > 0.0) {
+    char shk_buf[40];
+    std::snprintf(shk_buf, sizeof(shk_buf), "[ANTI-SHK %.0fs]",
+                  std::max(0.0, s.anti_shock_s));
+    g.font("700 8.5px ui-monospace, monospace");
+    const double pill_w = g.measureText(shk_buf).width + 14.0;
+    if (x + pill_w <= row_right) {
+      x += drawTacticalStatusPill(g, x, y, shk_buf, kCyanR, kCyanG, kCyanB, true) +
+           gap;
+    }
+  }
+  g.textAlign("left");
+}
+
+/**
  * Step 15: Squad Lobby & Live Scoreboard overlay (`F12`).
  *
- * Centered panel computed by `computeLobbyScoreboardLayout`: four mode selector
+ * Centered panel computed by `computeLobbyScoreboardLayout`: five mode selector
  * buttons on a single tiling strip, the Room Code badge, a sorted K/D/HS/Ping/Role
  * scoreboard table, and five clickable quick-ping buttons on the footer.
  */
@@ -5600,10 +6322,11 @@ void drawLobbyScoreboardOverlay(fs::Ctx2D& g, const CombatHudState& s, int w,
     g.textAlign("left");
   }
 
-  // Four mode selector buttons: the selected mode reads bright amber, others muted.
-  static const char* const kModeLabel[4] = {"CO-OP RAID", "PvPvE EXTRACTION",
-                                            "4v4 DOMINATION", "SNIPER DUEL"};
-  for (int i = 0; i < 4; ++i) {
+  // Five mode selector buttons: the selected mode reads bright amber, others muted.
+  static const char* const kModeLabel[5] = {
+      "CO-OP RAID", "PvPvE EXTRACTION", "4v4 DOMINATION", "SNIPER DUEL",
+      "LAIR PURGE"};
+  for (int i = 0; i < 5; ++i) {
     const HudRect& btn = layout.btn_mode[i];
     const bool active = (s.selected_online_mode == i);
     g.fillStyle(active ? rgbaCss(kAmberR, kAmberG, kAmberB, 0.28)
@@ -5618,14 +6341,14 @@ void drawLobbyScoreboardOverlay(fs::Ctx2D& g, const CombatHudState& s, int w,
     g.roundRect(btn.x, btn.y, btn.w, btn.h, 4.0);
     g.stroke();
 
-    g.font(active ? "700 9px ui-monospace, monospace"
-                  : "600 9px ui-monospace, monospace");
+    g.font(active ? "700 8.5px ui-monospace, monospace"
+                  : "600 8.5px ui-monospace, monospace");
     g.textAlign("center");
     g.textBaseline("middle");
     g.fillStyle(active ? rgbaCss(250, 228, 164, 0.99)
                        : rgbaCss(kMutedR, kMutedG, kMutedB, 0.94));
     g.fillText(kModeLabel[i], btn.x + btn.w * 0.5, btn.y + btn.h * 0.5 + 0.5,
-               btn.w - 8.0);
+               btn.w - 6.0);
   }
 
   // Sorted scoreboard table: rank / callsign / role / K / D / HS / PING.
@@ -6083,6 +6806,10 @@ void CombatHudRenderer::paint(const CombatHudState& state) {
   drawHazardWarningPill(g, state, width_, height_);
   drawInteractPrompt(g, state, width_, height_);
 
+  // Step 16: psychic / EMP / acid screen-space interference sits low in the stack
+  // so every crisp HUD readout stays legible over the distorted field.
+  drawMobStatusInterference(g, state, width_, height_);
+
   // Tactical Survival MMO HUD panels.
   drawTopTacticalTelemetry(g, state, width_);
   drawEnemyEspOverlay(g, state);
@@ -6094,6 +6821,9 @@ void CombatHudRenderer::paint(const CombatHudState& state) {
   }
   drawMinimapRadar(g, state, width_);
   drawSquadFrame(g, state);
+  // Step 16: mob / lair / trophy telemetry chip + crafted countermeasure badges,
+  // docked above the stance pills in the bottom-left vitals band.
+  drawMobCountermeasurePills(g, state, width_, height_);
   // Step 15: hostile Squad AI 2.0 radio callout banner (top-center-low).
   drawAiRadioCallout(g, state, width_);
   drawVitalsAndLog(g, state, height_);
@@ -6107,6 +6837,10 @@ void CombatHudRenderer::paint(const CombatHudState& state) {
     drawWeaponJammedBanner(g, state, width_, height_);
   }
   drawDevSandboxPanel(g, state, width_, height_);
+
+  // Step 16: apex boss health bar + pulsing telegraph warning stack, docked
+  // top-center just under the compass bearing readout.
+  drawMobTopCombatStack(g, state, width_);
 
   // Step 13: contract / killhouse objective cluster with the ALPHA-2 ally pill
   // and the fighter level / LOD badge, docked under the radar.
@@ -6278,12 +7012,16 @@ LobbyScoreboardLayout computeLobbyScoreboardLayout(int view_w, int view_h) noexc
   const double pad_x = 12.0;
   const double inner_w = std::max(60.0, pw - pad_x * 2.0);
 
-  // Four equal-width mode selector buttons tiling the strip exactly.
+  // Five equal-width mode selector buttons tiling the strip exactly:
+  // CO-OP RAID / PvPvE EXTRACTION / 4v4 DOMINATION / SNIPER DUEL / LAIR PURGE.
+  // The gutter and the width both derive from the inner panel width, so the five
+  // chips always tile the strip with exactly four gutters and never overlap at
+  // any viewport size.
   const double mode_y = py + 40.0;
   const double mode_h = 24.0;
   const double mode_gap = std::clamp(inner_w * 0.010, 4.0, 7.0);
-  const double mode_w = std::max(1.0, (inner_w - mode_gap * 3.0) / 4.0);
-  for (int i = 0; i < 4; ++i) {
+  const double mode_w = std::max(1.0, (inner_w - mode_gap * 4.0) / 5.0);
+  for (int i = 0; i < 5; ++i) {
     layout.btn_mode[i] = HudRect{
         px + pad_x + static_cast<double>(i) * (mode_w + mode_gap),
         mode_y,
@@ -6336,15 +7074,16 @@ InventoryModalLayout computeInventoryModalLayout(int view_w, int view_h) noexcep
   const double pad_x = 12.0;
   const double inner_w = std::max(120.0, mw - pad_x * 2.0);
 
-  // Seven equal-width header tabs side-by-side (Step 13 adds HIDEOUT and
-  // CRAFT/MKT): BACKPACK / STASH / TRADER / MAIL / QUESTS / HIDEOUT / CRAFT/MKT.
-  // The gap and the width derive from the modal inner width, so the seven chips
-  // always tile the strip exactly with a single gutter between neighbours and no
-  // pixel of overlap at any viewport size.
+  // Eight equal-width header tabs side-by-side (Step 13 adds HIDEOUT and
+  // CRAFT/MKT, Step 16 adds BESTIARY): BACKPACK / STASH / TRADER / MAIL /
+  // QUESTS / HIDEOUT / CRAFT-MKT / BESTIARY. The gap and the width derive from
+  // the modal inner width, so the eight chips always tile the strip exactly with
+  // a single gutter between neighbours and no pixel of overlap at any viewport
+  // size.
   const double tab_y = my + header_h + 8.0;
   const double tab_h = std::clamp(mh * 0.045, 22.0, 28.0);
-  const double tab_gap = std::clamp(inner_w * 0.010, 3.0, 5.0);
-  const double tab_w = std::max(1.0, (inner_w - tab_gap * 6.0) / 7.0);
+  const double tab_gap = std::clamp(inner_w * 0.008, 3.0, 5.0);
+  const double tab_w = std::max(1.0, (inner_w - tab_gap * 7.0) / 8.0);
   layout.tab_backpack = HudRect{mx + pad_x, tab_y, tab_w, tab_h};
   layout.tab_stash = HudRect{mx + pad_x + (tab_w + tab_gap), tab_y, tab_w, tab_h};
   layout.tab_trader = HudRect{mx + pad_x + (tab_w + tab_gap) * 2.0, tab_y, tab_w, tab_h};
@@ -6352,17 +7091,25 @@ InventoryModalLayout computeInventoryModalLayout(int view_w, int view_h) noexcep
   layout.tab_quests = HudRect{mx + pad_x + (tab_w + tab_gap) * 4.0, tab_y, tab_w, tab_h};
   layout.tab_hideout = HudRect{mx + pad_x + (tab_w + tab_gap) * 5.0, tab_y, tab_w, tab_h};
   layout.tab_market = HudRect{mx + pad_x + (tab_w + tab_gap) * 6.0, tab_y, tab_w, tab_h};
+  layout.tab_bestiary = HudRect{mx + pad_x + (tab_w + tab_gap) * 7.0, tab_y, tab_w,
+                                tab_h};
 
-  // Bottom utility action bar: CLEAN / REPAIR / INSURE / SEND MAIL.
+  // Bottom utility action bar: CLEAN / REPAIR / INSURE / SEND MAIL plus the
+  // Step-16 SELL TROPHIES chip in its own leading slot.
   const double footer_h = 22.0;
   const double btn_h = 28.0;
-  const double btn_gap = 8.0;
+  const double btn_gap = 6.0;
   const double btn_y = my + mh - footer_h - btn_h - 6.0;
-  const double btn_w = std::max(48.0, (inner_w - btn_gap * 3.0) / 4.0);
-  layout.btn_clean_weapon = HudRect{mx + pad_x, btn_y, btn_w, btn_h};
-  layout.btn_repair_weapon = HudRect{mx + pad_x + (btn_w + btn_gap), btn_y, btn_w, btn_h};
-  layout.btn_insure_gear = HudRect{mx + pad_x + (btn_w + btn_gap) * 2.0, btn_y, btn_w, btn_h};
-  layout.btn_send_parcel = HudRect{mx + pad_x + (btn_w + btn_gap) * 3.0, btn_y, btn_w, btn_h};
+  const double btn_w = std::max(40.0, (inner_w - btn_gap * 4.0) / 5.0);
+  layout.btn_sell_trophies = HudRect{mx + pad_x, btn_y, btn_w, btn_h};
+  layout.btn_clean_weapon =
+      HudRect{mx + pad_x + (btn_w + btn_gap), btn_y, btn_w, btn_h};
+  layout.btn_repair_weapon =
+      HudRect{mx + pad_x + (btn_w + btn_gap) * 2.0, btn_y, btn_w, btn_h};
+  layout.btn_insure_gear =
+      HudRect{mx + pad_x + (btn_w + btn_gap) * 3.0, btn_y, btn_w, btn_h};
+  layout.btn_send_parcel =
+      HudRect{mx + pad_x + (btn_w + btn_gap) * 4.0, btn_y, btn_w, btn_h};
 
   // 5x4 Grid cleanly between header tabs and bottom action bar.
   const double grid_top = tab_y + tab_h + 10.0;
@@ -6480,9 +7227,12 @@ DevPanelLayout computeDevPanelLayout(int view_w, int view_h) noexcept {
   // Docked left/top-left so the center 3D character is never obscured while
   // inspecting third-person animations and weapon mount sockets.
   const double pw = std::min(310.0, std::max(0.0, fw - 24.0));
-  const double ph = 304.0;
+  // Tall enough for the two 2-column action rows, the four holster mount sockets
+  // and the Step-16 mob-spawn rows, so nothing is ever clipped by the frame.
+  const double ph = 356.0;
   const double px = 12.0;
-  const double py = std::max(72.0, (fh - ph) * 0.45);
+  const double py =
+      std::max(8.0, std::min(std::max(72.0, (fh - ph) * 0.45), fh - ph - 8.0));
   layout.panel = HudRect{px, py, pw, ph};
 
   // Header: `DEV SANDBOX [F1]` title on the left, `btn_close` on the right.
@@ -6528,6 +7278,11 @@ DevPanelLayout computeDevPanelLayout(int view_w, int view_h) noexcept {
   const double row6_y = row5_y + btn_h + row_gap;
   layout.btn_mount_pack_side = HudRect{col0_x, row6_y, btn_w, btn_h};
   layout.btn_mount_chest = HudRect{col1_x, row6_y, btn_w, btn_h};
+
+  // Step 16: spawn section - SPAWN MOB PACK / SPAWN BEHEMOTH, then the footer.
+  const double row7_y = row6_y + btn_h + 20.0;
+  layout.btn_spawn_mob = HudRect{col0_x, row7_y, btn_w, btn_h};
+  layout.btn_spawn_boss = HudRect{col1_x, row7_y, btn_w, btn_h};
 
   return layout;
 }

@@ -138,16 +138,22 @@ void testScenarioPropNamesAndBrush() {
          "WINDOW COVER");
   assert(std::string(scenarioPropKindName(ScenarioPropKind::Ladder)) == "LADDER");
   assert(std::string(scenarioPropKindName(ScenarioPropKind::Zipline)) == "ZIPLINE");
+  assert(std::string(scenarioPropKindName(ScenarioPropKind::MobLair)) == "MOB LAIR");
+  assert(std::string(scenarioPropKindName(ScenarioPropKind::MobPhantom)) == "MOB PHANTOM");
+  assert(std::string(scenarioPropKindName(ScenarioPropKind::MobKineticPsy)) ==
+         "MOB KINETIC/PSY");
+  assert(std::string(scenarioPropKindName(ScenarioPropKind::MobHeavyBoss)) ==
+         "MOB BEHEMOTH");
 
   ScenarioMapEditor editor;
   assert(editor.activeBrush() == ScenarioPropKind::ExplosiveBarrel);
-  for (int i = 1; i <= 14; ++i) {
+  for (int i = 1; i <= 18; ++i) {
     editor.cycleBrush();
-    assert(static_cast<int>(editor.activeBrush()) == (i % 14));
+    assert(static_cast<int>(editor.activeBrush()) == (i % 18));
   }
   assert(editor.activeBrush() == ScenarioPropKind::ExplosiveBarrel);
 
-  // Brushes 12 and 13 are individually selectable and round-trip cleanly.
+  // Brushes 12..17 are individually selectable and round-trip cleanly.
   const auto ladder_kind = static_cast<ScenarioPropKind>(12u);
   const auto zipline_kind = static_cast<ScenarioPropKind>(13u);
   assert(ladder_kind == ScenarioPropKind::Ladder);
@@ -156,8 +162,16 @@ void testScenarioPropNamesAndBrush() {
   assert(editor.activeBrush() == ScenarioPropKind::Ladder);
   editor.setBrush(ScenarioPropKind::Zipline);
   assert(editor.activeBrush() == ScenarioPropKind::Zipline);
+  editor.setBrush(ScenarioPropKind::MobLair);
+  assert(editor.activeBrush() == ScenarioPropKind::MobLair);
+  editor.setBrush(ScenarioPropKind::MobPhantom);
+  assert(editor.activeBrush() == ScenarioPropKind::MobPhantom);
+  editor.setBrush(ScenarioPropKind::MobKineticPsy);
+  assert(editor.activeBrush() == ScenarioPropKind::MobKineticPsy);
+  editor.setBrush(ScenarioPropKind::MobHeavyBoss);
+  assert(editor.activeBrush() == ScenarioPropKind::MobHeavyBoss);
 
-  std::printf("[PASS] scenarioPropKindName and cycleBrush wrapping across all 14 prop kinds\n");
+  std::printf("[PASS] scenarioPropKindName and cycleBrush wrapping across all 18 prop kinds\n");
 }
 
 void testScenarioMapEditorRoundtripAndErrors() {
@@ -189,6 +203,10 @@ void testScenarioMapEditorRoundtripAndErrors() {
       {ScenarioPropKind::SafeZoneAnchor, {10.0, 0.1, -10.0}, 0.0, 0, "safe_zone_alpha"},
       {ScenarioPropKind::InteractiveDoor, {5.5, 0.0, 3.75}, 1.0, 7, "door_main\nline2"},
       {ScenarioPropKind::Ladder, {-6.5, 0.0, -9.0}, 0.5, 4, "ladder_west"},
+      {ScenarioPropKind::MobLair, {-8.0, 0.0, 7.5}, 0.25, 1, "lair_alpha"},
+      {ScenarioPropKind::MobPhantom, {6.25, 0.0, -5.5}, -0.5, 2, "phantom_nest"},
+      {ScenarioPropKind::MobKineticPsy, {-3.5, 0.0, 2.25}, 1.5, 3, "kinetic_psy_yard"},
+      {ScenarioPropKind::MobHeavyBoss, {12.0, 0.0, 12.0}, 3.0, 4, "behemoth_throne"},
       {ScenarioPropKind::Zipline, {4.5, 2.4, 3.5}, -0.75, 12, "zip_courtyard"},
   };
 
@@ -198,14 +216,14 @@ void testScenarioMapEditorRoundtripAndErrors() {
         editor.placeAt(exp.kind, exp.pos, exp.yaw, exp.subtype, exp.label);
     placed.push_back(obj);
   }
-  assert(editor.objectCount() == 10u);
+  assert(editor.objectCount() == 14u);
 
   // Undo last object and re-place to verify undoLast semantics.
   assert(editor.undoLast(&removed));
   assert(removed.object_id == placed.back().object_id);
   assert(removed.kind == ScenarioPropKind::Zipline);
   assert(removed.label == expected.back().label);
-  assert(editor.objectCount() == 9u);
+  assert(editor.objectCount() == 13u);
 
   const PlacedScenarioObject re_added =
       editor.placeAt(expected.back().kind,
@@ -214,13 +232,17 @@ void testScenarioMapEditorRoundtripAndErrors() {
                      expected.back().subtype,
                      expected.back().label);
   placed.back() = re_added;
-  assert(editor.objectCount() == 10u);
+  assert(editor.objectCount() == 14u);
 
   // Roundtrip toJson -> fromJson losslessly.
   const std::string map_json = editor.toJson("sector_7_arena");
   assert(map_json.find("\"version\": 1") != std::string::npos);
   assert(map_json.find("\"map_name\": \"sector_7_arena\"") != std::string::npos);
   assert(map_json.find("\"objects\": [") != std::string::npos);
+  assert(map_json.find("\"mob_lair\"") != std::string::npos);
+  assert(map_json.find("\"mob_phantom\"") != std::string::npos);
+  assert(map_json.find("\"mob_kinetic_psy\"") != std::string::npos);
+  assert(map_json.find("\"mob_heavy_boss\"") != std::string::npos);
 
   ScenarioMapEditor loaded;
   loaded.clear();
@@ -269,7 +291,7 @@ void testScenarioMapEditorRoundtripAndErrors() {
       "\"y\": 0, \"z\": 0}]}",
       "{\"version\": 1, \"objects\": [{\"id\": 0, \"kind\": \"bot_spawn\", \"x\": 0, \"y\": 0, "
       "\"z\": 0}]}",
-      "{\"version\": 1, \"objects\": [{\"id\": 1, \"kind\": 14, \"x\": 0, \"y\": 0, "
+      "{\"version\": 1, \"objects\": [{\"id\": 1, \"kind\": 18, \"x\": 0, \"y\": 0, "
       "\"z\": 0}]}",
       "{\"version\": 1, \"objects\": [{\"id\": 1, \"kind\": 999, \"x\": 0, \"y\": 0, "
       "\"z\": 0}]}",

@@ -68,6 +68,10 @@ enum class ScenarioPropKind : std::uint8_t {
   TacticalWindow = 11,
   Ladder = 12,
   Zipline = 13,
+  MobLair = 14,
+  MobPhantom = 15,
+  MobKineticPsy = 16,
+  MobHeavyBoss = 17,
 };
 
 struct CustomGlbBuildingSummary {

@@ -36,7 +36,9 @@
 #include "gameplay/squad_ai_and_contracts.hpp"
 #include "gameplay/squad_and_tactical.hpp"
 #include "gameplay/vertical_and_breach.hpp"
+#include "gameplay/mobs_and_lairs.hpp"
 #include "ai/tactical_ai_alife.hpp"
+#include "render/mob_3d_renderer.hpp"
 #include "net/net_protocol.hpp"
 #include "platform/audio.h"
 #include "render/third_person_rig.hpp"
@@ -161,6 +163,8 @@ struct ShooterPeScene {
   std::vector<GroupPtr> bot_flashlight_groups;
   std::vector<MeshPtr> optiwand_marker_meshes;
   std::vector<GroupPtr> radio_ping_groups;
+  // Step 16: Dedicated 3D Mob Rigs, Lairs, Ability Projectiles, Beams & Shockwaves.
+  render::Mob3DRenderer mob_renderer;
   render::ThirdPersonCharacterRig allied_squadmate_rig;
   fs::env::SurfaceWetnessSystem wetness_system;
   fs::spatial::LodChunkStreamer lod_streamer;
@@ -293,6 +297,12 @@ struct ShooterPeScene {
   void syncOptiwandAndRadioPings(const std::vector<gameplay::OptiwandMarkedTarget>& tags,
                                  const std::vector<gameplay::TacticalRadioPing>& pings,
                                  double elapsed_s);
+
+  /** Step 16: Synchronizes all 7 3D mob rigs, lairs, projectiles, acid pools, beams & shockwaves. */
+  void syncMobsAndLairs(const gameplay::MobsAndLairsSystem& mobs,
+                        bool thermal_active,
+                        double elapsed_s,
+                        double dt_s = kFixedDt);
 
   /** Drives 3D camera, entities, and replay tracers directly from Progressive Engine's `ReplayPlayback`. */
   void syncFromReplayPlayback(const fs::replay::ReplayPlayback& playback, double dt_s = kFixedDt);

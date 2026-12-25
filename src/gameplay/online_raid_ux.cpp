@@ -46,6 +46,8 @@ const char* onlineMatchModeName(OnlineMatchMode mode) noexcept {
       return "4v4 DOMINATION";
     case OnlineMatchMode::SniperDuel:
       return "SNIPER DUEL";
+    case OnlineMatchMode::LairPurge:
+      return "LAIR PURGE";
     default:
       return "PvPvE EXTRACTION";
   }
@@ -61,6 +63,8 @@ const char* onlineMatchModeSummary(OnlineMatchMode mode) noexcept {
       return "Objective capture 4v4 skirmish with tactical cover, breach kits, and respawns.";
     case OnlineMatchMode::SniperDuel:
       return "Long-range bolt-action duel with scope glint, wind telemetry, and hold-breath sway.";
+    case OnlineMatchMode::LairPurge:
+      return "Destroy all anomalous mob lairs and eliminate the Grav-Behemoth";
     default:
       return "Open-world raid sandbox with rival squads, loot crates, and contested extraction.";
   }
@@ -108,6 +112,9 @@ std::string OnlineRaidUxSystem::selectMatchMode(OnlineMatchMode mode) {
     case OnlineMatchMode::SniperDuel:
       lobby_.max_players = 2;
       break;
+    case OnlineMatchMode::LairPurge:
+      lobby_.max_players = 4;
+      break;
     default:
       lobby_.max_players = 16;
       break;
@@ -117,7 +124,7 @@ std::string OnlineRaidUxSystem::selectMatchMode(OnlineMatchMode mode) {
 
 std::string OnlineRaidUxSystem::cycleMatchMode() {
   const auto raw = static_cast<std::uint8_t>(lobby_.selected_mode);
-  const auto next = static_cast<OnlineMatchMode>((raw + 1u) % 4u);
+  const auto next = static_cast<OnlineMatchMode>((raw + 1u) % 5u);
   return selectMatchMode(next);
 }
 

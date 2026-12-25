@@ -2,6 +2,7 @@
 #include "render/pe_shooter_scene.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -44,6 +45,7 @@
 #include "gameplay/hideout_craft_market.hpp"
 #include "gameplay/interactive_world.hpp"
 #include "gameplay/map_editor_and_gunsmith.hpp"
+#include "gameplay/mobs_and_lairs.hpp"
 #include "gameplay/inventory_and_modes.hpp"
 #include "gameplay/mod_pack.hpp"
 #include "gameplay/online_raid_ux.hpp"
@@ -735,6 +737,16 @@ struct WebShooterApp {
   shooter::gameplay::OnlineRaidUxSystem online_ux;
   std::vector<shooter::gameplay::ScopeGlintSource> active_glints;
   bool rmb_down = false;
+
+  // Step 16 state: unique-ability mobs, boss phases, dynamic lairs, optical
+  // codex scanning, trophy market and the Canvas2D boss / telegraph overlays.
+  shooter::gameplay::MobsAndLairsSystem mobs_sys;
+  int web_mob_cycle_idx = 0;
+  double step16_strobe_alpha = 0.0;
+  double step16_pull_timer_s = 0.0;
+  shooter::Vec3 step16_pull_vel{};
+  std::string step16_codex_toast;
+  double step16_codex_toast_s = 0.0;
 
   // Step 6 tactical survival state: snapshot interpolation, squad pings, utility, mod pack.
   shooter::net::SnapshotInterpolator interpolator;
@@ -1723,6 +1735,8 @@ struct WebShooterApp {
     setupStep14CoverWindows(spawn_pos);
     // Step 15: reset Optics 2.0, ladders/ziplines, Optiwand, Squad AI 2.0 and Raid UX.
     setupStep15Systems(spawn_pos, arena_floor_ys);
+    // Step 16: Safe-Zone-guarded mobs, dynamic lairs and the Bestiary codex.
+    setupStep16Mobs(spawn_pos, arena_floor_ys);
 
     squadmate_state = shooter::CharacterProxyState{};
     squadmate_state.entity_id = squadmate_entity_id;
@@ -1842,6 +1856,8 @@ struct WebShooterApp {
     setupStep14CoverWindows(spawn_pos);
     // Step 15: reset Optics 2.0, ladders/ziplines, Optiwand, Squad AI 2.0 and Raid UX.
     setupStep15Systems(spawn_pos, arena_floor_ys);
+    // Step 16: Safe-Zone-guarded mobs, dynamic lairs and the Bestiary codex.
+    setupStep16Mobs(spawn_pos, arena_floor_ys);
 
     squadmate_state = shooter::CharacterProxyState{};
     squadmate_state.entity_id = squadmate_entity_id;
@@ -2044,6 +2060,38 @@ struct WebShooterApp {
             placed.position.z - std::cos(placed.yaw_rad) * 9.0};
         (void)vertical_ctrl.addZipline(start_pos, end_pos, 12.5, 0.55, label);
         pe_scene.syncVerticalRig(vertical_ctrl.ladders(), vertical_ctrl.ziplines());
+        break;
+      }
+      case ScenarioPropKind::MobLair: {
+        const std::uint32_t lair_id = mobs_sys.addLair(
+            placed.position,
+            shooter::gameplay::MobKind::VoltPack,
+            shooter::gameplay::MobKind::Phantom,
+            label.empty() ? std::string("EDITOR ANOMALY LAIR") : label);
+        pe_scene.syncMobsAndLairs(mobs_sys, hud_state.thermal_active, sim_time_s);
+        hud_state.pushKillFeed("[MOBS] LAIR #" + std::to_string(lair_id) +
+                               " SPAWNED: " + label);
+        break;
+      }
+      case ScenarioPropKind::MobPhantom: {
+        (void)mobs_sys.spawnMob(shooter::gameplay::MobKind::Phantom, placed.position);
+        pe_scene.syncMobsAndLairs(mobs_sys, hud_state.thermal_active, sim_time_s);
+        break;
+      }
+      case ScenarioPropKind::MobKineticPsy: {
+        (void)mobs_sys.spawnMob(placed.subtype == 1u
+                                    ? shooter::gameplay::MobKind::PsyWeaver
+                                    : shooter::gameplay::MobKind::Kinetic,
+                                placed.position);
+        pe_scene.syncMobsAndLairs(mobs_sys, hud_state.thermal_active, sim_time_s);
+        break;
+      }
+      case ScenarioPropKind::MobHeavyBoss: {
+        (void)mobs_sys.spawnMob(shooter::gameplay::MobKind::GravBehemoth,
+                                placed.position);
+        pe_scene.syncMobsAndLairs(mobs_sys, hud_state.thermal_active, sim_time_s);
+        hud_state.pushKillFeed("[MOBS] GRAV-BEHEMOTH BREACHED THE SECTOR");
+        pushRaidBanner("[MOBS] GRAV-BEHEMOTH - 3-PHASE APEX THREAT", 5.0);
         break;
       }
       default:
@@ -2514,6 +2562,28 @@ struct WebShooterApp {
         gadgets.addInventoryCharges(0, amount);
         hud_state.pushKillFeed("[CRAFT] +" + std::to_string(amount) +
                                " REMOTE C4 CHARGE (= TO PLANT)");
+        break;
+      case shooter::gameplay::CraftOutputKind::PsyBlocker:
+        // `activatePsyBlocker` keeps the longest remaining window, so a stacked
+        // craft extends coverage instead of shortening it.
+        mobs_sys.activatePsyBlocker(45.0);
+        hud_state.psy_blocker_s = mobs_sys.psyBlockerRemainingSec();
+        hud_state.pushKillFeed("[CRAFT] PSY-BLOCKER ACTIVE 45S - PSY-LOCK IMMUNE");
+        pushRaidBanner("[CRAFT] PSY-BLOCKER ONLINE", 3.5);
+        break;
+      case shooter::gameplay::CraftOutputKind::AntiShock:
+        mobs_sys.activateAntiShock(45.0);
+        hud_state.anti_shock_s = mobs_sys.antiShockRemainingSec();
+        hud_state.pushKillFeed("[CRAFT] ANTI-SHOCK ACTIVE 45S - EMP CHAINING BLOCKED");
+        pushRaidBanner("[CRAFT] ANTI-SHOCK ONLINE", 3.5);
+        break;
+      case shooter::gameplay::CraftOutputKind::EliteApRounds:
+        ammo_type = shooter::gameplay::AmmoType::AP;
+        applyAttachmentFlagsFromInventory();
+        pickup_ammo_bonus = static_cast<std::uint16_t>(
+            std::min<int>(9999, static_cast<int>(pickup_ammo_bonus) + 30));
+        hud_state.ammo_type_label = shooter::gameplay::ammoTypeLabel(ammo_type);
+        hud_state.pushKillFeed("[CRAFT] ELITE AP ROUNDS LOADED (+30 RESERVE)");
         break;
     }
   }
@@ -3040,7 +3110,7 @@ struct WebShooterApp {
       map_editor.cycleBrush();
     } else {
       const int cur = static_cast<int>(map_editor.activeBrush());
-      const int next = ((cur + delta) % 14 + 14) % 14;
+      const int next = ((cur + delta) % 18 + 18) % 18;
       map_editor.setBrush(static_cast<shooter::gameplay::ScenarioPropKind>(next));
     }
     hud_state.pushKillFeed(std::string("[EDITOR] BRUSH: ") +
@@ -3184,6 +3254,14 @@ struct WebShooterApp {
     for (int i = 0; i < 5; ++i) {
       if (layout.btn_ping[i].contains(px, py)) {
         sendTacticalRadioPing(i);
+        return;
+      }
+    }
+    // Step 16 5th mode: LAIR PURGE tails the four standard lobby modes.
+    const Step16LobbyModeRects mode_row = step16LobbyModeRects(layout);
+    for (int i = 0; i < 5; ++i) {
+      if (mode_row.buttons[static_cast<std::size_t>(i)].contains(px, py)) {
+        selectLobbyMode(i);
         return;
       }
     }
@@ -3706,6 +3784,551 @@ struct WebShooterApp {
                   " ziplines=" + std::to_string(vertical_ctrl.ziplines().size()));
   }
 
+  /**
+   * Step 16: resets the Mob / Lair / Bestiary controller for the active arena so
+   * the permanent Safe Zone around `spawn_pos` never holds a hostile mob, and the
+   * 3D mob rigs are re-synced onto the freshly built scene graph.
+   */
+  void setupStep16Mobs(const shooter::Vec3& spawn_pos,
+                       const std::vector<double>& floor_ys) {
+    mobs_sys.clear();
+    web_mob_cycle_idx = 0;
+    step16_strobe_alpha = 0.0;
+    step16_pull_timer_s = 0.0;
+    step16_pull_vel = shooter::Vec3{};
+    step16_codex_toast.clear();
+    step16_codex_toast_s = 0.0;
+    mobs_sys.setSafeZoneGuard(spawn_pos, 10.5);
+    const bool lair_purge =
+        (online_ux.lobby().selected_mode ==
+         shooter::gameplay::OnlineMatchMode::LairPurge);
+    mobs_sys.initForArena(spawn_pos, floor_ys, lair_purge);
+    pe_scene.syncMobsAndLairs(mobs_sys, hud_state.thermal_active, sim_time_s, 0.0);
+    fs::plat::log("[shooter_web] step16 ready: mobs=" +
+                  std::to_string(mobs_sys.aliveMobCount()) +
+                  " lairs=" + std::to_string(mobs_sys.activeLairCount()) +
+                  (lair_purge ? " LairPurge" : " Standard"));
+  }
+
+  /**
+   * Step 16: one bullet through the mob field. Resolves hovering Kinetic debris,
+   * mob lairs and every mob capsule (weakpoint crits, AegisBreacher front-shield
+   * ricochets vs FMJ, PsyWeaver cast interrupts) and reports the feedback.
+   */
+  void applyMobBulletDamage(const shooter::Vec3& muzzle,
+                            const shooter::Vec3& dir,
+                            std::uint16_t weapon_id) {
+    if (mobs_sys.mobs().empty() && mobs_sys.lairs().empty()) {
+      return;
+    }
+    const shooter::weapons::WeaponSpec& spec = weaponSpecForId(weapon_id);
+    const double base_damage = std::clamp(spec.base_damage, 8.0, 220.0);
+    const shooter::gameplay::MobShotHitResult hit = mobs_sys.applyBulletRay(
+        muzzle,
+        dir,
+        220.0,
+        base_damage,
+        ammo_type,
+        isWsLive() ? nullptr : &server);
+    if (!hit.hit) {
+      return;
+    }
+
+    // The mob controller resolves its own capsule tests, so a static wall between
+    // the muzzle and the mob still has to swallow the round.
+    const double hit_dist = shooter::distance(muzzle, hit.hit_point);
+    if (bvh.empty() || hit_dist > 1.0) {
+      shooter::RayQuery occl{};
+      occl.origin = muzzle;
+      occl.dir = shooter::normalized(dir, {0.0, 0.0, -1.0});
+      occl.t_min = 0.05;
+      occl.t_max = std::max(0.10, hit_dist - 0.35);
+      occl.layer_mask = shooter::CollisionLayer::kWorldStatic;
+      if (bvh.raycast(occl).hit) {
+        return;
+      }
+    }
+
+    if (hit.hit_kinetic_debris) {
+      pe_scene.vfx.spawnImpact(hit.hit_point,
+                               shooter::Vec3{-dir.x, -dir.y, -dir.z},
+                               shooter::MaterialSurfaceId::Concrete);
+      playClipAt("sfx_hit_armor", hit.hit_point, 0.70);
+      hud_state.triggerHitMarker(shooter::render::HitMarkerKind::Armor, 0.18);
+      hud_state.pushKillFeed("[MOBS] TELEKINETIC DEBRIS SHOT DOWN");
+      return;
+    }
+
+    if (hit.shield_ricochet) {
+      pe_scene.vfx.spawnRicochet(hit.hit_point,
+                                 shooter::Vec3{-dir.x, dir.y, -dir.z},
+                                 shooter::MaterialSurfaceId::SteelRha);
+      playClipAt("sfx_hit_armor", hit.hit_point, 0.95);
+      hud_state.triggerHitMarker(shooter::render::HitMarkerKind::Armor, 0.26);
+      hud_state.pushKillFeed(hit.feedback_message.empty()
+                                 ? std::string("[MOBS] SHIELD RICOCHET - SWITCH AP (Y) OR FLANK")
+                                 : hit.feedback_message);
+      return;
+    }
+
+    if (hit.weakpoint_hit) {
+      pe_scene.vfx.spawnImpact(hit.hit_point,
+                               shooter::Vec3{-dir.x, -dir.y, -dir.z},
+                               shooter::MaterialSurfaceId::SoftTissue);
+      playClipAt("sfx_hit_head", hit.hit_point, 1.0);
+    } else {
+      pe_scene.vfx.spawnImpact(hit.hit_point,
+                               shooter::Vec3{-dir.x, -dir.y, -dir.z},
+                               shooter::MaterialSurfaceId::ArmorCeramic);
+      playClipAt("sfx_hit_body", hit.hit_point, 0.85);
+    }
+
+    if (!hit.feedback_message.empty()) {
+      hud_state.pushKillFeed(hit.feedback_message);
+    }
+
+    if (hit.killed) {
+      hud_state.triggerHitMarker(shooter::render::HitMarkerKind::Kill, 0.30);
+      playClipAt("sfx_kill", hit.hit_point, 1.0);
+      if (hit.credits_awarded > 0u) {
+        wallet_credits += hit.credits_awarded;
+        saveWalletPersistence();
+      }
+      if (hit.xp_awarded > 0u) {
+        awardFighterXp(hit.xp_awarded,
+                       std::string("MOB KILL: ") +
+                           shooter::gameplay::mobKindName(hit.mob_kind));
+      }
+      hud_state.pushKillFeed(std::string("[MOBS] ") +
+                             shooter::gameplay::mobKindName(hit.mob_kind) +
+                             " DOWN  +" + std::to_string(hit.credits_awarded) +
+                             " CR  +" + std::to_string(hit.xp_awarded) + " XP");
+      addReplayMarker("mob_kill",
+                      std::string("MOB KILL: ") +
+                          shooter::gameplay::mobKindName(hit.mob_kind),
+                      2);
+    } else {
+      hud_state.triggerHitMarker(hit.weakpoint_hit
+                                     ? shooter::render::HitMarkerKind::Headshot
+                                     : shooter::render::HitMarkerKind::Body,
+                                 0.20);
+    }
+  }
+
+  /** Step 16: routes one blast (grenade / C4 / 40mm HE / barrel) into mobs and lairs. */
+  void applyMobExplosionAt(const shooter::Vec3& center,
+                           double radius_m,
+                           double max_damage) {
+    if (mobs_sys.mobs().empty() && mobs_sys.lairs().empty()) {
+      return;
+    }
+    const std::vector<std::string> log = mobs_sys.applyExplosion(
+        center, radius_m, max_damage, isWsLive() ? nullptr : &server);
+    for (const auto& msg : log) {
+      hud_state.pushKillFeed(msg);
+    }
+    if (!log.empty()) {
+      playClipAt("sfx_kill", center, 0.75);
+    }
+  }
+
+  /**
+   * Step 16: scans mobs through every optical device - Binoculars (`9`), the FPV
+   * drone downlink (`0`) and the Optiwand snake cam (`U`) - unlocking Bestiary
+   * Codex entries with a discovery toast.
+   */
+  void scanMobsWithOpticalDevices() {
+    struct ScanProbe {
+      bool active = false;
+      shooter::Vec3 eye{};
+      shooter::Vec3 dir{};
+      double range_m = 120.0;
+    };
+    std::vector<ScanProbe> probes;
+
+    const shooter::Vec3 local_pos = currentLocalPlayerPos();
+    const shooter::Vec3 eye{local_pos.x, local_pos.y + 1.62, local_pos.z};
+    const shooter::Vec3 aim = shooter::lookDirection(
+        static_cast<double>(yaw_rad),
+        static_cast<double>(pitch_rad) + zeroing_pitch_offset_rad);
+    if (gadgets.binoculars().active) {
+      probes.push_back(ScanProbe{true, eye, aim,
+                                 140.0 * std::max(1.0, gadgets.binoculars().zoom_level)});
+    }
+    if (gadgets.drone().active) {
+      const auto& drone = gadgets.drone();
+      probes.push_back(ScanProbe{
+          true,
+          drone.position,
+          shooter::lookDirection(drone.yaw_rad, drone.pitch_rad),
+          90.0});
+    }
+    const auto& vst = vertical_ctrl.state();
+    if (vst.optiwand.mode != shooter::gameplay::OptiwandMode::Inactive) {
+      probes.push_back(ScanProbe{true,
+                                 vst.optiwand.camera_eye,
+                                 shooter::lookDirection(vst.optiwand.camera_yaw_rad,
+                                                        vst.optiwand.camera_pitch_rad),
+                                 35.0});
+    }
+    if (probes.empty()) {
+      return;
+    }
+
+    // Only a *newly* unlocked entry raises the Codex toast, so a held scanner does
+    // not spam the kill-feed once the mob is already catalogued.
+    std::array<bool, shooter::gameplay::kMobKindCount> known_before{};
+    for (std::size_t i = 0; i < known_before.size(); ++i) {
+      known_before[i] = mobs_sys.bestiary()[i].scanned;
+    }
+
+    for (const auto& probe : probes) {
+      (void)mobs_sys.scanMobWithOpticalDevice(
+          probe.eye, probe.dir, probe.range_m, bvh);
+    }
+
+    const auto& entries = mobs_sys.bestiary();
+    for (std::size_t i = 0; i < entries.size(); ++i) {
+      if (!entries[i].scanned || known_before[i]) {
+        continue;
+      }
+      step16_codex_toast = std::string("CODEX UNLOCKED: ") + entries[i].name + " | " +
+                           entries[i].weakpoint_hint;
+      step16_codex_toast_s = 5.0;
+      hud_state.pushKillFeed("[BESTIARY] " + step16_codex_toast);
+      playSfxTone("ui_click");
+      break;
+    }
+  }
+
+  /** Step 16: spawns one of the 7 mob kinds 16 m ahead, outside the Safe Zone. */
+  std::string spawnNextMobAhead() {
+    static const shooter::gameplay::MobKind kCycle[7] = {
+        shooter::gameplay::MobKind::Phantom,
+        shooter::gameplay::MobKind::Kinetic,
+        shooter::gameplay::MobKind::PsyWeaver,
+        shooter::gameplay::MobKind::VoltPack,
+        shooter::gameplay::MobKind::AcidHusk,
+        shooter::gameplay::MobKind::AegisBreacher,
+        shooter::gameplay::MobKind::GravBehemoth,
+    };
+    const shooter::gameplay::MobKind kind =
+        kCycle[static_cast<std::size_t>(web_mob_cycle_idx % 7)];
+    web_mob_cycle_idx = (web_mob_cycle_idx + 1) % 7;
+
+    const shooter::Vec3 pos = currentLocalPlayerPos();
+    const shooter::Vec3 look = shooter::lookDirection(static_cast<double>(yaw_rad), 0.0);
+    const shooter::Vec3 flat =
+        shooter::normalized(shooter::Vec3{look.x, 0.0, look.z}, {0.0, 0.0, -1.0});
+    // 16 m ahead, and pushed out of the 10.5 m Safe Zone guard if it still reaches.
+    shooter::Vec3 spawn_pos = pos + flat * 16.0;
+    const shooter::Vec3 from_guard = spawn_pos - player_spawn_pos;
+    const double guard_dist = shooter::length(shooter::Vec3{from_guard.x, 0.0, from_guard.z});
+    if (guard_dist < 13.0 && guard_dist > 1e-3) {
+      const double scale = 13.0 / guard_dist;
+      spawn_pos = shooter::Vec3{player_spawn_pos.x + from_guard.x * scale,
+                                spawn_pos.y,
+                                player_spawn_pos.z + from_guard.z * scale};
+    }
+    if (kind == shooter::gameplay::MobKind::VoltPack) {
+      mobs_sys.spawnVoltPack(spawn_pos);
+    } else {
+      (void)mobs_sys.spawnMob(kind, spawn_pos);
+    }
+    pe_scene.syncMobsAndLairs(mobs_sys, hud_state.thermal_active, sim_time_s);
+    const std::string msg = std::string("[MOBS] SPAWNED ") +
+                            shooter::gameplay::mobKindName(kind) + " - " +
+                            shooter::gameplay::mobKindRoleTag(kind);
+    hud_state.pushKillFeed(msg);
+    pushRaidBanner(msg, 3.5);
+    playSfxTone("ui_click");
+    return msg;
+  }
+
+  /** Step 16: spawns the GRAV-BEHEMOTH apex boss 22 m ahead of the operator. */
+  std::string spawnBehemothBossAhead() {
+    const shooter::Vec3 pos = currentLocalPlayerPos();
+    const shooter::Vec3 look = shooter::lookDirection(static_cast<double>(yaw_rad), 0.0);
+    const shooter::Vec3 flat =
+        shooter::normalized(shooter::Vec3{look.x, 0.0, look.z}, {0.0, 0.0, -1.0});
+    (void)mobs_sys.spawnMob(shooter::gameplay::MobKind::GravBehemoth,
+                            pos + flat * 22.0);
+    pe_scene.syncMobsAndLairs(mobs_sys, hud_state.thermal_active, sim_time_s);
+    hud_state.pushKillFeed("[MOBS] GRAV-BEHEMOTH DEPLOYED - 3 PHASES, JUMP SHOCKWAVES");
+    pushRaidBanner("[MOBS] GRAV-BEHEMOTH APEX THREAT", 5.5);
+    addReplayMarker("boss", "GRAV-BEHEMOTH DEPLOYED", 3);
+    playRadioClick(false);
+    playRadioClick(true);
+    return std::string("GRAV-BEHEMOTH");
+  }
+
+  /** Step 16: opens the modal directly on the 8th BESTIARY codex tab. */
+  void openBestiaryTab() {
+    setInventoryOpen(true);
+    hud_state.inventory_tab = 7;
+    refreshStep16BestiaryRows();
+    hud_state.pushKillFeed("[BESTIARY] MOB CODEX & TROPHY VAULT");
+  }
+
+  /** Step 16: pushes all 7 mob codex rows + trophy stock into the HUD state. */
+  void refreshStep16BestiaryRows() {
+    hud_state.bestiary_rows.clear();
+    const auto& entries = mobs_sys.bestiary();
+    const auto& trophies = mobs_sys.trophies();
+    for (std::size_t i = 0; i < entries.size(); ++i) {
+      const auto& e = entries[i];
+      hud_state.bestiary_rows.push_back(shooter::render::HudBestiaryRow{
+          e.name.empty() ? std::string(shooter::gameplay::mobKindName(e.kind)) : e.name,
+          e.ability_summary,
+          e.weakpoint_hint,
+          e.counterplay_hint,
+          e.trophy_name,
+          e.trophy_credits,
+          e.kills,
+          trophies[i],
+          e.discovered,
+          e.scanned});
+    }
+    hud_state.alive_mob_count = mobs_sys.aliveMobCount();
+    hud_state.active_lair_count = mobs_sys.activeLairCount();
+    hud_state.total_mob_trophies = mobs_sys.totalTrophyCount();
+    hud_state.psy_blocker_s = mobs_sys.psyBlockerRemainingSec();
+    hud_state.anti_shock_s = mobs_sys.antiShockRemainingSec();
+  }
+
+  /** Step 16: sells the whole trophy bag for credits and reports the payout. */
+  void sellAllMobTrophies() {
+    const std::uint32_t before = wallet_credits;
+    std::uint32_t wallet = wallet_credits;
+    const std::uint32_t earned = mobs_sys.sellAllTrophies(wallet);
+    wallet_credits = wallet;
+    saveWalletPersistence();
+    refreshStep16BestiaryRows();
+    if (earned == 0u) {
+      hud_state.pushKillFeed("[BESTIARY] NO TROPHIES TO SELL");
+      playSfxTone("ui_click");
+      return;
+    }
+    char buf[128];
+    std::snprintf(buf,
+                  sizeof(buf),
+                  "[BESTIARY] SOLD ALL TROPHIES +%u CR (WALLET %u)",
+                  static_cast<unsigned>(earned),
+                  static_cast<unsigned>(wallet_credits));
+    hud_state.pushKillFeed(buf);
+    pushRaidBanner(buf, 4.0);
+    if (wallet_credits > before) {
+      awardFighterXp(std::max<std::uint32_t>(20u, earned / 8u), "TROPHY SALE");
+    }
+    playSfxTone("kill");
+  }
+
+  /**
+   * Step 16: advances mob AI/abilities, applies inbound damage (honoring God Mode,
+   * the Safe Zone and spawn grace), feeds the Grav-Behemoth gravity pull, the
+   * AegisBreacher strobe, the seismic shockwave rings, and syncs the 3D rigs.
+   */
+  void stepStep16Mobs(const shooter::Vec3& player_pos, bool ws_live, double dt_s) {
+    if (step16_strobe_alpha > 0.0) {
+      step16_strobe_alpha = std::max(0.0, step16_strobe_alpha - dt_s * 2.4);
+    }
+    if (step16_codex_toast_s > 0.0) {
+      step16_codex_toast_s = std::max(0.0, step16_codex_toast_s - dt_s);
+    }
+    if (step16_pull_timer_s > 0.0) {
+      step16_pull_timer_s = std::max(0.0, step16_pull_timer_s - dt_s);
+    }
+
+    const shooter::CharacterProxyState local_ch = currentCharacterCopy();
+    const shooter::Vec3 look_dir = shooter::lookDirection(
+        static_cast<double>(yaw_rad),
+        static_cast<double>(pitch_rad) + zeroing_pitch_offset_rad);
+    const bool in_safe = director.isInsideAnySafeZone(player_pos);
+    const bool gas_mask_active = (gas_mask.equipped && gas_mask.filter_ratio > 0.02);
+    const bool grace = respawn.isInSpawnGrace(local_player_id);
+
+    const shooter::gameplay::MobSystemTickOutput out = mobs_sys.step(
+        dt_s,
+        player_pos,
+        look_dir,
+        local_ch.alive,
+        in_safe,
+        flashlight_on,
+        gas_mask_active,
+        std::clamp(pe_scene.wetness_system.wetness(), 0.0, 1.0),
+        bvh,
+        ws_live ? nullptr : &server,
+        local_player_id);
+
+    for (const auto& msg : out.log_messages) {
+      hud_state.pushKillFeed(msg);
+    }
+
+    // Inbound mob ability damage (bullet, acid, chain lightning, psy-lock).
+    if (out.player_damage > 0.0 && local_ch.alive && !dev_state.god_mode &&
+        !in_safe && !grace) {
+      const float dmg = static_cast<float>(out.player_damage);
+      if (ws_live) {
+        ws_hazard_health_debt = std::min(199.0f, ws_hazard_health_debt + dmg);
+        ws_consumable_state.health = std::max(0.1f, ws_consumable_state.health - dmg);
+        if (ws_consumable_state.health <= 0.15f) {
+          ws_consumable_state.alive = false;
+        }
+      } else if (auto* slot = findLocalServerSlotMut()) {
+        slot->character.health = std::max(0.0f, slot->character.health - dmg);
+        if (slot->character.health <= 0.0f) {
+          slot->character.alive = false;
+        }
+      }
+      // Point the damage arc at the nearest hostile mob instead of a fixed heading.
+      double rel_angle = 0.0;
+      double nearest_sq = std::numeric_limits<double>::infinity();
+      for (const auto& mob : mobs_sys.mobs()) {
+        if (!mob.alive) {
+          continue;
+        }
+        const shooter::Vec3 to_mob = mob.position - player_pos;
+        const double d_sq = shooter::lengthSq(to_mob);
+        if (d_sq >= nearest_sq) {
+          continue;
+        }
+        nearest_sq = d_sq;
+        const shooter::Vec3 fwd_axis =
+            shooter::normalized(shooter::Vec3{look_dir.x, 0.0, look_dir.z},
+                                {0.0, 0.0, -1.0});
+        const shooter::Vec3 right_axis{std::cos(static_cast<double>(yaw_rad)),
+                                       0.0,
+                                       -std::sin(static_cast<double>(yaw_rad))};
+        rel_angle = std::atan2(shooter::dot(to_mob, right_axis),
+                               shooter::dot(to_mob, fwd_axis));
+      }
+      hud_state.addDamageDirection(
+          rel_angle, std::clamp(out.player_damage / 30.0, 0.35, 1.0));
+      if (out.player_damage > 0.5) {
+        playSfxTone("hit_body");
+      }
+    }
+
+    // Grav-Behemoth Phase-II telekinetic pull: the operator is dragged toward the
+    // boss, integrated into an explicit pull velocity that decays once released.
+    if (!ws_live && !dev_state.god_mode && !in_safe &&
+        local_ch.alive && shooter::lengthSq(out.gravity_pull_accel) > 1e-6) {
+      const double pull_dt = std::min(dt_s, shooter::kFixedDt);
+      step16_pull_vel += out.gravity_pull_accel * pull_dt;
+      step16_pull_timer_s = 0.25;
+    } else if (step16_pull_timer_s > 0.0) {
+      step16_pull_vel = step16_pull_vel * std::max(0.0, 1.0 - dt_s * 6.0);
+    } else {
+      step16_pull_vel = shooter::Vec3{};
+    }
+    {
+      const double pull_speed = shooter::length(
+          shooter::Vec3{step16_pull_vel.x, 0.0, step16_pull_vel.z});
+      if (pull_speed > 9.5) {
+        const double k = 9.5 / pull_speed;
+        step16_pull_vel.x *= k;
+        step16_pull_vel.z *= k;
+      }
+      if (pull_speed > 0.05 && !ws_live) {
+        if (auto* slot = findLocalServerSlotMut()) {
+          const shooter::Vec3 dragged = slot->character.position +
+                                        step16_pull_vel * std::min(dt_s, shooter::kFixedDt);
+          // Never let the pull drag the operator through static world geometry.
+          shooter::RayQuery q{};
+          q.origin = shooter::Vec3{slot->character.position.x,
+                                   slot->character.position.y + 0.90,
+                                   slot->character.position.z};
+          const shooter::Vec3 delta{dragged.x - slot->character.position.x,
+                                    0.0,
+                                    dragged.z - slot->character.position.z};
+          const double drag_len = shooter::length(delta);
+          bool blocked = false;
+          if (drag_len > 1e-4) {
+            q.dir = delta * (1.0 / drag_len);
+            q.t_min = 0.02;
+            q.t_max = drag_len + 0.30;
+            q.layer_mask = shooter::CollisionLayer::kWorldStatic;
+            blocked = bvh.raycast(q).hit;
+          }
+          if (!blocked) {
+            // The authoritative slot is the single source of truth: the next
+            // snapshot carries the drag into the predicted client camera.
+            slot->character.position.x = dragged.x;
+            slot->character.position.z = dragged.z;
+            slot->character.grounded = true;
+          } else {
+            step16_pull_vel = shooter::Vec3{};
+          }
+        }
+      }
+    }
+
+    // AegisBreacher point-blank strobe blind.
+    if (out.strobe_flash_alpha > 0.02) {
+      step16_strobe_alpha = std::max(step16_strobe_alpha,
+                                     std::clamp(out.strobe_flash_alpha, 0.0, 1.0));
+      if (step16_strobe_alpha > 0.92) {
+        playSfxTone("thunder_boom");
+      }
+    }
+
+    // Seismic shockwave rings are pure 3D VFX (jump to clear them).
+    for (const auto& wave_pos : out.shockwave_spawn_points) {
+      pe_scene.mob_renderer.spawnShockwaveRing(wave_pos, 15.0, 0xf2a44cu, 1.15);
+      playClipAt("sfx_barrel_boom", wave_pos, 0.55);
+    }
+    for (const auto& spore_pos : out.spore_explosion_points) {
+      pe_scene.vfx.spawnExplosion(spore_pos, 3.1);
+      playClipAt("sfx_barrel_boom", spore_pos, 0.45);
+    }
+
+    // Optical codex scanning through Binoculars / FPV drone / Optiwand.
+    scanMobsWithOpticalDevices();
+
+    // 3D rig / lair / projectile / beam synchronization.
+    pe_scene.syncMobsAndLairs(
+        mobs_sys, hud_state.thermal_active, sim_time_s, dt_s);
+
+    // Live Step-16 HUD telemetry.
+    hud_state.psy_lock_progress = std::clamp(out.psy_lock_progress, 0.0, 1.0);
+    hud_state.psy_disorient_alpha = std::clamp(out.psy_disorient_alpha, 0.0, 1.0);
+    hud_state.emp_disrupt_alpha = std::clamp(out.emp_disrupt_alpha, 0.0, 1.0);
+    hud_state.acid_pool_intensity = std::clamp(out.acid_pool_intensity, 0.0, 1.0);
+    hud_state.mob_boss_active = out.boss_active;
+    hud_state.mob_boss_name = out.boss_name.empty()
+                                  ? std::string("GRAV-BEHEMOTH")
+                                  : out.boss_name;
+    hud_state.mob_boss_hp_ratio = std::clamp(out.boss_hp_ratio, 0.0f, 1.0f);
+    hud_state.mob_boss_phase = static_cast<std::uint8_t>(
+        std::clamp<int>(static_cast<int>(out.boss_phase), 1, 3));
+    hud_state.mob_warning_banner = out.active_warning_banner;
+    if (hud_state.mob_warning_banner.empty()) {
+      // Fallback telegraphs: only used when the mob system has no banner queued,
+      // so the four actionable warnings always reach the player.
+      bool debris_charging = false;
+      for (const auto& debris : mobs_sys.kineticDebris()) {
+        if (debris.active && !debris.launched && debris.charge_progress > 0.15) {
+          debris_charging = true;
+          break;
+        }
+      }
+      if (hud_state.psy_lock_progress > 0.02) {
+        hud_state.mob_warning_banner = "[! PSY-LOCK ! BREAK LOS]";
+      } else if (!out.shockwave_spawn_points.empty()) {
+        hud_state.mob_warning_banner = "[! SEISMIC WAVE ! JUMP (SPACE)]";
+      } else if (debris_charging) {
+        hud_state.mob_warning_banner = "[! KINETIC DEBRIS ! SHOOT OR DUCK]";
+      } else if (hud_state.acid_pool_intensity > 0.02) {
+        hud_state.mob_warning_banner = "[! ACID POOL ! USE GAS MASK (F7)]";
+      }
+    }
+    hud_state.alive_mob_count = mobs_sys.aliveMobCount();
+    hud_state.active_lair_count = mobs_sys.activeLairCount();
+    hud_state.total_mob_trophies = mobs_sys.totalTrophyCount();
+    hud_state.psy_blocker_s = mobs_sys.psyBlockerRemainingSec();
+    hud_state.anti_shock_s = mobs_sys.antiShockRemainingSec();
+  }
+
   /** Advances Step-14 cover probing, context auto-peek, bore clearance & blind-fire. */
   void stepStep14Cover(double dt_s, bool ws_live) {
     (void)ws_live;
@@ -3754,13 +4377,35 @@ struct WebShooterApp {
     playSfxTone("ui_click");
   }
 
-  /** Selects the live online match mode (`0..3`) in the Squad Lobby. */
+  /** Selects the live online match mode (`0..4`) in the Squad Lobby. */
   void selectLobbyMode(int mode_index) {
-    const int clamped = std::clamp(mode_index, 0, 3);
+    const int clamped = std::clamp(mode_index, 0, 4);
     const auto mode = static_cast<shooter::gameplay::OnlineMatchMode>(clamped);
     const std::string label = online_ux.selectMatchMode(mode);
     hud_state.pushKillFeed("[LOBBY] MODE: " + label);
+    if (mode == shooter::gameplay::OnlineMatchMode::LairPurge) {
+      startLairPurge();
+    }
     playSfxTone("ui_click");
+  }
+
+  /**
+   * Step 16 Lair Purge: re-seeds the arena with the Lair-Purge lair chain and drops
+   * the GRAV-BEHEMOTH apex boss outside the Safe Zone so the 5th lobby mode is live.
+   */
+  void startLairPurge() {
+    mobs_sys.clear();
+    mobs_sys.setSafeZoneGuard(player_spawn_pos, 10.5);
+    // `initForArena(..., true)` seeds the 3-nest chain plus the GRAV-BEHEMOTH boss
+    // 27 m behind the spawn, so the purge starts with the apex threat already live.
+    mobs_sys.initForArena(player_spawn_pos, arena_floor_ys, true);
+    pe_scene.syncMobsAndLairs(mobs_sys, hud_state.thermal_active, sim_time_s);
+    hud_state.pushKillFeed("[LAIR PURGE] DESTROY ALL LAIRS - GRAV-BEHEMOTH DEPLOYED");
+    pushRaidBanner("[LAIR PURGE] GRAV-BEHEMOTH APEX THREAT INBOUND", 6.5);
+    addReplayMarker("lair_purge", "LAIR PURGE STARTED", 3);
+    playRadioClick(false);
+    playRadioClick(true);
+    ensureExtendedCombatAudio();
   }
 
   /** Emits a 3D tactical radio ping (`0..4`) at the local operator aim point. */
@@ -4297,6 +4942,8 @@ struct WebShooterApp {
       for (const auto& det : out.detonations) {
         pe_scene.vfx.spawnExplosion(det.position, det.radius_m);
         addReplayMarker("c4", det.summary.empty() ? std::string("[C4] BLAST") : det.summary, 3);
+        // Step 16: C4 / tripwire blasts also shred mobs and mob lairs.
+        applyMobExplosionAt(det.position, det.radius_m, det.is_c4 ? 165.0 : 115.0);
       }
       for (const auto& msg : out.log_messages) {
         hud_state.pushKillFeed(msg);
@@ -4546,6 +5193,9 @@ struct WebShooterApp {
         !killhouse_log.empty()) {
       hud_state.pushKillFeed(killhouse_log);
     }
+
+    // 4) Step 16: mob field, hovering debris, lairs and Aegis front shields.
+    applyMobBulletDamage(muzzle, dir, activeLocalWeaponState().weapon_id);
   }
 
   /** True when static world geometry stops the muzzle -> hardware segment. */
@@ -4855,6 +5505,21 @@ struct WebShooterApp {
   /** Compact Fighter Profile JSON shared with `window.shSaveFighterProfile`. */
   [[nodiscard]] std::string fighterProfileJson() const {
     return hideout_econ.saveProfileJson(stash_credits);
+  }
+
+  // --- Step-16 accessors used by the WASM exports and the web pills ---
+
+  [[nodiscard]] std::size_t aliveMobCount() const noexcept {
+    return mobs_sys.aliveMobCount();
+  }
+  [[nodiscard]] std::size_t activeLairCount() const noexcept {
+    return mobs_sys.activeLairCount();
+  }
+  [[nodiscard]] std::uint32_t totalMobTrophies() const noexcept {
+    return mobs_sys.totalTrophyCount();
+  }
+  [[nodiscard]] int inventoryTabIndex() const noexcept {
+    return hud_state.inventory_tab;
   }
 
   /** `F4`: cycles CLASSIC -> GI+BLOOM -> ULTRA+FXAA post-processing tiers. */
@@ -5640,6 +6305,205 @@ struct WebShooterApp {
     playSfxTone("ui_click");
   }
 
+  /**
+   * Step 16: modal geometry owned here, because the 8-tab strip (7 Step-13 tabs
+   * plus [BESTIARY]) is re-tiled with one extra chip and the codex page adds its
+   * own seven mob rows and the SELL ALL TROPHIES action.
+   */
+  struct Step16ModalRects {
+    std::array<shooter::render::HudRect, 8> tabs{};
+    std::array<shooter::render::HudRect, 7> rows{};
+    shooter::render::HudRect sell_trophies{};
+  };
+
+  Step16ModalRects step16ModalRects(
+      const shooter::render::InventoryModalLayout& layout) const {
+    Step16ModalRects out{};
+    const double strip_x = layout.tab_backpack.x;
+    const double strip_right = layout.tab_market.x + layout.tab_market.w;
+    const double strip_w = std::max(80.0, strip_right - strip_x);
+    const double tab_y = layout.tab_backpack.y;
+    const double tab_h = layout.tab_backpack.h;
+    const double gap = std::clamp((strip_w / 7.0) * 0.010, 3.0, 5.0);
+    const double tab_w = std::max(1.0, (strip_w - gap * 7.0) / 8.0);
+    for (int i = 0; i < 8; ++i) {
+      out.tabs[static_cast<std::size_t>(i)] = shooter::render::HudRect{
+          strip_x + static_cast<double>(i) * (tab_w + gap), tab_y, tab_w, tab_h};
+    }
+
+    const shooter::render::HudRect& g0 = layout.grid_cells[0];
+    const shooter::render::HudRect& g19 = layout.grid_cells[19];
+    const double left = g0.x;
+    const double width = std::max(60.0, (g19.x + g19.w) - g0.x);
+    const double top = g0.y;
+    const double bottom = g19.y + g19.h;
+    const double sell_h = std::clamp((bottom - top) * 0.10, 20.0, 28.0);
+    const double row_gap = 4.0;
+    const double rows_h = std::max(56.0, (bottom - top) - sell_h - 8.0);
+    const double row_h = std::max(10.0, (rows_h - row_gap * 6.0) / 7.0);
+    for (int i = 0; i < 7; ++i) {
+      out.rows[static_cast<std::size_t>(i)] = shooter::render::HudRect{
+          left, top + static_cast<double>(i) * (row_h + row_gap), width, row_h};
+    }
+    out.sell_trophies = shooter::render::HudRect{
+        left, bottom - sell_h, width, sell_h};
+    return out;
+  }
+
+  /**
+   * Step 16: the Squad Lobby mode strip grows from four chips to five so the new
+   * LAIR PURGE mode is clickable. Re-tiles the strip horizontally so the hit rects
+   * always match what `drawStep15Hud` paints.
+   */
+  struct Step16LobbyModeRects {
+    std::array<shooter::render::HudRect, 5> buttons{};
+  };
+
+  Step16LobbyModeRects step16LobbyModeRects(
+      const shooter::render::LobbyScoreboardLayout& layout) const {
+    Step16LobbyModeRects out{};
+    const shooter::render::HudRect& first = layout.btn_mode[0];
+    const shooter::render::HudRect& last = layout.btn_mode[3];
+    const double strip_w = std::max(80.0, (last.x + last.w) - first.x);
+    const double gap = std::clamp(strip_w * 0.008, 3.0, 7.0);
+    const double btn_w = std::max(1.0, (strip_w - gap * 4.0) / 5.0);
+    for (int i = 0; i < 5; ++i) {
+      out.buttons[static_cast<std::size_t>(i)] = shooter::render::HudRect{
+          first.x + static_cast<double>(i) * (btn_w + gap), first.y, btn_w, first.h};
+    }
+    return out;
+  }
+
+  /**
+   * Step 16 BESTIARY page: all 7 mob archetypes with discovery/scanned state, kill
+   * count, trophy stock and value, weakpoint and counterplay, plus the clickable
+   * SELL ALL TROPHIES action and the mode/status footer.
+   */
+  void drawStep16BestiaryPage(fs::Ctx2D& g,
+                              const shooter::render::InventoryModalLayout& layout) {
+    // Self-sufficient: the codex rows are rebuilt on the frame they are painted.
+    refreshStep16BestiaryRows();
+    const Step16ModalRects rects = step16ModalRects(layout);
+    const double fw = static_cast<double>(hud_css_w);
+    const double left = rects.rows[0].x;
+    const double width = rects.rows[0].w;
+    const double top = rects.rows[0].y;
+
+    g.textAlign("left");
+    g.textBaseline("middle");
+    g.font("700 9.5px ui-monospace, monospace");
+    g.fillStyle("rgba(232, 176, 244, 0.96)");
+    g.fillText("MOB CODEX // TROPHY VAULT", left, top - 4.0);
+    g.textAlign("right");
+    g.fillStyle("rgba(196, 208, 188, 0.92)");
+    char status[96];
+    std::snprintf(status,
+                  sizeof(status),
+                  "MOBS %zu | LAIRS %zu | TROPHIES %u",
+                  hud_state.alive_mob_count,
+                  hud_state.active_lair_count,
+                  static_cast<unsigned>(hud_state.total_mob_trophies));
+    g.fillText(status, left + width, top - 4.0);
+    g.textAlign("left");
+
+    const auto& rows = hud_state.bestiary_rows;
+    for (std::size_t i = 0; i < rows.size() && i < 7u; ++i) {
+      const auto& row = rows[i];
+      const shooter::render::HudRect& r = rects.rows[i];
+      const bool known = row.discovered || row.scanned;
+      const int cr = row.scanned ? 236 : (row.discovered ? 196 : 118);
+      const int cg = row.scanned ? 132 : (row.discovered ? 176 : 126);
+      const int cb = row.scanned ? 244 : (row.discovered ? 128 : 118);
+
+      g.fillStyle(rgbaCss(cr, cg, cb, known ? 0.16 : 0.06));
+      g.beginPath();
+      g.roundRect(r.x, r.y, r.w, r.h, 4.0);
+      g.fill();
+      g.strokeStyle(rgbaCss(cr, cg, cb, known ? 0.86 : 0.34));
+      g.lineWidth(known ? 1.3 : 1.0);
+      g.beginPath();
+      g.roundRect(r.x, r.y, r.w, r.h, 4.0);
+      g.stroke();
+
+      // Left column: name + role tag, kills and discovery state.
+      g.font("700 9.5px ui-monospace, monospace");
+      g.fillStyle(rgbaCss(std::min(255, cr + 24),
+                          std::min(255, cg + 24),
+                          std::min(255, cb + 16),
+                          0.98));
+      const std::string name =
+          (known ? row.name : std::string("UNKNOWN ANOMALY"));
+      g.fillText(fitTextLabel(name, 22u), r.x + 6.0, r.y + r.h * 0.5 - 4.5);
+
+      g.font("600 7.5px ui-monospace, monospace");
+      g.fillStyle(known ? "rgba(214, 226, 206, 0.92)"
+                        : "rgba(150, 158, 146, 0.72)");
+      const std::string sub =
+          std::string(row.scanned ? "[SCANNED]" : (row.discovered ? "[SEEN]" : "[LOCKED]")) +
+          " KILLS " + std::to_string(row.kills) +
+          "  |  " + row.trophy_name + " x" + std::to_string(row.trophy_count) +
+          " = " + std::to_string(static_cast<unsigned>(row.trophy_credits) *
+                                 static_cast<unsigned>(row.trophy_count)) + " CR";
+      g.fillText(fitTextLabel(sub, 62u), r.x + 6.0, r.y + r.h * 0.5 + 5.5);
+
+      // Right column: weakpoint + counterplay hints.
+      g.textAlign("right");
+      g.font("600 7.5px ui-monospace, monospace");
+      g.fillStyle(known ? "rgba(250, 226, 172, 0.94)"
+                        : "rgba(140, 148, 136, 0.66)");
+      g.fillText(fitTextLabel(std::string("WK: ") + row.weakpoint_hint, 44u),
+                 r.x + r.w - 6.0,
+                 r.y + r.h * 0.5 - 4.5);
+      g.fillStyle(known ? "rgba(178, 226, 200, 0.94)"
+                        : "rgba(140, 148, 136, 0.66)");
+      g.fillText(fitTextLabel(std::string("CTR: ") + row.counterplay_hint, 44u),
+                 r.x + r.w - 6.0,
+                 r.y + r.h * 0.5 + 5.5);
+      g.textAlign("left");
+    }
+
+    // Clickable SELL ALL TROPHIES action.
+    const shooter::render::HudRect& sell = rects.sell_trophies;
+    const bool has_stock = (hud_state.total_mob_trophies > 0u);
+    g.fillStyle(has_stock ? "rgba(72, 44, 96, 0.90)" : "rgba(28, 30, 28, 0.72)");
+    g.beginPath();
+    g.roundRect(sell.x, sell.y, sell.w, sell.h, 4.0);
+    g.fill();
+    g.strokeStyle(has_stock ? "rgba(228, 150, 244, 0.94)"
+                            : "rgba(104, 112, 100, 0.40)");
+    g.lineWidth(1.2);
+    g.beginPath();
+    g.roundRect(sell.x, sell.y, sell.w, sell.h, 4.0);
+    g.stroke();
+    g.font("700 10px ui-monospace, monospace");
+    g.textAlign("center");
+    g.fillStyle(has_stock ? "rgba(250, 224, 252, 0.99)"
+                          : "rgba(150, 158, 148, 0.82)");
+    std::uint32_t bag_value = 0u;
+    for (const auto& row : rows) {
+      bag_value += static_cast<std::uint32_t>(row.trophy_count) * row.trophy_credits;
+    }
+    g.fillText("SELL ALL TROPHIES [" + std::to_string(hud_state.total_mob_trophies) +
+                   "]  +" + std::to_string(bag_value) + " CR",
+               sell.x + sell.w * 0.5, sell.y + sell.h * 0.5 + 0.5, sell.w - 10.0);
+    g.textAlign("left");
+
+    // Codex footer hint.
+    g.font("600 9px ui-monospace, monospace");
+    g.textAlign("center");
+    g.fillStyle("rgba(166, 180, 154, 0.92)");
+    const std::string footer =
+        "9 BINOS / 0 DRONE / U OPTIWAND SCAN MOBS  |  Y AP ROUNDS VS AEGIS  |  "
+        "PSY-BLOCKER " + std::to_string(static_cast<int>(std::lround(hud_state.psy_blocker_s))) +
+        "S  ANTI-SHOCK " +
+        std::to_string(static_cast<int>(std::lround(hud_state.anti_shock_s))) + "S";
+    g.fillText(footer,
+               left + width * 0.5,
+               layout.modal.y + layout.modal.h - 14.0,
+               std::max(120.0, std::min(width, fw - 40.0)));
+    g.textAlign("left");
+  }
+
   void handleInventoryPointerDown(const fs::dom::Event& ev) {
     if (!hud_state.inventory_open) {
       return;
@@ -5653,41 +6517,45 @@ struct WebShooterApp {
       setInventoryOpen(false);
       return;
     }
-    if (layout.tab_backpack.contains(px, py)) {
-      hud_state.inventory_tab = 0;
+    // Step 16: the header strip is re-tiled into 8 chips, so hit-testing walks the
+    // same 8 rects that `drawInventoryOverlay` fills (BACKPACK..CRAFT/MKT, BESTIARY).
+    const Step16ModalRects step16_layout = step16ModalRects(layout);
+    for (int i = 0; i < 8; ++i) {
+      if (!step16_layout.tabs[static_cast<std::size_t>(i)].contains(px, py)) {
+        continue;
+      }
+      hud_state.inventory_tab = i;
+      if (i == 5 || i == 6) {
+        refreshStep13UiLists();
+      }
+      if (i == 7) {
+        refreshStep16BestiaryRows();
+        hud_state.pushKillFeed("[BESTIARY] MOB CODEX & TROPHY VAULT");
+      }
       playSfxTone("ui_click");
       return;
     }
-    if (layout.tab_stash.contains(px, py)) {
-      hud_state.inventory_tab = 1;
-      playSfxTone("ui_click");
-      return;
-    }
-    if (layout.tab_trader.contains(px, py)) {
-      hud_state.inventory_tab = 2;
-      playSfxTone("ui_click");
-      return;
-    }
-    if (layout.tab_mail.contains(px, py)) {
-      hud_state.inventory_tab = 3;
-      playSfxTone("ui_click");
-      return;
-    }
-    if (layout.tab_quests.contains(px, py)) {
-      hud_state.inventory_tab = 4;
-      playSfxTone("ui_click");
-      return;
-    }
-    if (layout.tab_hideout.contains(px, py)) {
-      hud_state.inventory_tab = 5;
-      refreshStep13UiLists();
-      playSfxTone("ui_click");
-      return;
-    }
-    if (layout.tab_market.contains(px, py)) {
-      hud_state.inventory_tab = 6;
-      refreshStep13UiLists();
-      playSfxTone("ui_click");
+    if (hud_state.inventory_tab == 7) {
+      if (step16_layout.sell_trophies.contains(px, py)) {
+        sellAllMobTrophies();
+        return;
+      }
+      for (int i = 0; i < 7; ++i) {
+        if (!step16_layout.rows[static_cast<std::size_t>(i)].contains(px, py)) {
+          continue;
+        }
+        refreshStep16BestiaryRows();
+        if (static_cast<std::size_t>(i) < hud_state.bestiary_rows.size()) {
+          const auto& row = hud_state.bestiary_rows[static_cast<std::size_t>(i)];
+          hud_state.pushKillFeed("[BESTIARY] " + row.name + " (" +
+                                 std::to_string(row.kills) + "K) WEAK: " +
+                                 row.weakpoint_hint);
+        }
+        playSfxTone("ui_click");
+        return;
+      }
+      // The codex page paints no grid, footer or utility buttons, so nothing else on
+      // this tab may activate a hidden Step-8 action underneath.
       return;
     }
     if (layout.btn_clean_weapon.contains(px, py)) {
@@ -6351,10 +7219,13 @@ struct WebShooterApp {
         const shooter::render::InventoryModalLayout layout =
             shooter::render::computeInventoryModalLayout(hud_css_w, hud_css_h);
         int hovered = -1;
-        for (int i = 0; i < 20; ++i) {
-          if (layout.grid_cells[i].contains(ev.clientX, ev.clientY)) {
-            hovered = i;
-            break;
+        // Step 16: the BESTIARY page paints its own rows instead of the 5x4 grid.
+        if (hud_state.inventory_tab != 7) {
+          for (int i = 0; i < 20; ++i) {
+            if (layout.grid_cells[i].contains(ev.clientX, ev.clientY)) {
+              hovered = i;
+              break;
+            }
           }
         }
         hud_state.hovered_grid_slot = hovered;
@@ -7009,6 +7880,23 @@ struct WebShooterApp {
     // Step 12: player bullets damage and destroy power-linked cameras and turrets.
     applySecurityHardwareHits(impacts, eye_pos);
 
+    // Step 16: every blast (frag grenade / C4 / 40mm HE) also shreds mobs and lairs.
+    for (const auto& det : detonations) {
+      applyMobExplosionAt(det.position, det.blast_radius_m, det.max_damage);
+    }
+
+    // Step 16: in networked mode the local shots arrive from the server, so the mob
+    // field is resolved here (the offline path already did it per local shot).
+    if (isWsLive() && ws_client) {
+      for (const auto& shot : shots) {
+        if (shot.shooter_id != ws_client->localEntityId()) {
+          continue;
+        }
+        applyMobBulletDamage(shot.muzzle_pos, shot.dir,
+                             activeLocalWeaponState().weapon_id);
+      }
+    }
+
     // Register enemy near-miss tracers for tactical suppression feedback.
     // Step 11: tactile tracer rounds render a bright green tracer trail.
     const bool tactile_tracer =
@@ -7155,6 +8043,8 @@ struct WebShooterApp {
     stepTacticalMovement(dt_s, ws_live);
     stepStep14Cover(dt_s, ws_live);
     stepStep15Systems(player_pos, ws_live, dt_s);
+    // Step 16: unique-ability mobs, lairs, boss phases and the Bestiary codex.
+    stepStep16Mobs(player_pos, ws_live, dt_s);
     if (mag_check_hold_s > 0.0) {
       mag_check_hold_s = std::max(0.0, mag_check_hold_s - dt_s);
     }
@@ -7691,6 +8581,8 @@ struct WebShooterApp {
     for (const auto& blast : pending_barrel_blasts) {
       pe_scene.vfx.spawnExplosion(blast.position, blast.blast_radius_m);
       playSfxTone("barrel_boom");
+      // Step 16: barrel blasts chain into mobs and lairs as well.
+      applyMobExplosionAt(blast.position, blast.blast_radius_m, 120.0);
       advanceQuest(shooter::gameplay::QuestObjectiveKind::DetonateBarrels, 1u);
       if (ws_client && ws_client->isConnected()) {
         shooter::net::WorldSyncEvent ev{};
@@ -9450,7 +10342,7 @@ struct WebShooterApp {
     g.font(mw < 820.0 ? "700 10px ui-monospace, monospace"
                       : "700 11px ui-monospace, monospace");
     g.fillStyle("rgba(244, 214, 130, 0.98)");
-    g.fillText(mw < 820.0 ? "TACTICAL INVENTORY" : "TACTICAL INVENTORY / MARKET / MAIL",
+    g.fillText(mw < 820.0 ? "TACTICAL INVENTORY" : "TACTICAL INVENTORY / MARKET / CODEX",
                mx + 14.0, header_mid_y);
     if (mw >= 560.0 && !hud_state.faction_summary.empty()) {
       g.font(mw >= 820.0 ? "600 9px ui-monospace, monospace"
@@ -9486,134 +10378,58 @@ struct WebShooterApp {
       g.fillText(hdr_buf, layout.close_button.x - 12.0, header_mid_y);
     }
 
-    // Clickable modal header tabs: [BACKPACK] / [STASH] / [TRADER] / [MAIL N] / [QUESTS M] / [CLOSE]
-    g.font("700 12px ui-monospace, monospace");
+    // Clickable modal header tabs: the seven Step-13 chips plus the Step-16
+    // [BESTIARY] codex, re-tiled across the same inner strip with one gutter per
+    // neighbour so no chip overlaps at any viewport width.
+    g.font("700 11px ui-monospace, monospace");
     g.textBaseline("middle");
     g.textAlign("center");
     {
-      const bool bp_active = (hud_state.inventory_tab == 0);
-      g.fillStyle(bp_active ? "rgba(216, 169, 72, 0.25)" : "rgba(26, 34, 28, 0.85)");
-      g.beginPath();
-      g.roundRect(layout.tab_backpack.x, layout.tab_backpack.y,
-                  layout.tab_backpack.w, layout.tab_backpack.h, 4.0);
-      g.fill();
-      g.strokeStyle(bp_active ? "rgba(216, 169, 72, 0.98)" : "rgba(116, 134, 102, 0.55)");
-      g.lineWidth(bp_active ? 1.5 : 1.0);
-      g.beginPath();
-      g.roundRect(layout.tab_backpack.x, layout.tab_backpack.y,
-                  layout.tab_backpack.w, layout.tab_backpack.h, 4.0);
-      g.stroke();
-      g.fillStyle(bp_active ? "rgba(246, 224, 166, 0.98)" : "rgba(176, 192, 166, 0.88)");
-      g.fillText("[BACKPACK]", layout.tab_backpack.x + layout.tab_backpack.w * 0.5,
-                 layout.tab_backpack.y + layout.tab_backpack.h * 0.5 + 0.5);
-
-      const bool st_active = (hud_state.inventory_tab == 1);
-      g.fillStyle(st_active ? "rgba(88, 214, 156, 0.25)" : "rgba(26, 34, 28, 0.85)");
-      g.beginPath();
-      g.roundRect(layout.tab_stash.x, layout.tab_stash.y,
-                  layout.tab_stash.w, layout.tab_stash.h, 4.0);
-      g.fill();
-      g.strokeStyle(st_active ? "rgba(98, 226, 166, 0.98)" : "rgba(116, 134, 102, 0.55)");
-      g.lineWidth(st_active ? 1.5 : 1.0);
-      g.beginPath();
-      g.roundRect(layout.tab_stash.x, layout.tab_stash.y,
-                  layout.tab_stash.w, layout.tab_stash.h, 4.0);
-      g.stroke();
-      g.fillStyle(st_active ? "rgba(166, 248, 206, 0.98)" : "rgba(176, 192, 166, 0.88)");
-      g.fillText("[STASH]", layout.tab_stash.x + layout.tab_stash.w * 0.5,
-                 layout.tab_stash.y + layout.tab_stash.h * 0.5 + 0.5);
-
-      const bool tr_active = (hud_state.inventory_tab == 2);
-      g.fillStyle(tr_active ? "rgba(216, 169, 72, 0.25)" : "rgba(26, 34, 28, 0.85)");
-      g.beginPath();
-      g.roundRect(layout.tab_trader.x, layout.tab_trader.y,
-                  layout.tab_trader.w, layout.tab_trader.h, 4.0);
-      g.fill();
-      g.strokeStyle(tr_active ? "rgba(216, 169, 72, 0.98)" : "rgba(116, 134, 102, 0.55)");
-      g.lineWidth(tr_active ? 1.5 : 1.0);
-      g.beginPath();
-      g.roundRect(layout.tab_trader.x, layout.tab_trader.y,
-                  layout.tab_trader.w, layout.tab_trader.h, 4.0);
-      g.stroke();
-      g.fillStyle(tr_active ? "rgba(246, 224, 166, 0.98)" : "rgba(176, 192, 166, 0.88)");
-      g.fillText("[TRADER]", layout.tab_trader.x + layout.tab_trader.w * 0.5,
-                 layout.tab_trader.y + layout.tab_trader.h * 0.5 + 0.5);
-
-      const bool ml_active = (hud_state.inventory_tab == 3);
-      g.fillStyle(ml_active ? "rgba(88, 188, 248, 0.25)" : "rgba(26, 34, 28, 0.85)");
-      g.beginPath();
-      g.roundRect(layout.tab_mail.x, layout.tab_mail.y,
-                  layout.tab_mail.w, layout.tab_mail.h, 4.0);
-      g.fill();
-      g.strokeStyle(ml_active ? "rgba(88, 188, 248, 0.98)" : "rgba(116, 134, 102, 0.55)");
-      g.lineWidth(ml_active ? 1.5 : 1.0);
-      g.beginPath();
-      g.roundRect(layout.tab_mail.x, layout.tab_mail.y,
-                  layout.tab_mail.w, layout.tab_mail.h, 4.0);
-      g.stroke();
-      g.fillStyle(ml_active ? "rgba(184, 232, 252, 0.98)" : "rgba(176, 192, 166, 0.88)");
-      g.fillText("[MAIL " + std::to_string(hud_state.unread_mail_count) + "]",
-                 layout.tab_mail.x + layout.tab_mail.w * 0.5,
-                 layout.tab_mail.y + layout.tab_mail.h * 0.5 + 0.5);
-
-      const bool qs_active = (hud_state.inventory_tab == 4);
+      const Step16ModalRects tabx = step16ModalRects(layout);
       const std::size_t ready_quests = quest_journal.readyToClaimCount();
-      g.fillStyle(qs_active ? "rgba(188, 146, 96, 0.25)" : "rgba(26, 34, 28, 0.85)");
-      g.beginPath();
-      g.roundRect(layout.tab_quests.x, layout.tab_quests.y,
-                  layout.tab_quests.w, layout.tab_quests.h, 4.0);
-      g.fill();
-      g.strokeStyle(qs_active ? "rgba(242, 188, 106, 0.98)" : "rgba(116, 134, 102, 0.55)");
-      g.lineWidth(qs_active ? 1.5 : 1.0);
-      g.beginPath();
-      g.roundRect(layout.tab_quests.x, layout.tab_quests.y,
-                  layout.tab_quests.w, layout.tab_quests.h, 4.0);
-      g.stroke();
-      g.fillStyle(qs_active ? "rgba(252, 228, 176, 0.98)" : "rgba(176, 192, 166, 0.88)");
-      g.fillText("[QUESTS " + std::to_string(ready_quests) + "]",
-                 layout.tab_quests.x + layout.tab_quests.w * 0.5,
-                 layout.tab_quests.y + layout.tab_quests.h * 0.5 + 0.5);
-
-      // Step 13: clickable [HIDEOUT] and [CRAFT/MKT] tabs close the 7-tab strip.
-      const bool ho_active = (hud_state.inventory_tab == 5);
-      g.fillStyle(ho_active ? "rgba(232, 176, 84, 0.28)" : "rgba(26, 34, 28, 0.85)");
-      g.beginPath();
-      g.roundRect(layout.tab_hideout.x, layout.tab_hideout.y,
-                  layout.tab_hideout.w, layout.tab_hideout.h, 4.0);
-      g.fill();
-      g.strokeStyle(ho_active ? "rgba(248, 200, 104, 0.98)"
-                              : "rgba(116, 134, 102, 0.55)");
-      g.lineWidth(ho_active ? 1.5 : 1.0);
-      g.beginPath();
-      g.roundRect(layout.tab_hideout.x, layout.tab_hideout.y,
-                  layout.tab_hideout.w, layout.tab_hideout.h, 4.0);
-      g.stroke();
-      g.font("700 11px ui-monospace, monospace");
-      g.fillStyle(ho_active ? "rgba(252, 232, 176, 0.98)"
-                            : "rgba(176, 192, 166, 0.88)");
-      g.fillText("[HIDEOUT]", layout.tab_hideout.x + layout.tab_hideout.w * 0.5,
-                 layout.tab_hideout.y + layout.tab_hideout.h * 0.5 + 0.5,
-                 layout.tab_hideout.w - 4.0);
-
-      const bool mk_active = (hud_state.inventory_tab == 6);
-      g.fillStyle(mk_active ? "rgba(96, 206, 232, 0.28)" : "rgba(26, 34, 28, 0.85)");
-      g.beginPath();
-      g.roundRect(layout.tab_market.x, layout.tab_market.y,
-                  layout.tab_market.w, layout.tab_market.h, 4.0);
-      g.fill();
-      g.strokeStyle(mk_active ? "rgba(112, 226, 252, 0.98)"
-                              : "rgba(116, 134, 102, 0.55)");
-      g.lineWidth(mk_active ? 1.5 : 1.0);
-      g.beginPath();
-      g.roundRect(layout.tab_market.x, layout.tab_market.y,
-                  layout.tab_market.w, layout.tab_market.h, 4.0);
-      g.stroke();
-      g.fillStyle(mk_active ? "rgba(192, 244, 252, 0.98)"
-                            : "rgba(176, 192, 166, 0.88)");
-      g.fillText("[CRAFT/MKT]", layout.tab_market.x + layout.tab_market.w * 0.5,
-                 layout.tab_market.y + layout.tab_market.h * 0.5 + 0.5,
-                 layout.tab_market.w - 4.0);
-
+      const std::string tab_labels[8] = {
+          std::string("[BACKPACK]"),
+          std::string("[STASH]"),
+          std::string("[TRADER]"),
+          "[MAIL " + std::to_string(hud_state.unread_mail_count) + "]",
+          "[QUESTS " + std::to_string(ready_quests) + "]",
+          std::string("[HIDEOUT]"),
+          std::string("[CRAFT/MKT]"),
+          std::string("[BESTIARY]")};
+      const int tab_rgb[8][3] = {
+          {216, 169, 72}, {88, 214, 156}, {216, 169, 72}, {88, 188, 248},
+          {188, 146, 96}, {232, 176, 84}, {96, 206, 232}, {224, 128, 236}};
+      if (mw < 700.0) {
+        g.font("700 8.5px ui-monospace, monospace");
+      }
+      for (int i = 0; i < 8; ++i) {
+        const shooter::render::HudRect& r =
+            tabx.tabs[static_cast<std::size_t>(i)];
+        const bool act = (hud_state.inventory_tab == i);
+        const int cr = tab_rgb[i][0];
+        const int cg = tab_rgb[i][1];
+        const int cb = tab_rgb[i][2];
+        g.fillStyle(act ? rgbaCss(cr, cg, cb, 0.28) : "rgba(26, 34, 28, 0.85)");
+        g.beginPath();
+        g.roundRect(r.x, r.y, r.w, r.h, 4.0);
+        g.fill();
+        g.strokeStyle(act ? rgbaCss(cr, cg, cb, 0.98)
+                          : std::string("rgba(116, 134, 102, 0.55)"));
+        g.lineWidth(act ? 1.5 : 1.0);
+        g.beginPath();
+        g.roundRect(r.x, r.y, r.w, r.h, 4.0);
+        g.stroke();
+        g.fillStyle(act ? rgbaCss(std::min(255, cr + 36),
+                                  std::min(255, cg + 36),
+                                  std::min(255, cb + 28),
+                                  0.98)
+                        : std::string("rgba(176, 192, 166, 0.88)"));
+        g.fillText(tab_labels[static_cast<std::size_t>(i)],
+                   r.x + r.w * 0.5,
+                   r.y + r.h * 0.5 + 0.5,
+                   r.w - 4.0);
+      }
+      g.font("700 10px ui-monospace, monospace");
       g.fillStyle("rgba(142, 38, 38, 0.80)");
       g.beginPath();
       g.roundRect(layout.close_button.x, layout.close_button.y,
@@ -9625,7 +10441,6 @@ struct WebShooterApp {
       g.roundRect(layout.close_button.x, layout.close_button.y,
                   layout.close_button.w, layout.close_button.h, 4.0);
       g.stroke();
-      g.font("700 10px ui-monospace, monospace");
       g.fillStyle("rgba(250, 224, 220, 0.98)");
       g.fillText("[CLOSE]", layout.close_button.x + layout.close_button.w * 0.5,
                  layout.close_button.y + layout.close_button.h * 0.5 + 0.5);
@@ -9638,6 +10453,12 @@ struct WebShooterApp {
     g.moveTo(mx + 12.0, sep_y);
     g.lineTo(mx + mw - 12.0, sep_y);
     g.stroke();
+
+    // Step 16: the 8th [BESTIARY] tab replaces the 5x4 grid with the mob codex.
+    if (hud_state.inventory_tab == 7) {
+      drawStep16BestiaryPage(g, layout);
+      return;
+    }
 
     // Step 8 clickable action buttons in the bottom modal bar.
     auto drawModalBtn = [&](const shooter::render::HudRect& r,
@@ -9894,7 +10715,7 @@ struct WebShooterApp {
                                                            : "  |  LMB: USE/EQUIP/BANK  |  RMB: DROP"))));
       g.fillText(hovered_text + action, mx + mw * 0.5, foot_y);
     } else {
-      g.fillText("TAB: BACKPACK/STASH/TRADER/MAIL/QUESTS/HIDEOUT/CRAFT-MKT  |  LMB: USE / BUY / CLAIM  |  ESC: CLOSE",
+      g.fillText("TAB: BACKPACK/STASH/TRADER/MAIL/QUESTS/HIDEOUT/CRAFT-MKT/BESTIARY  |  LMB: USE / BUY / CLAIM  |  ESC: CLOSE",
                  mx + mw * 0.5, foot_y, mw - 20.0);
     }
     g.textAlign("left");
@@ -12145,22 +12966,36 @@ struct WebShooterApp {
       g.fillStyle("rgba(250, 218, 212, 0.98)");
       g.fillText("[X] CLOSE", cb.x + cb.w * 0.5, cb.y + cb.h * 0.5 + 0.5);
 
-      // Mode selector buttons (4).
-      static const char* const kModes[4] = {
-          "CO-OP RAID", "PvPvE EXTRACTION", "4v4 DOMINATION", "SNIPER DUEL"};
-      for (int i = 0; i < 4; ++i) {
-        const auto& btn = layout.btn_mode[i];
+      // Mode selector buttons (5): the four Step-15 modes plus Step-16 LAIR PURGE,
+      // re-tiled across the same strip so no chip overlaps at any viewport width.
+      const Step16LobbyModeRects mode_row = step16LobbyModeRects(layout);
+      static const char* const kModes[5] = {"CO-OP RAID", "PvPvE EXTRACTION",
+                                            "4v4 DOMINATION", "SNIPER DUEL",
+                                            "LAIR PURGE"};
+      for (int i = 0; i < 5; ++i) {
+        const auto& btn = mode_row.buttons[static_cast<std::size_t>(i)];
         const bool act =
             (static_cast<int>(online_ux.lobby().selected_mode) == i);
-        g.fillStyle(act ? "rgba(216, 169, 72, 0.28)" : "rgba(20, 27, 23, 0.88)");
+        const bool purge = (i == 4);
+        const int cr = purge ? 208 : 216;
+        const int cg = purge ? 112 : 169;
+        const int cb2 = purge ? 240 : 72;
+        g.fillStyle(act ? rgbaCss(cr, cg, cb2, 0.30) : "rgba(20, 27, 23, 0.88)");
         g.beginPath();
         g.roundRect(btn.x, btn.y, btn.w, btn.h, 4.0);
         g.fill();
-        g.strokeStyle(act ? "rgba(216, 169, 72, 0.98)" : "rgba(116, 134, 102, 0.55)");
+        g.strokeStyle(act ? rgbaCss(cr, cg, cb2, 0.98)
+                          : std::string("rgba(116, 134, 102, 0.55)"));
         g.lineWidth(act ? 1.6 : 1.0);
+        g.beginPath();
+        g.roundRect(btn.x, btn.y, btn.w, btn.h, 4.0);
         g.stroke();
         g.textAlign("center");
-        g.fillStyle(act ? "rgba(250, 228, 164, 0.99)" : "rgba(184, 196, 174, 0.92)");
+        g.fillStyle(act ? rgbaCss(std::min(255, cr + 36),
+                                  std::min(255, cg + 48),
+                                  std::min(255, cb2 + 20),
+                                  0.99)
+                        : std::string("rgba(184, 196, 174, 0.92)"));
         g.fillText(kModes[i], btn.x + btn.w * 0.5, btn.y + btn.h * 0.5 + 0.5,
                    btn.w - 8.0);
       }
@@ -12268,6 +13103,259 @@ struct WebShooterApp {
     }
   }
 
+  /**
+   * Step 16 HUD pass: top-center Grav-Behemoth boss bar with live phase, the
+   * pulsing telegraph warning banner, the Psy-Weaver lock ring and magenta
+   * vignette, the VoltPack EMP interference stripes, the Acid pool green lower
+   * vignette, the AegisBreacher white strobe and the compact mob status pill.
+   */
+  void drawStep16Hud(fs::Ctx2D& g, int w, int h) {
+    const double fw = static_cast<double>(w);
+    const double fh = static_cast<double>(h);
+    const double cx = fw * 0.5;
+    const double cy = fh * 0.5;
+    const bool hide_gameplay =
+        hud_state.inventory_open || hud_state.player_dead || replay_open ||
+        gunsmith_inspect.active || map_editor.isEnabled() ||
+        online_ux.lobby().overlay_open;
+
+    // Shared vertical lanes for the two centred banners, so the telegraph warning
+    // and the boss bar never overlap on short viewports.
+    const double warn_y = std::min(158.0, fh * 0.20);
+    const double boss_y = warn_y + ((!hide_gameplay && !hud_state.mob_warning_banner.empty())
+                                        ? 46.0
+                                        : 0.0);
+
+    // 1) Psy-Weaver magenta disorientation vignette + lock progress ring at the reticle.
+    if (hud_state.psy_disorient_alpha > 0.02 || hud_state.psy_lock_progress > 0.02) {
+      const double alpha =
+          std::clamp(std::max(hud_state.psy_disorient_alpha,
+                              hud_state.psy_lock_progress * 0.62),
+                     0.0, 1.0);
+      const fs::CanvasGradient vig =
+          g.createRadialGradient(cx, cy, std::min(fw, fh) * 0.24, cx, cy,
+                                 std::max(fw, fh) * 0.62);
+      vig.addColorStop(0.0, "rgba(196, 92, 240, 0.00)");
+      vig.addColorStop(0.62, rgbaCss(150, 52, 208, 0.16 * alpha));
+      vig.addColorStop(1.0, rgbaCss(110, 24, 168, 0.60 * alpha));
+      g.fillStyle(vig);
+      g.fillRect(0.0, 0.0, fw, fh);
+
+      if (!hide_gameplay) {
+        const double ring_r = 34.0;
+        g.strokeStyle("rgba(18, 8, 24, 0.80)");
+        g.lineWidth(4.0);
+        g.beginPath();
+        g.arc(cx, cy, ring_r, 0.0, kPi * 2.0, false);
+        g.stroke();
+        const double lock = std::clamp(hud_state.psy_lock_progress, 0.0, 1.0);
+        g.strokeStyle(rgbaCss(232, 118, 252, 0.96));
+        g.lineWidth(3.4);
+        g.beginPath();
+        g.arc(cx, cy, ring_r, -kPi * 0.5, -kPi * 0.5 + kPi * 2.0 * lock, false);
+        g.stroke();
+        g.font("700 8.5px ui-monospace, monospace");
+        g.textAlign("center");
+        g.textBaseline("middle");
+        g.fillStyle("rgba(248, 208, 255, 0.98)");
+        g.fillText("[PSY-LOCK " +
+                       std::to_string(static_cast<int>(std::lround(lock * 100.0))) +
+                       "%]",
+                   cx, cy + ring_r + 14.0);
+        g.textAlign("left");
+      }
+    }
+
+    // 2) VoltPack EMP interference scanline stripes.
+    if (hud_state.emp_disrupt_alpha > 0.03) {
+      const double a = std::clamp(hud_state.emp_disrupt_alpha, 0.0, 1.0);
+      g.fillStyle(rgbaCss(38, 176, 224, 0.10 * a));
+      g.fillRect(0.0, 0.0, fw, fh);
+      const int stripes = std::max(6, static_cast<int>(fh / 26.0));
+      for (int i = 0; i < stripes; ++i) {
+        const double sy = static_cast<double>(i) * (fh / static_cast<double>(stripes)) +
+                          std::fmod(sim_time_s * 42.0, fh / static_cast<double>(stripes));
+        g.fillStyle(rgbaCss(96, 220, 255, 0.10 * a));
+        g.fillRect(0.0, sy, fw, 3.0);
+      }
+    }
+
+    // 3) Acid pool toxic green lower vignette.
+    if (hud_state.acid_pool_intensity > 0.03) {
+      const double a = std::clamp(hud_state.acid_pool_intensity, 0.0, 1.0);
+      const fs::CanvasGradient tox =
+          g.createLinearGradient(0.0, fh * 0.42, 0.0, fh);
+      tox.addColorStop(0.0, "rgba(56, 132, 44, 0.00)");
+      tox.addColorStop(0.72, rgbaCss(84, 168, 52, 0.22 * a));
+      tox.addColorStop(1.0, rgbaCss(120, 208, 64, 0.52 * a));
+      g.fillStyle(tox);
+      g.fillRect(0.0, fh * 0.42, fw, fh * 0.58);
+    }
+
+    // 4) AegisBreacher white strobe blind flash.
+    if (step16_strobe_alpha > 0.02) {
+      g.fillStyle(rgbaCss(255, 250, 236, 0.42 * step16_strobe_alpha));
+      g.fillRect(0.0, 0.0, fw, fh);
+    }
+
+    // 5) Pulsing telegraph warning banner (psy-lock / seismic / debris / acid).
+    if (!hide_gameplay && !hud_state.mob_warning_banner.empty()) {
+      const double pulse = 0.62 + 0.38 * std::abs(std::sin(sim_time_s * 5.2));
+      g.font("700 12px ui-monospace, monospace");
+      const std::string banner = hud_state.mob_warning_banner;
+      const double tw = g.measureText(banner).width;
+      const double pw = std::min(fw - 28.0, std::max(232.0, tw + 30.0));
+      const double ph = 26.0;
+      const double px = cx - pw * 0.5;
+      const double py = warn_y;
+      g.fillStyle(rgbaCss(52, 16, 18, 0.90 * pulse));
+      g.beginPath();
+      g.roundRect(px, py, pw, ph, 4.0);
+      g.fill();
+      g.strokeStyle(rgbaCss(250, 96, 84, 0.98 * pulse));
+      g.lineWidth(1.8);
+      g.beginPath();
+      g.roundRect(px, py, pw, ph, 4.0);
+      g.stroke();
+      g.textAlign("center");
+      g.textBaseline("middle");
+      g.fillStyle(rgbaCss(255, 226, 214, 0.99));
+      g.fillText(banner, cx, py + ph * 0.5 + 0.5, pw - 12.0);
+      g.textAlign("left");
+    }
+
+    // 6) Top-center Grav-Behemoth boss health bar with phase readout.
+    if (!hide_gameplay && hud_state.mob_boss_active) {
+      const double bw = std::min(fw - 40.0, 520.0);
+      const double bar_h = 14.0;
+      const double bx = cx - bw * 0.5;
+      const double by = boss_y;
+      const double panel_h = 40.0;
+
+      g.fillStyle("rgba(22, 12, 16, 0.92)");
+      g.beginPath();
+      g.roundRect(bx - 8.0, by - 16.0, bw + 16.0, panel_h + 16.0, 6.0);
+      g.fill();
+      g.strokeStyle("rgba(224, 108, 92, 0.92)");
+      g.lineWidth(1.5);
+      g.beginPath();
+      g.roundRect(bx - 8.0, by - 16.0, bw + 16.0, panel_h + 16.0, 6.0);
+      g.stroke();
+
+      g.font("700 11px ui-monospace, monospace");
+      g.textAlign("left");
+      g.textBaseline("middle");
+      g.fillStyle("rgba(252, 214, 186, 0.98)");
+      g.fillText(hud_state.mob_boss_name.empty() ? std::string("GRAV-BEHEMOTH")
+                                                 : hud_state.mob_boss_name,
+                 bx, by - 6.0);
+      g.textAlign("right");
+      const char* phase_lbl = (hud_state.mob_boss_phase >= 3)
+                                  ? "PHASE III"
+                                  : ((hud_state.mob_boss_phase == 2) ? "PHASE II"
+                                                                    : "PHASE I");
+      g.fillStyle("rgba(248, 176, 152, 0.98)");
+      g.fillText(phase_lbl, bx + bw, by - 6.0);
+      g.textAlign("left");
+
+      const double ratio = std::clamp(static_cast<double>(hud_state.mob_boss_hp_ratio),
+                                      0.0, 1.0);
+      g.fillStyle("rgba(46, 22, 24, 0.94)");
+      g.beginPath();
+      g.roundRect(bx, by, bw, bar_h, 3.0);
+      g.fill();
+      const fs::CanvasGradient hp =
+          g.createLinearGradient(bx, by, bx + bw, by);
+      hp.addColorStop(0.0, "rgba(252, 176, 72, 0.98)");
+      hp.addColorStop(1.0, "rgba(226, 62, 58, 0.98)");
+      g.fillStyle(hp);
+      if (ratio > 0.001) {
+        g.beginPath();
+        g.roundRect(bx, by, std::max(2.0, bw * ratio), bar_h, 3.0);
+        g.fill();
+      }
+      // Phase break notches at 66% and 33%.
+      g.strokeStyle("rgba(16, 10, 12, 0.92)");
+      g.lineWidth(1.4);
+      for (const double frac : {0.33, 0.66}) {
+        g.beginPath();
+        g.moveTo(bx + bw * frac, by);
+        g.lineTo(bx + bw * frac, by + bar_h);
+        g.stroke();
+      }
+      g.strokeStyle("rgba(248, 208, 168, 0.86)");
+      g.lineWidth(1.2);
+      g.beginPath();
+      g.roundRect(bx, by, bw, bar_h, 3.0);
+      g.stroke();
+
+      g.font("600 8.5px ui-monospace, monospace");
+      g.textAlign("center");
+      g.fillStyle("rgba(238, 226, 208, 0.94)");
+      g.fillText("HP " +
+                     std::to_string(static_cast<int>(std::lround(ratio * 100.0))) +
+                     "%  |  APEX MINI-BOSS  |  JUMP (SPACE) THE SEISMIC WAVES",
+                 bx + bw * 0.5, by + bar_h + 10.0);
+      g.textAlign("left");
+    }
+
+    // 7) Compact mob / lair / trophy status pill (top-left under the dev strip).
+    if (!hide_gameplay &&
+        (hud_state.alive_mob_count > 0u || hud_state.active_lair_count > 0u ||
+         hud_state.total_mob_trophies > 0u)) {
+      char pill[96];
+      std::snprintf(pill,
+                    sizeof(pill),
+                    "[MOBS:%zu LAIRS:%zu TROPHIES:%u]",
+                    hud_state.alive_mob_count,
+                    hud_state.active_lair_count,
+                    static_cast<unsigned>(hud_state.total_mob_trophies));
+      g.font("700 8.5px ui-monospace, monospace");
+      const double tw = g.measureText(pill).width + 16.0;
+      const double px = 14.0;
+      // Left screen edge at mid height: never collides with the squad frame, the
+      // chat log, the vitals panel or the centred reticle cluster.
+      const double py = fh * 0.5 - 8.5;
+      g.fillStyle("rgba(30, 16, 34, 0.82)");
+      g.beginPath();
+      g.roundRect(px, py, tw, 17.0, 3.5);
+      g.fill();
+      g.strokeStyle("rgba(212, 128, 240, 0.80)");
+      g.lineWidth(1.1);
+      g.beginPath();
+      g.roundRect(px, py, tw, 17.0, 3.5);
+      g.stroke();
+      g.textAlign("left");
+      g.textBaseline("middle");
+      g.fillStyle("rgba(242, 214, 252, 0.98)");
+      g.fillText(pill, px + 8.0, py + 9.0);
+    }
+
+    // 8) Codex discovery toast stacked directly under the mob status pill.
+    if (!hide_gameplay && step16_codex_toast_s > 0.0 && !step16_codex_toast.empty()) {
+      const double fade = std::clamp(step16_codex_toast_s, 0.0, 1.0);
+      g.font("700 8.5px ui-monospace, monospace");
+      const std::string toast = fitTextLabel(step16_codex_toast, 56u);
+      const double tw = g.measureText(toast).width + 16.0;
+      const double pw = std::min(fw - 28.0, std::max(200.0, tw));
+      const double px = 14.0;
+      const double py = fh * 0.5 + 12.0;
+      g.fillStyle(rgbaCss(34, 18, 40, 0.88 * fade));
+      g.beginPath();
+      g.roundRect(px, py, pw, 17.0, 3.5);
+      g.fill();
+      g.strokeStyle(rgbaCss(228, 150, 244, 0.92 * fade));
+      g.lineWidth(1.1);
+      g.beginPath();
+      g.roundRect(px, py, pw, 17.0, 3.5);
+      g.stroke();
+      g.textAlign("left");
+      g.textBaseline("middle");
+      g.fillStyle(rgbaCss(250, 224, 252, 0.99 * fade));
+      g.fillText(toast, px + 8.0, py + 9.0, pw - 12.0);
+    }
+  }
+
   void drawCustomHud(fs::Ctx2D& g, int w, int h) {
     drawDevEspMarkers(g, w, h);
     drawStep11Hud(g, w, h);
@@ -12275,6 +13363,7 @@ struct WebShooterApp {
     drawStep13Hud(g, w, h);
     drawStep14Hud(g, w, h);
     drawStep15Hud(g, w, h);
+    drawStep16Hud(g, w, h);
     drawDevSandboxOverlay(g, w, h);
   }
 
@@ -12939,6 +14028,12 @@ struct WebShooterApp {
             shooter::distance(local_pos, ping.position),
             static_cast<int>(ping.kind)});
       }
+    }
+
+    // Step 16: the Bestiary rows are only rebuilt while the codex tab is on screen;
+    // the live counters, boss bar and telegraph banner are filled by `stepStep16Mobs`.
+    if (hud_state.inventory_open && hud_state.inventory_tab == 7) {
+      refreshStep16BestiaryRows();
     }
 
     hud_state.step(dt_s);
@@ -13759,6 +14854,8 @@ struct WebShooterApp {
     setupStep14CoverWindows(spawn_pos);
     // Step 15: Optics 2.0, vertical traversal, Optiwand, Squad AI 2.0 & Raid UX.
     setupStep15Systems(spawn_pos, arena_floor_ys);
+    // Step 16: Safe-Zone-guarded mobs, dynamic lairs and the Bestiary codex.
+    setupStep16Mobs(spawn_pos, arena_floor_ys);
     // Step 13: restore the persistent Fighter Profile (level, XP, kills, stash
     // credits, hideout upgrades and the Killhouse record) after a page refresh.
     restoreFighterProfileFromStorage();
@@ -14029,6 +15126,57 @@ SH_WASM_EXPORT int sh_send_radio_ping(int kind) {
   g_web_app->unlockAudio();
   g_web_app->sendTacticalRadioPing(kind);
   return 1;
+}
+
+// ---------------------------------------------------------------------------
+// Step-16 WebAssembly bridge: Mob / Boss spawning, the Bestiary codex tab and
+// the live mob telemetry consumed by the browser dev bar.
+// ---------------------------------------------------------------------------
+
+/** Cycles the 7 unique-ability mob kinds and spawns one 16 m ahead. */
+SH_WASM_EXPORT int sh_spawn_next_mob() {
+  if (g_web_app == nullptr) {
+    return 0;
+  }
+  g_web_app->unlockAudio();
+  (void)g_web_app->spawnNextMobAhead();
+  return static_cast<int>(g_web_app->aliveMobCount());
+}
+
+/** Spawns the GRAV-BEHEMOTH 3-phase apex boss 22 m ahead of the operator. */
+SH_WASM_EXPORT int sh_spawn_behemoth_boss() {
+  if (g_web_app == nullptr) {
+    return 0;
+  }
+  g_web_app->unlockAudio();
+  (void)g_web_app->spawnBehemothBossAhead();
+  return static_cast<int>(g_web_app->aliveMobCount());
+}
+
+/** Opens the tactical modal directly on the 8th BESTIARY codex tab (`inventory_tab == 7`). */
+SH_WASM_EXPORT int sh_open_bestiary() {
+  if (g_web_app == nullptr) {
+    return 0;
+  }
+  g_web_app->unlockAudio();
+  g_web_app->openBestiaryTab();
+  return g_web_app->inventoryTabIndex();
+}
+
+/** Returns the live mob count (drives the `Spawn Mob` pill badge). */
+SH_WASM_EXPORT int sh_alive_mob_count() {
+  if (g_web_app == nullptr) {
+    return 0;
+  }
+  return static_cast<int>(g_web_app->aliveMobCount());
+}
+
+/** Returns the collected trophy bag size (drives the `Bestiary` pill badge). */
+SH_WASM_EXPORT int sh_mob_trophy_count() {
+  if (g_web_app == nullptr) {
+    return 0;
+  }
+  return static_cast<int>(g_web_app->totalMobTrophies());
 }
 
 #else

@@ -132,7 +132,7 @@ std::string moduleBonusSummary(HideoutModuleKind kind, std::uint8_t level) {
 
 std::vector<CraftRecipe> makeRecipes() {
   std::vector<CraftRecipe> out;
-  out.reserve(6u);
+  out.reserve(9u);
 
   CraftRecipe recipe{};
   recipe.recipe_id = 1u;
@@ -206,12 +206,48 @@ std::vector<CraftRecipe> makeRecipes() {
   recipe.output_qty = 1u;
   out.push_back(recipe);
 
+  recipe = CraftRecipe{};
+  recipe.recipe_id = 7u;
+  recipe.output_kind = CraftOutputKind::PsyBlocker;
+  recipe.label = "PSY-BLOCKER INJECTOR";
+  recipe.icon_key = "medkit";
+  recipe.scrap_cost = 2u;
+  recipe.electronics_cost = 1u;
+  recipe.credits_fee = 45u;
+  recipe.min_workbench_level = 0u;
+  recipe.output_qty = 1u;
+  out.push_back(recipe);
+
+  recipe = CraftRecipe{};
+  recipe.recipe_id = 8u;
+  recipe.output_kind = CraftOutputKind::AntiShock;
+  recipe.label = "ANTI-SHOCK GROUNDING PATCH";
+  recipe.icon_key = "armor_plate";
+  recipe.scrap_cost = 2u;
+  recipe.electronics_cost = 1u;
+  recipe.credits_fee = 45u;
+  recipe.min_workbench_level = 0u;
+  recipe.output_qty = 1u;
+  out.push_back(recipe);
+
+  recipe = CraftRecipe{};
+  recipe.recipe_id = 9u;
+  recipe.output_kind = CraftOutputKind::EliteApRounds;
+  recipe.label = "ELITE AP-TUNGSTEN PACK (x30)";
+  recipe.icon_key = "ammo_box";
+  recipe.scrap_cost = 3u;
+  recipe.electronics_cost = 1u;
+  recipe.credits_fee = 60u;
+  recipe.min_workbench_level = 1u;
+  recipe.output_qty = 30u;
+  out.push_back(recipe);
+
   return out;
 }
 
 std::vector<MarketListing> makeMarket() {
   std::vector<MarketListing> out;
-  out.reserve(6u);
+  out.reserve(8u);
 
   MarketListing listing{};
   listing.listing_id = 1u;
@@ -283,6 +319,30 @@ std::vector<MarketListing> makeMarket() {
   listing.demand_index = 1.0;
   listing.stock = 6u;
   listing.kind = CraftOutputKind::AmmoTracer;
+  out.push_back(listing);
+
+  listing = MarketListing{};
+  listing.listing_id = 7u;
+  listing.item_name = "PSY-BLOCKER INJECTOR";
+  listing.icon_key = "medkit";
+  listing.seller_clan = "[WARDEN]";
+  listing.base_price = 380u;
+  listing.current_price = 380u;
+  listing.demand_index = 1.0;
+  listing.stock = 3u;
+  listing.kind = CraftOutputKind::PsyBlocker;
+  out.push_back(listing);
+
+  listing = MarketListing{};
+  listing.listing_id = 8u;
+  listing.item_name = "ANTI-SHOCK GROUNDING PATCH";
+  listing.icon_key = "armor_plate";
+  listing.seller_clan = "[WARDEN]";
+  listing.base_price = 360u;
+  listing.current_price = 360u;
+  listing.demand_index = 1.0;
+  listing.stock = 3u;
+  listing.kind = CraftOutputKind::AntiShock;
   out.push_back(listing);
 
   return out;
