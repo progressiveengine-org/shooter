@@ -104,19 +104,29 @@ void testHideoutDefaults() {
   assert(base.extra_stash_slots == 0u);
   assert(!base.craft_tier2_unlocked);
 
-  assert(sys.recipes().size() == 9u);
+  assert(sys.recipes().size() == 12u);
   assert(sys.market().size() == 8u);
 
-  // Recipe table matches the design contract exactly (6 base + 3 Step-16 recipes).
-  const std::uint32_t expected_ids[9] = {1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u};
-  const std::uint32_t expected_scrap[9] = {2u, 2u, 2u, 2u, 3u, 4u, 2u, 2u, 3u};
-  const std::uint32_t expected_elec[9] = {0u, 1u, 1u, 0u, 1u, 2u, 1u, 1u, 1u};
-  const std::uint32_t expected_fee[9] = {30u, 35u, 40u, 45u, 60u, 95u, 45u, 45u, 60u};
-  const std::uint32_t expected_gate[9] = {0u, 0u, 0u, 0u, 1u, 1u, 0u, 0u, 1u};
-  const std::uint32_t expected_qty[9] = {30u, 30u, 1u, 1u, 1u, 1u, 1u, 1u, 30u};
+  // Recipe table matches the design contract exactly (6 base + 3 Step-16 recipes
+  // + 3 Step-18 wildlife field-crafting recipes).
+  const std::uint32_t expected_ids[12] = {1u, 2u, 3u, 4u, 5u,
+                                          6u, 7u, 8u, 9u, 10u,
+                                          11u, 12u};
+  const std::uint32_t expected_scrap[12] = {2u, 2u, 2u, 2u, 3u, 4u,
+                                            2u, 2u, 3u, 1u, 2u, 1u};
+  const std::uint32_t expected_elec[12] = {0u, 1u, 1u, 0u, 1u, 2u,
+                                           1u, 1u, 1u, 0u, 1u, 1u};
+  const std::uint32_t expected_fee[12] = {30u, 35u, 40u, 45u, 60u, 95u,
+                                          45u, 45u, 60u, 20u, 45u, 30u};
+  const std::uint32_t expected_gate[12] = {0u, 0u, 0u, 0u, 1u, 1u,
+                                           0u, 0u, 1u, 0u, 1u, 0u};
+  const std::uint32_t expected_qty[12] = {30u, 30u, 1u, 1u, 1u, 1u,
+                                          1u, 1u, 30u, 1u, 1u, 1u};
   for (std::size_t i = 0; i < sys.recipes().size(); ++i) {
     const CraftRecipe& recipe = sys.recipes()[i];
     assert(recipe.recipe_id == expected_ids[i]);
+    // Every recipe index still lines up 1:1 with its CraftOutputKind ordinal,
+    // including the three Step-18 wildlife recipes appended at the tail.
     assert(static_cast<std::uint32_t>(recipe.output_kind) == i);
     assert(recipe.scrap_cost == expected_scrap[i]);
     assert(recipe.electronics_cost == expected_elec[i]);
@@ -140,6 +150,27 @@ void testHideoutDefaults() {
   assert(sys.recipes()[7].icon_key == "armor_plate");
   assert(sys.recipes()[8].label == "ELITE AP-TUNGSTEN PACK (x30)");
   assert(sys.recipes()[8].icon_key == "ammo_box");
+  assert(sys.recipes()[9].label == "CRAFT VENISON FIELD RATION");
+  assert(sys.recipes()[9].icon_key == "medical_box");
+  assert(sys.recipes()[10].label == "CRAFT GHILLIE STEALTH WRAP");
+  assert(sys.recipes()[10].icon_key == "suppressor");
+  assert(sys.recipes()[11].label == "CRAFT VENOM ANTIDOTE");
+  assert(sys.recipes()[11].icon_key == "medkit");
+
+  // Step-18 wildlife recipes are approachable early-game: at most one Tier-1
+  // gate, cheap scrap/electronics, and every fee stays inside a starter wallet.
+  std::size_t wildlife_tier0 = 0u;
+  for (std::size_t i = 9u; i < sys.recipes().size(); ++i) {
+    const CraftRecipe& recipe = sys.recipes()[i];
+    assert(recipe.scrap_cost <= 2u);
+    assert(recipe.electronics_cost <= 1u);
+    assert(recipe.credits_fee <= 50u);
+    assert(recipe.output_qty == 1u);
+    if (recipe.min_workbench_level == 0u) {
+      ++wildlife_tier0;
+    }
+  }
+  assert(wildlife_tier0 == 2u);
 
   // Market listings cover the six dynamic items from distinct factions.
   bool seen_trader = false;
@@ -393,6 +424,80 @@ void testStep16CountermeasureRecipesAndMarket() {
   assert(sys.buyMarketListing(8u, credits, &kind, &log));
   assert(kind == CraftOutputKind::AntiShock);
   assert(credits == wallet_before - psy_price - shock_price);
+}
+
+void testStep18WildlifeCraftRecipes() {
+  HideoutAndEconomySystem sys{};
+  sys.profileMut().scrap_parts = 12u;
+  sys.profileMut().electronics_parts = 6u;
+  std::uint32_t credits = 1000u;
+  std::string log;
+  CraftOutputKind kind = CraftOutputKind::AmmoAp;
+  std::uint16_t qty = 0u;
+
+  // Enum ordinals stay stable and contiguous with the legacy recipe table.
+  assert(static_cast<std::uint32_t>(CraftOutputKind::EliteApRounds) == 8u);
+  assert(static_cast<std::uint32_t>(CraftOutputKind::HuntingRation) == 9u);
+  assert(static_cast<std::uint32_t>(CraftOutputKind::GhillieWrap) == 10u);
+  assert(static_cast<std::uint32_t>(CraftOutputKind::VenomAntidote) == 11u);
+
+  // Venison / boar field ration crafts at Workbench Lv0.
+  assert(sys.craftRecipe(10u, credits, &kind, &qty, &log));
+  assert(kind == CraftOutputKind::HuntingRation);
+  assert(qty == 1u);
+  assert(credits == 1000u - 20u);
+  assert(sys.profile().scrap_parts == 12u - 1u);
+  assert(sys.profile().electronics_parts == 6u);
+  assert(sys.profile().xp == 45u);
+  assert(log.find("VENISON") != std::string::npos);
+
+  // Spider-gland venom antidote also crafts at Workbench Lv0.
+  assert(sys.craftRecipe(12u, credits, &kind, &qty, &log));
+  assert(kind == CraftOutputKind::VenomAntidote);
+  assert(qty == 1u);
+  assert(credits == 1000u - 20u - 30u);
+  assert(sys.profile().scrap_parts == 11u - 1u);
+  assert(sys.profile().electronics_parts == 6u - 1u);
+  assert(log.find("VENOM ANTIDOTE") != std::string::npos);
+
+  // The ghillie wrap is the one Tier-1 gated wildlife recipe: it must be
+  // rejected while the workbench is still bare, without spending anything.
+  const std::uint32_t credits_before_wrap = credits;
+  const std::uint32_t scrap_before_wrap = sys.profile().scrap_parts;
+  const std::uint32_t elec_before_wrap = sys.profile().electronics_parts;
+  assert(!sys.craftRecipe(11u, credits, &kind, &qty, &log));
+  assert(credits == credits_before_wrap);
+  assert(sys.profile().scrap_parts == scrap_before_wrap);
+  assert(sys.profile().electronics_parts == elec_before_wrap);
+  assert(log.find("WORKBENCH LV1") != std::string::npos);
+
+  assert(sys.upgradeModule(HideoutModuleKind::Workbench, credits, &log));
+  const std::uint32_t credits_before_wrap2 = credits;
+  const std::uint32_t scrap_before_wrap2 = sys.profile().scrap_parts;
+  const std::uint32_t elec_before_wrap2 = sys.profile().electronics_parts;
+  assert(sys.craftRecipe(11u, credits, &kind, &qty, &log));
+  assert(kind == CraftOutputKind::GhillieWrap);
+  assert(qty == 1u);
+  assert(credits == credits_before_wrap2 - 45u);
+  assert(sys.profile().scrap_parts == scrap_before_wrap2 - 2u);
+  assert(sys.profile().electronics_parts == elec_before_wrap2 - 1u);
+
+  // Every wildlife recipe is reachable a second time, so the hunting loop can be
+  // repeated during a single raid run.
+  sys.profileMut().scrap_parts = 10u;
+  sys.profileMut().electronics_parts = 10u;
+  credits = 400u;
+  assert(sys.craftRecipe(10u, credits, &kind, &qty, &log));
+  assert(sys.craftRecipe(11u, credits, &kind, &qty, &log));
+  assert(sys.craftRecipe(12u, credits, &kind, &qty, &log));
+  assert(credits == 400u - 20u - 45u - 30u);
+
+  // Out-of-part rejection leaves the wallet and the parts untouched.
+  sys.profileMut().scrap_parts = 0u;
+  const std::uint32_t broke_credits = credits;
+  assert(!sys.craftRecipe(10u, credits, &kind, &qty, &log));
+  assert(credits == broke_credits);
+  assert(sys.profile().scrap_parts == 0u);
 }
 
 void testDynamicFleaMarket() {
@@ -671,6 +776,8 @@ int runAll() {
   std::puts("[ok] workbench gating and crafting");
   testStep16CountermeasureRecipesAndMarket();
   std::puts("[ok] step16 countermeasure recipes and market");
+  testStep18WildlifeCraftRecipes();
+  std::puts("[ok] step18 wildlife craft recipes");
   testDynamicFleaMarket();
   std::puts("[ok] dynamic flea market");
   testProfileJsonRoundTrip();

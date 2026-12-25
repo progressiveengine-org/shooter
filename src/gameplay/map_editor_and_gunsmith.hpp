@@ -77,6 +77,9 @@ enum class ScenarioPropKind : std::uint8_t {
   EmpTransformer = 19,
   ArcanePortal = 20,
   RiftBossLair = 21,
+  // Step 18: natural forest wildlife authoring brushes.
+  WildlifePreyZone = 22,
+  WildlifePredatorDen = 23,
 };
 
 struct CustomGlbBuildingSummary {

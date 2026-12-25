@@ -37,6 +37,14 @@ constexpr double kBiomePillHeight = 62.0;
 constexpr double kBiomeRiftStripHeight = 22.0;
 constexpr double kBiomeStackGap = 6.0;
 
+// Step 18 wildlife / hunting HUD metrics. The compact wind & hunting strip docks
+// flush under the Step-17 biome pill in the same right-hand column and reports
+// its own band through `wildlifeHudPillReserve()`. Every live summary (hunting
+// bag, ghillie badge) appends one extra hunter row.
+constexpr double kWildlifeStripHeight = 58.0;
+constexpr double kWildlifeStripGap = 6.0;
+constexpr double kWildlifeBagRowHeight = 14.0;
+
 /**
  * Step 17: true when the compact rift warning strip hangs off the biome pill. A
  * live mob telegraph banner outranks it, exactly like every other contextual
@@ -50,6 +58,23 @@ bool biomeRiftStripShownImpl(const CombatHudState& s) noexcept {
     return true;
   }
   return !s.biome_warning_banner.empty() && s.mob_warning_banner.empty();
+}
+
+/**
+ * Step 18: number of extra hunter rows the strip needs below its main body. The
+ * hunting bag summary and the ghillie stealth badge each own a row so neither
+ * string is ever squeezed, and `wildlifeHudPillReserve` and the painter share this
+ * predicate so the reserved band always matches the pixels actually drawn.
+ */
+int wildlifeHunterRowCountImpl(const CombatHudState& s) noexcept {
+  int rows = 0;
+  if (s.hunting_trophies_carried > 0u) {
+    ++rows;
+  }
+  if (s.ghillie_buff_s > 0.0) {
+    ++rows;
+  }
+  return rows;
 }
 
 #if SH_HAS_PROGRESSIVE_ENGINE
@@ -93,6 +118,36 @@ BiomePillDock resolveBiomePillDock(const CombatHudState& s, int view_w) noexcept
 
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kDefaultHitMarkerDurationS = 0.22;
+
+/** Step 18: resolved pixel rect of the compact wind & hunting strip. */
+struct WildlifeStripDock {
+  double x = 0.0;
+  double y = 0.0;
+  double w = 0.0;
+  double h = 0.0;
+};
+
+// The hunting strip is a little wider than the 136 px radar well so the
+// `BAG X.Xkg | N TROPHIES | XXXcr` summary fits on one line, while staying
+// right-aligned with the radar and the Step-17 biome pill above it.
+constexpr double kWildlifeStripWidth = 168.0;
+
+/**
+ * Step 18: the strip docks in the right column immediately beneath the Step-17
+ * biome pill (and beneath its rift warning strip when that hangs off the pill),
+ * matching the radar / biome width so the column reads as one instrument stack.
+ */
+WildlifeStripDock resolveWildlifeStripDock(const CombatHudState& s, int view_w) noexcept {
+  const double fw = static_cast<double>(std::max(0, view_w));
+  const double pw = std::min(kWildlifeStripWidth, std::max(1.0, fw - 24.0));
+  const double right_reserve =
+      (s.gunsmith_inspect_open || s.map_editor_open) ? kRightPanelReserve : 0.0;
+  const double ph =
+      kWildlifeStripHeight + kWildlifeBagRowHeight *
+                                  static_cast<double>(wildlifeHunterRowCountImpl(s));
+  return WildlifeStripDock{std::max(8.0, fw - pw - 16.0 - right_reserve),
+                          kBiomePillTopY + biomeHudPillReserve(s), pw, ph};
+}
 
 int clampInt(int v, int lo, int hi) noexcept {
   return std::max(lo, std::min(hi, v));
@@ -1980,17 +2035,38 @@ void drawMinimapRadar(fs::Ctx2D& g, const CombatHudState& s, int w) {
       bg = 178;
       bb = 62;
       br_size = 3.8;
+    } else if (blip.kind == RadarBlipKind::Wildlife) {
+      // Step 18: warm emerald / tan diamond for binocular-tagged game.
+      br = 132;
+      bg = 208;
+      bb = 128;
+      br_size = 3.0;
+    } else if (blip.kind == RadarBlipKind::Carcass) {
+      // Step 18: amber cross marker for a harvestable carcass.
+      br = kAmberR;
+      bg = 186;
+      bb = 96;
+      br_size = 2.8;
     }
 
     g.fillStyle(rgbaCss(br, bg, bb, 0.96));
-    if (blip.kind == RadarBlipKind::Objective || blip.kind == RadarBlipKind::Ping) {
-      // Tactical diamond for objectives and pings.
+    if (blip.kind == RadarBlipKind::Objective || blip.kind == RadarBlipKind::Ping ||
+        blip.kind == RadarBlipKind::Wildlife) {
+      // Tactical diamond for objectives, pings and spotted wildlife.
       g.beginPath();
       g.moveTo(bx, by - br_size);
       g.lineTo(bx + br_size, by);
       g.lineTo(bx, by + br_size);
       g.lineTo(bx - br_size, by);
       g.closePath();
+      g.fill();
+    } else if (blip.kind == RadarBlipKind::Carcass) {
+      // Cross / plus marker reads as a downed body at radar scale.
+      g.beginPath();
+      g.roundRect(bx - br_size, by - 1.1, br_size * 2.0, 2.2, 0.8);
+      g.fill();
+      g.beginPath();
+      g.roundRect(bx - 1.1, by - br_size, 2.2, br_size * 2.0, 0.8);
       g.fill();
     } else {
       g.beginPath();
@@ -2234,6 +2310,405 @@ void drawBiomeHudPill(fs::Ctx2D& g, const CombatHudState& s, int w) {
   g.textBaseline("middle");
   g.fillStyle(rgbaCss(255, 232, 206, 0.94 + 0.05 * pulse));
   g.fillText(strip_text, px + pw * 0.5, sy + sh * 0.5 + 0.5, std::max(16.0, pw - 26.0));
+  g.textAlign("left");
+}
+
+/**
+ * Step 18: compact wind & hunting strip.
+ *
+ * Docked in the right column immediately beneath the Step-17 biome pill so the
+ * radar -> biome -> wildlife stack reads as one instrument cluster. The header
+ * row carries a tiny vector wind arrow rotated by `wind_relative_angle_rad`
+ * (0 = wind blows with the player, pi = straight into the player's face), the
+ * authored compass label, and an `UPWIND` / `DOWNWIND` scent tag. The second row
+ * counts live wildlife and harvestable carcasses, the third row repeats the live
+ * hunting prompt, and each live summary (hunting bag, ghillie badge) appends one
+ * extra hunter row.
+ */
+void drawWildlifeHuntingStrip(fs::Ctx2D& g, const CombatHudState& s, int w) {
+  if (!s.wildlife_hud_active) {
+    return;
+  }
+  const WildlifeStripDock dock = resolveWildlifeStripDock(s, w);
+  const double px = dock.x;
+  const double py = dock.y;
+  const double pw = dock.w;
+  const double ph = dock.h;
+
+  // Favorable upwind hunting is the whole point of the scent compass, so the tag
+  // reads green when the wind carries the player's scent away from the game.
+  const bool upwind = s.wind_favorable_upwind;
+  const int ar = upwind ? kGreenR : kAmberR;
+  const int ag = upwind ? kGreenG : kAmberG;
+  const int ab = upwind ? kGreenB : kAmberB;
+
+  g.fillStyle("rgba(10, 16, 12, 0.90)");
+  g.beginPath();
+  g.roundRect(px, py, pw, ph, 4.5);
+  g.fill();
+  g.strokeStyle(rgbaCss(ar, ag, ab, 0.70));
+  g.lineWidth(1.2);
+  g.beginPath();
+  g.roundRect(px, py, pw, ph, 4.5);
+  g.stroke();
+
+  // Leading accent stripe repeats the biome pill's instrument language.
+  g.fillStyle(rgbaCss(ar, ag, ab, 0.94));
+  g.beginPath();
+  g.roundRect(px + 4.0, py + 6.0, 3.5, ph - 12.0, 1.6);
+  g.fill();
+
+  // Wind arrow dial: a fixed ring with a rotating diamond-tipped vector.
+  const double dial_cx = px + 16.0;
+  const double dial_cy = py + 14.0;
+  const double dial_r = 8.0;
+  g.strokeStyle("rgba(116, 134, 102, 0.52)");
+  g.lineWidth(1.0);
+  g.beginPath();
+  g.arc(dial_cx, dial_cy, dial_r, 0.0, kPi * 2.0, false);
+  g.stroke();
+
+  // `wind_relative_angle_rad` is the direction the wind blows toward, relative to
+  // the player's forward look. Screen-up is forward, so the arrow is rotated by
+  // `angle + pi/2` to map 0 rad (tailwind) onto straight down the screen.
+  double wind_angle = s.wind_relative_angle_rad;
+  if (!std::isfinite(wind_angle)) {
+    wind_angle = 0.0;
+  }
+  g.save();
+  g.translate(dial_cx, dial_cy);
+  g.rotate(wind_angle - kPi * 0.5);
+  g.fillStyle(rgbaCss(ar, ag, ab, 0.96));
+  g.beginPath();
+  g.moveTo(0.0, -dial_r + 1.5);
+  g.lineTo(3.4, 1.6);
+  g.lineTo(0.0, -0.4);
+  g.lineTo(-3.4, 1.6);
+  g.closePath();
+  g.fill();
+  g.fillStyle(rgbaCss(ar, ag, ab, 0.52));
+  g.beginPath();
+  g.moveTo(0.0, 0.6);
+  g.lineTo(2.0, dial_r - 1.5);
+  g.lineTo(-2.0, dial_r - 1.5);
+  g.closePath();
+  g.fill();
+  g.restore();
+
+  // Compass label plus the scent tag on the header row. The tag is measured first
+  // so the label always stops short of it and never underlaps the chip.
+  const double text_x = px + 29.0;
+  const double inner_w = std::max(20.0, pw - 35.0);
+  const char* tag = upwind ? "UPWIND" : "DOWNWIND";
+  g.font("700 7px ui-monospace, monospace");
+  const double tag_w = g.measureText(tag).width + 7.0;
+  const double tag_h = 10.0;
+  const double tag_x = px + pw - tag_w - 5.0;
+  const double tag_y = py + 6.0;
+  const bool show_tag = (tag_x > text_x + 34.0);
+  const double label_w =
+      show_tag ? std::max(20.0, tag_x - text_x - 4.0) : inner_w;
+
+  g.font("700 8.5px ui-monospace, monospace");
+  g.textAlign("left");
+  g.textBaseline("middle");
+  g.fillStyle(rgbaCss(232, 244, 230, 0.98));
+
+  char wind_buf[64];
+  if (!s.wind_compass_label.empty()) {
+    std::snprintf(wind_buf, sizeof(wind_buf), "%s", s.wind_compass_label.c_str());
+  } else {
+    std::snprintf(wind_buf, sizeof(wind_buf), "WIND %.1fm/s",
+                  std::max(0.0, s.wind_speed_mps));
+  }
+  g.fillText(wind_buf, text_x, py + 11.0, label_w);
+
+  if (show_tag) {
+    g.font("700 7px ui-monospace, monospace");
+    g.fillStyle(rgbaCss(ar, ag, ab, 0.20));
+    g.beginPath();
+    g.roundRect(tag_x, tag_y, tag_w, tag_h, 2.0);
+    g.fill();
+    g.strokeStyle(rgbaCss(ar, ag, ab, 0.72));
+    g.lineWidth(0.9);
+    g.beginPath();
+    g.roundRect(tag_x, tag_y, tag_w, tag_h, 2.0);
+    g.stroke();
+    g.textAlign("center");
+    g.fillStyle(rgbaCss(238, 252, 238, 0.98));
+    g.fillText(tag, tag_x + tag_w * 0.5, tag_y + tag_h * 0.5 + 0.5, tag_w - 2.0);
+    g.textAlign("left");
+  }
+
+  // Wildlife / carcass counters.
+  char count_buf[72];
+  std::snprintf(count_buf, sizeof(count_buf), "WILDLIFE %zu  CARCASS %zu",
+                s.alive_wildlife_count, s.harvestable_carcass_count);
+  g.font("600 7.5px ui-monospace, monospace");
+  g.fillStyle(rgbaCss(kMutedR, kMutedG, kMutedB, 0.96));
+  g.fillText(count_buf, text_x, py + 23.0, inner_w);
+
+  // Hunting prompt line squeezed into the strip when the lower-center chip is
+  // suppressed by a modal overlay or a dead player.
+  if (!s.hunting_prompt.empty()) {
+    g.font("700 7.5px ui-monospace, monospace");
+    g.fillStyle(rgbaCss(kAmberR, kAmberG, kAmberB, 0.94));
+    g.fillText(s.hunting_prompt, px + 11.0, py + 34.0, std::max(20.0, pw - 18.0));
+  }
+
+  if (wildlifeHunterRowCountImpl(s) > 0) {
+    // Hunter rows: one line for the hunting bag summary, one for the ghillie
+    // badge, so neither string is ever truncated on the 168 px strip.
+    const double chip_room = std::max(24.0, pw - 16.0);
+    double row_y = py + kWildlifeStripHeight + 1.0;
+    if (s.hunting_trophies_carried > 0u) {
+      char bag_buf[96];
+      std::snprintf(bag_buf, sizeof(bag_buf), "BAG %.1fkg | %u TROPHIES | %ucr",
+                    std::max(0.0, s.hunting_bag_weight_kg),
+                    static_cast<unsigned>(s.hunting_trophies_carried),
+                    static_cast<unsigned>(s.hunting_bag_value_credits));
+      g.font("700 7.5px ui-monospace, monospace");
+      const double bw = std::min(chip_room, g.measureText(bag_buf).width + 10.0);
+      g.fillStyle(rgbaCss(kAmberR, kAmberG, kAmberB, 0.18));
+      g.beginPath();
+      g.roundRect(px + 8.0, row_y, bw, 11.5, 2.0);
+      g.fill();
+      g.strokeStyle(rgbaCss(kAmberR, kAmberG, kAmberB, 0.62));
+      g.lineWidth(0.9);
+      g.beginPath();
+      g.roundRect(px + 8.0, row_y, bw, 11.5, 2.0);
+      g.stroke();
+      g.textAlign("center");
+      g.fillStyle(rgbaCss(250, 236, 196, 0.98));
+      g.fillText(bag_buf, px + 8.0 + bw * 0.5, row_y + 6.0, bw - 4.0);
+      g.textAlign("left");
+      row_y += kWildlifeBagRowHeight;
+    }
+    if (s.ghillie_buff_s > 0.0) {
+      char gh_buf[40];
+      std::snprintf(gh_buf, sizeof(gh_buf), "GHILLIE %.0fs",
+                    std::max(0.0, s.ghillie_buff_s));
+      g.font("700 7.5px ui-monospace, monospace");
+      const double gw = std::min(chip_room, g.measureText(gh_buf).width + 10.0);
+      g.fillStyle(rgbaCss(kGreenR, kGreenG, kGreenB, 0.22));
+      g.beginPath();
+      g.roundRect(px + 8.0, row_y, gw, 11.5, 2.0);
+      g.fill();
+      g.strokeStyle(rgbaCss(kGreenR, kGreenG, kGreenB, 0.74));
+      g.lineWidth(0.9);
+      g.beginPath();
+      g.roundRect(px + 8.0, row_y, gw, 11.5, 2.0);
+      g.stroke();
+      g.textAlign("center");
+      g.fillStyle(rgbaCss(230, 252, 236, 0.98));
+      g.fillText(gh_buf, px + 8.0 + gw * 0.5, row_y + 6.0, gw - 4.0);
+      g.textAlign("left");
+    }
+  }
+  g.textAlign("left");
+}
+
+/**
+ * Step 18: toxic-green spider-venom edge vignette plus a compact `VENOM!` chip.
+ *
+ * Only arms above `venom_intensity > 0.02`, so a clean hunt paints exactly zero
+ * extra pixels over the Step-17 HUD.
+ */
+void drawVenomVignette(fs::Ctx2D& g, const CombatHudState& s, int w, int h) {
+  const double venom = std::clamp(s.venom_intensity, 0.0, 1.0);
+  if (venom <= 0.02) {
+    return;
+  }
+  const double fw = static_cast<double>(w);
+  const double fh = static_cast<double>(h);
+  if (fw <= 0.0 || fh <= 0.0) {
+    return;
+  }
+
+  static double venom_clock = 0.0;
+  venom_clock += 0.19;
+  const double pulse = 0.5 + 0.5 * std::sin(venom_clock);
+
+  const double cx = fw * 0.5;
+  const double cy = fh * 0.5;
+  const double inner_r = std::min(fw, fh) * (0.46 - 0.10 * venom);
+  const double outer_r = std::hypot(fw * 0.5, fh * 0.5);
+
+  // Sickly green rim that creeps inward as the venom load climbs.
+  const fs::CanvasGradient vig =
+      g.createRadialGradient(cx, cy, inner_r, cx, cy, outer_r);
+  vig.addColorStop(0.0, rgbaCss(96, 206, 64, 0.0));
+  vig.addColorStop(0.55, rgbaCss(104, 208, 68, 0.16 * venom * (0.7 + 0.3 * pulse)));
+  vig.addColorStop(1.0, rgbaCss(46, 132, 32, 0.62 * venom * (0.78 + 0.22 * pulse)));
+  g.fillStyle(vig);
+  g.fillRect(0.0, 0.0, fw, fh);
+
+  // Sparse rising spore flecks keep the vignette organic without noise.
+  for (int i = 0; i < 12; ++i) {
+    const double seed = static_cast<double>((i * 2654435761u) % 991u) / 991.0;
+    const double spore_x = seed * fw;
+    const double spore_y =
+        fh - std::fmod(venom_clock * (18.0 + seed * 26.0) + seed * fh, fh);
+    g.fillStyle(rgbaCss(158, 246, 108, (0.10 + 0.14 * pulse) * venom));
+    g.beginPath();
+    g.arc(spore_x, spore_y, 1.2 + seed * 1.8, 0.0, kPi * 2.0, false);
+    g.fill();
+  }
+
+  const std::string text = "VENOM! [H] MEDKIT / ANTIDOTE";
+  g.font("700 10px ui-monospace, monospace");
+  const double tw = g.measureText(text).width;
+  // Wide enough for the whole readout, but never wider than the viewport allows
+  // beside the left-edge gutter.
+  const double bw =
+      std::clamp(tw + 36.0, 150.0, std::max(150.0, std::min(280.0, fw - 32.0)));
+  const double bh = 22.0;
+  // Left column, docked in the free strip directly above the vitals panel so it
+  // never collides with the squad frame above or the stance pills to the right.
+  const double bx = 16.0;
+  const double by = std::max(24.0, fh - 130.0);
+  const double text_w_budget = std::max(60.0, bw - 34.0);
+
+  g.fillStyle(rgbaCss(14, 34, 10, 0.90 + 0.06 * pulse));
+  g.beginPath();
+  g.roundRect(bx, by, bw, bh, 4.5);
+  g.fill();
+  g.strokeStyle(rgbaCss(138, 226, 74, 0.70 + 0.26 * pulse));
+  g.lineWidth(1.2 + 0.8 * pulse);
+  g.beginPath();
+  g.roundRect(bx, by, bw, bh, 4.5);
+  g.stroke();
+
+  // Paired venom drip pips flank the readout.
+  g.fillStyle(rgbaCss(158, 246, 108, 0.86 + 0.12 * pulse));
+  for (int side = 0; side < 2; ++side) {
+    const double dx = (side == 0) ? (bx + 10.0) : (bx + bw - 10.0);
+    g.beginPath();
+    g.arc(dx, by + bh * 0.5 - 2.5, 2.0, 0.0, kPi * 2.0, false);
+    g.fill();
+    g.beginPath();
+    g.moveTo(dx - 1.6, by + bh * 0.5 + 1.0);
+    g.lineTo(dx + 1.6, by + bh * 0.5 + 1.0);
+    g.lineTo(dx, by + bh * 0.5 + 5.5);
+    g.closePath();
+    g.fill();
+  }
+
+  g.textAlign("center");
+  g.textBaseline("middle");
+  g.fillStyle(rgbaCss(206, 252, 158, 0.94 + 0.05 * pulse));
+  g.fillText(text, bx + bw * 0.5, by + bh * 0.5 + 0.5, text_w_budget);
+  g.textAlign("left");
+}
+
+/**
+ * Step 18: top-center amber/red wildlife threat banner (bear rear-up, wolf pack
+ * howl, boar charge). It never competes with the Step-16 mob telegraph banner,
+ * which owns the same slot and outranks a natural hazard.
+ */
+void drawWildlifeWarningBanner(fs::Ctx2D& g, const CombatHudState& s, int w) {
+  if (s.wildlife_warning_banner.empty() || !s.mob_warning_banner.empty()) {
+    return;
+  }
+  const double fw = static_cast<double>(w);
+
+  static double warn_clock = 0.0;
+  warn_clock += 0.17;
+  const double pulse = 0.5 + 0.5 * std::sin(warn_clock);
+
+  // Stacks under the Step-16 combat stack so the apex boss bar keeps its slot.
+  const double raid_offset = s.raid_event_banner.empty() ? 0.0 : 28.0;
+  const double by = kMobStackTopY + raid_offset + mobTopStackOffset(s);
+
+  const double bh = kMobWarnBarH;
+  g.font("700 11px ui-monospace, monospace");
+  const double text_w = g.measureText(s.wildlife_warning_banner).width;
+  const double bw = std::min(fw - 24.0, std::max(240.0, text_w + 54.0));
+  const double bx = (fw - bw) * 0.5;
+
+  const int wr = static_cast<int>(std::lround(226.0 + 24.0 * pulse));
+  const int wg = static_cast<int>(std::lround(150.0 + 62.0 * pulse));
+  const int wb = static_cast<int>(std::lround(58.0 - 24.0 * pulse));
+
+  g.fillStyle(rgbaCss(34, 22, 8, 0.90 + 0.08 * pulse));
+  g.beginPath();
+  g.roundRect(bx, by, bw, bh, 4.5);
+  g.fill();
+  g.strokeStyle(rgbaCss(wr, wg, wb, 0.74 + 0.24 * pulse));
+  g.lineWidth(1.4 + 0.9 * pulse);
+  g.beginPath();
+  g.roundRect(bx, by, bw, bh, 4.5);
+  g.stroke();
+
+  g.fillStyle(rgbaCss(wr, wg, wb, 0.88 + 0.10 * pulse));
+  for (int side = 0; side < 2; ++side) {
+    const double cx = (side == 0) ? (bx + 13.0) : (bx + bw - 13.0);
+    const double dir = (side == 0) ? 1.0 : -1.0;
+    g.beginPath();
+    g.moveTo(cx - dir * 4.0, by + bh * 0.5 - 5.5);
+    g.lineTo(cx + dir * 2.0, by + bh * 0.5);
+    g.lineTo(cx - dir * 4.0, by + bh * 0.5 + 5.5);
+    g.closePath();
+    g.fill();
+  }
+
+  g.textAlign("center");
+  g.textBaseline("middle");
+  g.fillStyle(rgbaCss(255, 238, 200, 0.94 + 0.05 * pulse));
+  g.fillText(s.wildlife_warning_banner, bx + bw * 0.5, by + bh * 0.5 + 0.5,
+             bw - 44.0);
+  g.textAlign("left");
+}
+
+/**
+ * Step 18: lower-center hunting interaction chip (`[E] FIELD DRESS ROE DEER`).
+ *
+ * It sits on the same baseline as the Step-8 `interact_prompt` chip and slides
+ * one row up when both are live, so the two prompts never overlap.
+ */
+void drawHuntingPrompt(fs::Ctx2D& g, const CombatHudState& s, int w, int h) {
+  if (s.hunting_prompt.empty() || s.player_dead) {
+    return;
+  }
+  const double fw = static_cast<double>(w);
+  const double fh = static_cast<double>(h);
+  if (fw <= 0.0 || fh <= 0.0) {
+    return;
+  }
+
+  g.font("700 10.5px ui-monospace, monospace");
+  const double tw = g.measureText(s.hunting_prompt).width;
+  const double bw = std::min(fw - 24.0, std::max(178.0, tw + 26.0));
+  const double bh = 24.0;
+  const double bx = (fw - bw) * 0.5;
+  // The Step-8 interaction chip owns `fh * 0.5 + 66`; the hunting chip keeps that
+  // baseline alone and slides one row up whenever both prompts are live, so the
+  // two chips are always readable at the same time.
+  double by = std::max(84.0, fh * 0.5 + 66.0);
+  if (!s.interact_prompt.empty() && !s.player_dead) {
+    by = std::max(76.0, by - (bh + 6.0));
+  }
+
+  g.fillStyle("rgba(16, 28, 16, 0.92)");
+  g.beginPath();
+  g.roundRect(bx, by, bw, bh, 5.0);
+  g.fill();
+  g.strokeStyle(rgbaCss(kGreenR, kGreenG, kGreenB, 0.92));
+  g.lineWidth(1.3);
+  g.beginPath();
+  g.roundRect(bx, by, bw, bh, 5.0);
+  g.stroke();
+
+  // Small field-knife tick on the leading edge marks the hunting lane.
+  g.fillStyle(rgbaCss(kGreenR, kGreenG, kGreenB, 0.92));
+  g.beginPath();
+  g.roundRect(bx + 6.0, by + 5.0, 3.0, bh - 10.0, 1.4);
+  g.fill();
+
+  g.textAlign("center");
+  g.textBaseline("middle");
+  g.fillStyle(rgbaCss(224, 252, 226, 0.98));
+  g.fillText(s.hunting_prompt, bx + bw * 0.5 + 2.0, by + bh * 0.5 + 0.5, bw - 18.0);
   g.textAlign("left");
 }
 
@@ -2788,6 +3263,13 @@ void drawInventoryModal(fs::Ctx2D& g,
       ++scanned_count;
     }
   }
+  // Step 18: natural wildlife entries extend the same codex counter.
+  std::size_t wildlife_tracked = 0u;
+  for (const HudBestiaryRow& row : s.wildlife_codex_rows) {
+    if (row.scanned || row.discovered) {
+      ++wildlife_tracked;
+    }
+  }
   const int active_tab = std::clamp(s.inventory_tab, 0, 7);
   std::string header_right = s.faction_summary;
   if (active_tab == 6) {
@@ -2800,11 +3282,19 @@ void drawInventoryModal(fs::Ctx2D& g,
     header_right = econ_buf;
   } else if (active_tab == 7) {
     char codex_buf[128];
-    std::snprintf(codex_buf, sizeof(codex_buf),
-                  "TROPHIES %u | PSY-BLK %.0fs | ANTI-SHK %.0fs",
-                  static_cast<unsigned>(s.total_mob_trophies),
-                  std::max(0.0, s.psy_blocker_s),
-                  std::max(0.0, s.anti_shock_s));
+    if (s.wildlife_codex_rows.empty()) {
+      std::snprintf(codex_buf, sizeof(codex_buf),
+                    "TROPHIES %u | PSY-BLK %.0fs | ANTI-SHK %.0fs",
+                    static_cast<unsigned>(s.total_mob_trophies),
+                    std::max(0.0, s.psy_blocker_s),
+                    std::max(0.0, s.anti_shock_s));
+    } else {
+      std::snprintf(codex_buf, sizeof(codex_buf),
+                    "MOBS %zu | WILDLIFE %zu | TROPHIES %u",
+                    std::min<std::size_t>(s.bestiary_rows.size(), 7u),
+                    std::min<std::size_t>(s.wildlife_codex_rows.size(), 8u),
+                    static_cast<unsigned>(s.total_mob_trophies));
+    }
     header_right = codex_buf;
   }
   if (!header_right.empty()) {
@@ -2893,11 +3383,24 @@ void drawInventoryModal(fs::Ctx2D& g,
                 kAmberR, kAmberG, kAmberB);
   drawHeaderTab(layout.tab_market, "[CRAFT/MKT]", active_tab == 6,
                 kBlueR, kBlueG, kBlueB);
-  const std::string bestiary_tab_label =
-      (scanned_count > 0u)
-          ? ("[CODEX " + std::to_string(scanned_count) + "/" +
-             std::to_string(std::max<std::size_t>(7u, s.bestiary_rows.size())) + "]")
-          : std::string("[BESTIARY]");
+  // Step 18: an empty wildlife lane leaves this label byte-identical to Step 16/17;
+  // once species are logged the badge reports the combined codex coverage.
+  std::string bestiary_tab_label;
+  if (!s.wildlife_codex_rows.empty()) {
+    const std::size_t mob_total = std::max<std::size_t>(7u, s.bestiary_rows.size());
+    const std::size_t wild_total =
+        std::max<std::size_t>(8u, s.wildlife_codex_rows.size());
+    bestiary_tab_label = "[CODEX " + std::to_string(scanned_count) + "/" +
+                         std::to_string(mob_total) + "+" +
+                         std::to_string(wildlife_tracked) + "/" +
+                         std::to_string(wild_total) + "]";
+  } else if (scanned_count > 0u) {
+    bestiary_tab_label =
+        "[CODEX " + std::to_string(scanned_count) + "/" +
+        std::to_string(std::max<std::size_t>(7u, s.bestiary_rows.size())) + "]";
+  } else {
+    bestiary_tab_label = "[BESTIARY]";
+  }
   drawHeaderTab(layout.tab_bestiary, bestiary_tab_label, active_tab == 7, 186, 110,
                 232);
 
@@ -2943,7 +3446,10 @@ void drawInventoryModal(fs::Ctx2D& g,
   // Step 16: the BESTIARY CODEX owns a full-width row list instead of the 5x4 item
   // grid, so each archetype gets a readable name / kills / trophy / weakpoint /
   // counterplay line without being squeezed into a 60 px cell.
-  if (active_tab == 7) {
+  //
+  // Step 18: an empty `wildlife_codex_rows` keeps this exact single-section code
+  // path bit-for-bit, so every pre-Step-18 codex layout is untouched.
+  if (active_tab == 7 && s.wildlife_codex_rows.empty()) {
     const double list_x = mx + 12.0;
     const double list_w = std::max(60.0, mw - 24.0);
     const double list_top = layout.grid_cells[0].y;
@@ -3070,6 +3576,208 @@ void drawInventoryModal(fs::Ctx2D& g,
         }
         hovered_tooltip = tip;
       }
+    }
+  }
+
+  // Step 18: once the wildlife codex carries entries, the BESTIARY tab switches to
+  // a clean two-section layout so the 7 anomalous mobs and the 8 natural forest
+  // species both fit without clipping: two side-by-side columns on a wide canvas,
+  // and two stacked sections on a narrow one.
+  if (active_tab == 7 && !s.wildlife_codex_rows.empty()) {
+    const double area_x = mx + 12.0;
+    const double area_w = std::max(60.0, mw - 24.0);
+    const double area_top = layout.grid_cells[0].y;
+    const double area_bottom = layout.btn_sell_trophies.y - 10.0;
+    const double header_h = 13.0;
+    const double header_gap = 4.0;
+    const double row_gap = 2.5;
+    const double col_gap = 10.0;
+    const double min_row_h = 13.0;
+
+    // Columns only pay off once each lane is wide enough for a name plus a stat
+    // tail; below that the two sections stack so nothing is ever truncated.
+    const bool two_columns = area_w >= 430.0;
+    const double lane_w =
+        two_columns ? (area_w - col_gap) * 0.5 : area_w;
+    const double lane_h = std::max(0.0, area_bottom - area_top);
+
+    // Row height shrinks until the whole lane fits, but never below 13 px so the
+    // 8.5 px name line and the 7.5 px stat tail stay legible.
+    auto fitRowHeight = [](std::size_t count, double avail) -> double {
+      if (count == 0u || avail <= 0.0) {
+        return 0.0;
+      }
+      const double usable = avail - 3.0 * static_cast<double>(count - 1u);
+      return std::max(13.0, std::min(22.0, usable / static_cast<double>(count)));
+    };
+
+    auto drawSection = [&](const std::vector<HudBestiaryRow>& rows,
+                           std::size_t max_slots, const std::string& header,
+                           double lane_x, double lane_top, double max_lane_h,
+                           int hr, int hg, int hb, bool wildlife_lane) {
+      const std::size_t slots = std::min<std::size_t>(rows.size(), max_slots);
+      if (slots == 0u) {
+        return;
+      }
+      // Section header chip.
+      g.fillStyle(rgbaCss(hr, hg, hb, 0.16));
+      g.beginPath();
+      g.roundRect(lane_x, lane_top, lane_w, header_h, 2.5);
+      g.fill();
+      g.strokeStyle(rgbaCss(hr, hg, hb, 0.66));
+      g.lineWidth(0.9);
+      g.beginPath();
+      g.roundRect(lane_x, lane_top, lane_w, header_h, 2.5);
+      g.stroke();
+      g.font("700 8px ui-monospace, monospace");
+      g.textAlign("center");
+      g.textBaseline("middle");
+      g.fillStyle(rgbaCss(hr, hg, hb, 0.99));
+      g.fillText(header, lane_x + lane_w * 0.5, lane_top + header_h * 0.5 + 0.5,
+                 lane_w - 8.0);
+      g.textAlign("left");
+
+      const double rows_top = lane_top + header_h + header_gap;
+      const double rows_avail = std::max(0.0, lane_top + max_lane_h - rows_top);
+      const double row_h = fitRowHeight(slots, rows_avail);
+      if (row_h <= 0.0) {
+        return;
+      }
+
+      for (std::size_t i = 0; i < slots; ++i) {
+        const HudBestiaryRow& row = rows[i];
+        const double ry = rows_top + static_cast<double>(i) * (row_h + row_gap);
+        if (ry + min_row_h > lane_top + max_lane_h + 0.5) {
+          break;
+        }
+
+        const bool known = row.discovered || row.scanned;
+        int cr = wildlife_lane ? 132 : 186;
+        int cg = wildlife_lane ? 204 : 110;
+        int cb = wildlife_lane ? 128 : 232;
+        if (!known) {
+          cr = kMutedR;
+          cg = kMutedG;
+          cb = kMutedB;
+        } else if (row.scanned) {
+          cr = kGreenR;
+          cg = kGreenG;
+          cb = kGreenB;
+        }
+
+        // Hover indices stay flat: mobs first, then the wildlife lane offset past
+        // the seven mob slots so both sections own distinct tooltip ids.
+        const int base_idx =
+            wildlife_lane ? static_cast<int>(std::min<std::size_t>(max_slots, 7u)) + 1 : 0;
+        const bool hovered_row =
+            (s.hovered_grid_slot >= 0 &&
+             s.hovered_grid_slot == base_idx + static_cast<int>(i));
+
+        g.fillStyle(hovered_row ? rgbaCss(cr, cg, cb, 0.20)
+                                : "rgba(20, 27, 23, 0.92)");
+        g.beginPath();
+        g.roundRect(lane_x, ry, lane_w, row_h, 3.0);
+        g.fill();
+        g.strokeStyle(hovered_row ? rgbaCss(cr, cg, cb, 0.98)
+                                  : "rgba(116, 134, 102, 0.38)");
+        g.lineWidth(hovered_row ? 1.6 : 0.9);
+        g.beginPath();
+        g.roundRect(lane_x, ry, lane_w, row_h, 3.0);
+        g.stroke();
+
+        g.fillStyle(rgbaCss(cr, cg, cb, 0.94));
+        g.beginPath();
+        g.roundRect(lane_x + 2.0, ry + 2.5, 3.0, std::max(4.0, row_h - 5.0), 1.3);
+        g.fill();
+
+        const std::string name_lbl =
+            row.name.empty()
+                ? ((wildlife_lane ? "SPECIES #" : "MOB #") + std::to_string(i + 1u))
+                : row.name;
+        g.font("700 8.5px ui-monospace, monospace");
+        g.textAlign("left");
+        g.textBaseline("middle");
+        g.fillStyle(rgbaCss(kTextR, kTextG, kTextB, 0.99));
+        g.fillText(known ? name_lbl
+                         : (wildlife_lane ? "UNTRACKED SPECIES" : "UNKNOWN SPECIMEN"),
+                   lane_x + 9.0, ry + row_h * 0.5 + 0.5, lane_w * 0.60);
+
+        char stat_buf[80];
+        std::snprintf(stat_buf, sizeof(stat_buf), "K%u x%u %ucr",
+                      static_cast<unsigned>(row.kills),
+                      static_cast<unsigned>(row.trophy_count),
+                      static_cast<unsigned>(row.trophy_credits));
+        g.font("700 7.5px ui-monospace, monospace");
+        g.textAlign("right");
+        g.fillStyle(rgbaCss(cr, cg, cb, 0.96));
+        g.fillText(stat_buf, lane_x + lane_w - 7.0, ry + row_h * 0.5 + 0.5,
+                   lane_w * 0.38);
+        g.textAlign("left");
+
+        if (hovered_row) {
+          hovered_idx = base_idx + static_cast<int>(i);
+          const char* badge =
+              row.scanned ? "SCANNED" : (row.discovered ? "SEEN" : "NEW");
+          std::string tip = name_lbl + " | " + badge + " | KILLS " +
+                            std::to_string(row.kills) + " | " +
+                            (row.trophy_name.empty() ? std::string("TROPHY")
+                                                     : row.trophy_name) +
+                            " x" + std::to_string(row.trophy_count) + " (" +
+                            std::to_string(row.trophy_credits) + " CR)";
+          if (!row.ability_summary.empty()) {
+            tip += " | " + row.ability_summary;
+          }
+          if (!row.weakpoint_hint.empty()) {
+            tip += " | WEAK: " + row.weakpoint_hint;
+          }
+          if (!row.counterplay_hint.empty()) {
+            tip += " | " + row.counterplay_hint;
+          }
+          hovered_tooltip = tip;
+        }
+      }
+    };
+
+    const std::size_t mob_slots = std::min<std::size_t>(s.bestiary_rows.size(), 7u);
+    const std::size_t wild_slots =
+        std::min<std::size_t>(s.wildlife_codex_rows.size(), 8u);
+
+    char mob_header[64];
+    std::snprintf(mob_header, sizeof(mob_header), "ANOMALOUS MOBS (%zu)", mob_slots);
+    char wild_header[64];
+    std::snprintf(wild_header, sizeof(wild_header), "NATURAL WILDLIFE (%zu)",
+                  wild_slots);
+
+    if (two_columns) {
+      drawSection(s.bestiary_rows, 7u, mob_header, area_x, area_top, lane_h, 186,
+                  110, 232, false);
+      drawSection(s.wildlife_codex_rows, 8u, wild_header, area_x + lane_w + col_gap,
+                  area_top, lane_h, 132, 204, 128, true);
+    } else if (lane_h >= 88.0) {
+      // Narrow canvas: split the vertical band so both sections keep their slots.
+      const double half_h = (lane_h - 8.0) * 0.5;
+      drawSection(s.bestiary_rows, 7u, mob_header, area_x, area_top, half_h, 186,
+                  110, 232, false);
+      drawSection(s.wildlife_codex_rows, 8u, wild_header, area_x,
+                  area_top + half_h + 8.0, half_h, 132, 204, 128, true);
+    } else {
+      // Extremely short canvas: a single wildlife lane plus a compact mob counter
+      // chip on the header row, so neither list is silently dropped.
+      char mob_chip[64];
+      std::snprintf(mob_chip, sizeof(mob_chip), "MOBS %zu", mob_slots);
+      const double chip_w = std::min(lane_w, 74.0);
+      g.fillStyle(rgbaCss(186, 110, 232, 0.18));
+      g.beginPath();
+      g.roundRect(area_x, area_top, chip_w, 10.0, 2.0);
+      g.fill();
+      g.font("700 7.5px ui-monospace, monospace");
+      g.textAlign("center");
+      g.textBaseline("middle");
+      g.fillStyle(rgbaCss(214, 176, 246, 0.96));
+      g.fillText(mob_chip, area_x + chip_w * 0.5, area_top + 5.5, chip_w - 4.0);
+      g.textAlign("left");
+      drawSection(s.wildlife_codex_rows, 8u, wild_header, area_x,
+                  area_top + 13.0, std::max(0.0, lane_h - 13.0), 132, 204, 128, true);
     }
   }
 
@@ -3719,13 +4427,18 @@ void drawInventoryModal(fs::Ctx2D& g,
   g.font("600 9px ui-monospace, monospace");
   g.textAlign("center");
   g.textBaseline("middle");
-  if (active_tab == 7 && s.bestiary_rows.empty()) {
+  if (active_tab == 7 && s.bestiary_rows.empty() && s.wildlife_codex_rows.empty()) {
     g.fillStyle(rgbaCss(206, 150, 246, 0.98));
     g.fillText("BESTIARY EMPTY - HUNT A MOB LAIR, THEN SCAN THE SPECIMEN",
                mx + mw * 0.5, foot_y, mw - 24.0);
   } else if (hovered_idx >= 0) {
     g.fillStyle(rgbaCss(246, 226, 166, 0.98));
     g.fillText(hovered_tooltip, mx + mw * 0.5, foot_y, mw - 24.0);
+  } else if (active_tab == 7 && !s.wildlife_codex_rows.empty()) {
+    g.fillStyle(rgbaCss(168, 226, 168, 0.96));
+    g.fillText(
+        "CODEX: ANOMALOUS MOBS + NATURAL WILDLIFE | [E] FIELD DRESS CARCASSES | SELL TROPHIES",
+        mx + mw * 0.5, foot_y, mw - 24.0);
   } else {
     g.fillStyle(rgbaCss(kMutedR, kMutedG, kMutedB, 0.94));
     g.fillText("TAB/I CLOSE | LMB: USE/STASH/BUY/CLAIM/CRAFT | [9/0/U] SCAN MOBS | SELL TROPHIES",
@@ -6855,8 +7568,9 @@ void drawContractAndSquadObjective(fs::Ctx2D& g, const CombatHudState& s, int w)
   // Docked 4 px under the radar footer; the top telemetry strip and the compass
   // live far above, so the widget never touches either of them. Step 17 slides the
   // whole cluster down by the biome pill's own reserved band so the two never
-  // overlap when the pill owns the right column.
-  double wy = kBiomeContractDockY + biomeHudPillReserve(s);
+  // overlap when the pill owns the right column, and Step 18 adds the wildlife
+  // hunting strip's band on top of that.
+  double wy = kBiomeContractDockY + biomeHudPillReserve(s) + wildlifeHudPillReserve(s);
 
   // Main objective card.
   const double header_h = 18.0;
@@ -6965,6 +7679,14 @@ double biomeHudPillReserve(const CombatHudState& s) noexcept {
     reserve += kBiomeRiftStripHeight + kBiomeStackGap;
   }
   return reserve;
+}
+
+double wildlifeHudPillReserve(const CombatHudState& s) noexcept {
+  if (!s.wildlife_hud_active) {
+    return 0.0;
+  }
+  return kWildlifeStripHeight + kWildlifeStripGap +
+         kWildlifeBagRowHeight * static_cast<double>(wildlifeHunterRowCountImpl(s));
 }
 
 void CombatHudState::triggerHitMarker(HitMarkerKind kind, double duration_s) {
@@ -7109,6 +7831,8 @@ void CombatHudRenderer::paint(const CombatHudState& state) {
 
   // Screen-space FX layers behind UI panels.
   drawScreenEffects(g, state, width_, height_);
+  // Step 18: toxic spider-venom edge vignette sits under every crisp readout.
+  drawVenomVignette(g, state, width_, height_);
 
   // Core combat center overlays.
   if (state.scope_4x_overlay) {
@@ -7135,6 +7859,8 @@ void CombatHudRenderer::paint(const CombatHudState& state) {
   drawConsumableProgressBar(g, state, width_, height_);
   drawHazardWarningPill(g, state, width_, height_);
   drawInteractPrompt(g, state, width_, height_);
+  // Step 18: lower-center hunting field-dress / sell-haul prompt chip.
+  drawHuntingPrompt(g, state, width_, height_);
 
   // Step 16: psychic / EMP / acid screen-space interference sits low in the stack
   // so every crisp HUD readout stays legible over the distorted field.
@@ -7153,6 +7879,8 @@ void CombatHudRenderer::paint(const CombatHudState& state) {
   // Step 17: biome / region / season pill docked under the radar footer, with the
   // pulsing Deep Rift Chasm warning strip hanging off its bottom edge.
   drawBiomeHudPill(g, state, width_);
+  // Step 18: compact wind & hunting strip docked under the biome pill.
+  drawWildlifeHuntingStrip(g, state, width_);
   drawSquadFrame(g, state);
   // Step 16: mob / lair / trophy telemetry chip + crafted countermeasure badges,
   // docked above the stance pills in the bottom-left vitals band.
@@ -7174,6 +7902,9 @@ void CombatHudRenderer::paint(const CombatHudState& state) {
   // Step 16: apex boss health bar + pulsing telegraph warning stack, docked
   // top-center just under the compass bearing readout.
   drawMobTopCombatStack(g, state, width_);
+  // Step 18: natural wildlife threat banner (bear rear-up / wolf pack / boar),
+  // stacked under the Step-16 telegraph banners it defers to.
+  drawWildlifeWarningBanner(g, state, width_);
 
   // Step 13: contract / killhouse objective cluster with the ALPHA-2 ally pill
   // and the fighter level / LOD badge, docked under the radar.

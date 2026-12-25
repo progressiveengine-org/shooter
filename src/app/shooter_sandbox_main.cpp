@@ -53,6 +53,7 @@
 #include "gameplay/squad_and_tactical.hpp"
 #include "gameplay/tactical_movement.hpp"
 #include "gameplay/vertical_and_breach.hpp"
+#include "gameplay/wildlife_and_hunting.hpp"
 #include "input/actionmap.h"
 #include "net/bitstream.hpp"
 #include "net/client_interp.hpp"
@@ -67,6 +68,7 @@
 #include "render/combat_hud.hpp"
 #include "render/third_person_rig.hpp"
 #include "render/weapon_viewmodel.hpp"
+#include "render/wildlife_3d_renderer.hpp"
 #include "spatial/parkhaus_glb.hpp"
 #include "spatial/portal_culler.h"
 
@@ -604,6 +606,20 @@ struct SandboxApp {
   double mob_shockwave_vfx_cooldown_s = 0.0;
   /// Monotonic clock used to derive the mob damage-direction bearing.
   double mob_clock_s = 0.0;
+
+  // Step 18: natural forest wildlife, wind & scent stealth, tracking, hunting bag,
+  // venom, ghillie buffs and the wildlife codex.
+  /// Clean-room wildlife ecology / scent / tracking / harvest controller.
+  shooter::gameplay::WildlifeAndHuntingSystem wildlife_sys;
+  /// 3D animal rigs, pug-mark track meshes and carcass harvest rings.
+  shooter::render::Wildlife3DRenderer wildlife_renderer;
+  /// Latest wildlife fixed tick (damage, venom, wind, prompts, warnings).
+  shooter::gameplay::WildlifeTickOutput last_wildlife_tick{};
+  /// Optical-device wildlife scan cadence (binos / drone / optiwand).
+  double wildlife_scan_cooldown_s = 0.0;
+  /// Speed multiplier published by the Step-18 hunting bag, consumed by the input
+  /// builder so a heavy haul actually slows the operator down.
+  double wildlife_encumbrance_scale = 1.0;
 
   // Step-4/5 gameplay & ecosystem modules.
   fs::input::ActionMap action_map;
@@ -1252,6 +1268,8 @@ struct SandboxApp {
 
     // --- Step 16: mobs, dynamic lairs, boss phases, trophies & bestiary codex. ---
     setupStep16Mobs(spawn_pos, floor_ys);
+    // --- Step 18: natural forest wildlife, wind & scent, tracking, hunting. ---
+    setupStep18Wildlife(spawn_pos);
   }
 
   /**
@@ -1326,6 +1344,81 @@ struct SandboxApp {
     std::printf("[sh_sandbox] step16 mobs: lairs=%zu mobs=%zu trophies=%u\n",
                 mobs_sys.activeLairCount(), mobs_sys.aliveMobCount(),
                 mobs_sys.totalTrophyCount());
+  }
+
+  /**
+   * Step 18: seeds the natural forest wildlife layer for the active arena.
+   *
+   * On the open-world biome map the species arrive in their native Step-17
+   * biomes through `initForBiomeWorld`, which also installs the permanent Village
+   * safe-zone guard and the open Deep Rift exclusion footprint. Every other arena
+   * gets the compact three-species subset so a hunt is always reachable, plus the
+   * same spawn-pad safe-zone guard the mob layer uses. The 3D rig renderer is
+   * attached to the live scene in both cases.
+   */
+  void setupStep18Wildlife(const shooter::Vec3& spawn_pos) {
+    if (pe_scene.scene && !wildlife_renderer.isInitialized()) {
+      wildlife_renderer.init(pe_scene.scene);
+    }
+    if (is_biome_world_map) {
+      wildlife_sys.initForBiomeWorld(biome_world);
+    } else {
+      // Non-open-world arenas start clean and get a compact three-species subset.
+      // `clear()` wipes any animal, track and haul left by a previous arena, then the
+      // guard keeps the deer off the spawn pad.
+      wildlife_sys.clear();
+      wildlife_sys.setSafeZoneGuard(spawn_pos, 12.0);
+      wildlife_sys.initForCompactArena(spawn_pos);
+    }
+    // A steady opening breeze: the scent compass is live from the first frame and
+    // the species metadata is already populated, so the HUD never flashes empty.
+    wildlife_sys.setWind(-2.356194490192345, 3.2);
+    wildlife_scan_cooldown_s = 0.0;
+    wildlife_encumbrance_scale = 1.0;
+    last_wildlife_tick = shooter::gameplay::WildlifeTickOutput{};
+
+    // Clear every Step-18 HUD field so a stale hunt never survives an arena swap.
+    // `syncStep18Hud` then refills each one from the freshly seeded layer, and it
+    // owns the data-driven `wildlife_hud_active` gate (an empty layer stays off).
+    hud_state.wind_relative_angle_rad = 0.0;
+    hud_state.wind_speed_mps = 0.0;
+    hud_state.wind_compass_label.clear();
+    hud_state.wind_favorable_upwind = true;
+    hud_state.alive_wildlife_count = 0u;
+    hud_state.harvestable_carcass_count = 0u;
+    hud_state.hunting_bag_weight_kg = 0.0;
+    hud_state.hunting_bag_value_credits = 0u;
+    hud_state.hunting_trophies_carried = 0u;
+    hud_state.venom_intensity = 0.0;
+    hud_state.ghillie_buff_s = 0.0;
+    hud_state.hunting_prompt.clear();
+    hud_state.wildlife_warning_banner.clear();
+    hud_state.wildlife_codex_rows.clear();
+
+    if (wildlife_renderer.isInitialized()) {
+      wildlife_renderer.sync(wildlife_sys, hud_state.thermal_active, sim_time_s,
+                             0.016);
+    }
+
+    // Publish the live counters, wind compass and the eight codex rows up front so
+    // the eighth modal tab and the right-column strip are never blank on spawn.
+    syncStep18Hud();
+
+    char wildlife_buf[208];
+    std::snprintf(wildlife_buf, sizeof(wildlife_buf),
+                  "[STEP 18] WILDLIFE %zu | [E] FIELD DRESS / SELL HAUL | "
+                  "[9/0] SPOT | [H] CURE VENOM",
+                  wildlife_sys.aliveCount());
+    hud_state.pushKillFeed(wildlife_buf);
+    std::printf(
+        "[sh_sandbox] step18 wildlife: animals=%zu carcasses=%zu wind=%s\n",
+        wildlife_sys.aliveCount(), wildlife_sys.harvestableCarcassCount(),
+        wildlife_sys.windCompassLabel().c_str());
+    std::printf(
+        "[sh_sandbox] step18 rigs: animal=%zu track=%zu carcass=%zu\n",
+        wildlife_renderer.activeAnimalRigCount(),
+        wildlife_renderer.activeTrackMeshCount(),
+        wildlife_renderer.activeCarcassRingCount());
   }
 
   /**
@@ -1576,6 +1669,37 @@ struct SandboxApp {
         hud_state.pushKillFeed("[COUNTERMEASURE] ELITE AP ROUNDS LOADED (+30 RESERVE)");
         break;
       }
+      case shooter::gameplay::CraftOutputKind::HuntingRation: {
+        // Step 18: the venison / boar field ration heals +40 HP and fills the
+        // stamina bar outright, so a long stalk never ends on an empty tank.
+        if (shooter::CharacterProxyState* ch = findLocalCharacterMut()) {
+          ch->health = static_cast<float>(
+              std::min(100.0, static_cast<double>(ch->health) + 40.0 * amount));
+          if (ch->health > 0.0f) {
+            ch->alive = true;
+          }
+        }
+        local_stamina = 100.0f;
+        hud_state.pushKillFeed("[RATION] VENISON FIELD RATION +40 HP / STAMINA FULL");
+        play2dUiChime("hm_kill", 0.80);
+        break;
+      }
+      case shooter::gameplay::CraftOutputKind::GhillieWrap:
+        // Step 18: the pelt-and-silk ghillie wrap cuts visual and scent detection
+        // by 45 percent for 45 s, which is exactly one full stalk window.
+        wildlife_sys.applyGhillieBuff(45.0);
+        hud_state.ghillie_buff_s = wildlife_sys.ghillieRemainingS();
+        hud_state.pushKillFeed("[GHILLIE] PELT WRAP ON - DETECTION -45% FOR 45s");
+        play2dUiChime("hm_body", 0.72);
+        break;
+      case shooter::gameplay::CraftOutputKind::VenomAntidote:
+        // Step 18: the spider-gland antidote clears the venom load and holds a
+        // 20 s resistance window so a second ambush cannot stack straight back.
+        wildlife_sys.cureVenom(20.0);
+        hud_state.venom_intensity = wildlife_sys.venomIntensity();
+        hud_state.pushKillFeed("[ANTIDOTE] VENOM CLEARED - RESISTANCE 20s");
+        play2dUiChime("hm_kill", 0.82);
+        break;
       case shooter::gameplay::CraftOutputKind::AmmoAp:
       case shooter::gameplay::CraftOutputKind::AmmoTracer:
       default: {
@@ -1765,6 +1889,8 @@ struct SandboxApp {
         addCameraShake(0.72);
         // Step 16: the same charge also cooks every mob and mob lair in the blast.
         applyExplosionToMobs(det.position, det.radius_m, 120.0);
+        // Step 18: the blast harvest takes the wildlife in the same footprint.
+        applyExplosionToWildlife(det.position, det.radius_m, 120.0);
         std::string line = det.summary;
         if (!line.empty()) {
           hud_state.pushKillFeed(line);
@@ -2756,6 +2882,495 @@ struct SandboxApp {
     return mobs_sys.antiShockRemainingSec() > 0.0 ? 0.15 : 1.0;
   }
 
+  // --------------------------------------------------------------------------
+  // Step 18: natural forest wildlife, wind & scent stealth, tracking, hunting.
+  // --------------------------------------------------------------------------
+
+  /** True on the Village hub dome, where the butcher counter trades the haul. */
+  [[nodiscard]] bool insideVillageSafeZone(const shooter::Vec3& pos) const noexcept {
+    const shooter::Vec3 centre = oakridgeVillageCenter();
+    const double dx = pos.x - centre.x;
+    const double dz = pos.z - centre.z;
+    return (dx * dx + dz * dz) <= (24.0 * 24.0);
+  }
+
+  /**
+   * Step 18: sweeps one operator round through the live wildlife layer.
+   *
+   * The wildlife solver owns its own animal volumes, so this runs beside the
+   * Step-16 mob sweep. Vital neck / chest strikes raise the `Headshot` marker, a
+   * clean kill raises `Kill` with a brightly coloured kill-feed row, and a plain
+   * body hit raises `Body`. Fighter XP lands on the kill, and a suppressed or
+   * subsonic load also spooks far fewer animals than a full-power crack.
+   */
+  void applyLocalShotToWildlife(const shooter::Vec3& muzzle, const shooter::Vec3& dir) {
+    const double base_damage =
+        std::max(8.0, static_cast<double>(active_primary_spec.base_damage));
+    const bool subsonic = (ammo_type == shooter::gameplay::AmmoType::Subsonic);
+    // Every round is an acoustic event: a suppressed subsonic load spooks at well
+    // under half the radius of a full-power match round.
+    wildlife_sys.notifyGunshot(muzzle, active_loadout_mods.suppressed, subsonic);
+
+    const shooter::gameplay::WildlifeShotResult hit = wildlife_sys.applyBulletRay(
+        muzzle, dir, 220.0, base_damage, ammo_type);
+    if (!hit.hit) {
+      return;
+    }
+
+    if (hit.killed) {
+      hud_state.triggerHitMarker(shooter::render::HitMarkerKind::Kill, 0.34);
+      play2dUiChime("hm_kill", 0.92);
+      if (hit.vital_hit || hit.midair_kill) {
+        addCameraShake(0.10);
+      }
+    } else if (hit.vital_hit) {
+      hud_state.triggerHitMarker(shooter::render::HitMarkerKind::Headshot, 0.24);
+      play2dUiChime("hm_headshot", 0.86);
+    } else {
+      hud_state.triggerHitMarker(shooter::render::HitMarkerKind::Body, 0.20);
+      play2dUiChime("hm_body", 0.72);
+    }
+
+    // Visible meat spray right where the round landed, so a gut shot reads.
+    pe_scene.vfx.spawnImpact(hit.hit_point,
+                             shooter::Vec3{-dir.x, -dir.y, -dir.z},
+                             shooter::MaterialSurfaceId::SoftTissue);
+
+    if (hit.xp_awarded > 0u) {
+      (void)hideout_econ.profileMut().addXp(hit.xp_awarded);
+      syncStep13UiLists();
+    }
+
+    if (!hit.feedback_message.empty()) {
+      hud_state.pushKillFeed((hit.midair_kill ? "[HUNT] AIRBORNE " : "[HUNT] ") +
+                                 hit.feedback_message,
+                             hit.killed && hit.vital_hit);
+    }
+    if (hit.killed) {
+      addReplayMarker("hunt",
+                      std::string("HARVEST ") +
+                          shooter::gameplay::wildlifeKindName(hit.kind),
+                      2);
+    }
+    syncStep18Hud();
+  }
+
+  /**
+   * Step 18: applies one blast to the wildlife layer. Grenades, 40 mm HE, remote
+   * C4 and barrel chains all route through here so a demolition hunt scores the
+   * same kills the bullet path does, just with a `DAMAGED` pelt grade.
+   */
+  void applyExplosionToWildlife(const shooter::Vec3& center,
+                                double radius_m,
+                                double max_damage) {
+    const std::uint32_t kills =
+        wildlife_sys.applyExplosion(center, radius_m, max_damage);
+    if (kills == 0u) {
+      return;
+    }
+    hud_state.pushKillFeed("[HUNT] BLAST HARVEST x" + std::to_string(kills) +
+                           " - PELTS DAMAGED");
+    play2dUiChime("hm_kill", 0.84);
+    syncStep18Hud();
+  }
+
+  /**
+   * Step 18: periodic optic sweep through the binocular / thermal lens (9), the FPV
+   * drone (0) or the Optiwand (U). Every species inside the cone is tagged for
+   * 20 s so the radar paints it and the codex flips to `SCANNED`.
+   */
+  void stepWildlifeOpticalScan(double dt_s) {
+    wildlife_scan_cooldown_s =
+        std::max(0.0, wildlife_scan_cooldown_s - std::max(0.0, dt_s));
+    const bool scanning = hud_state.binoculars_active || gadgets.drone().active ||
+                          hud_state.optiwand_active;
+    if (!scanning || wildlife_scan_cooldown_s > 0.0) {
+      return;
+    }
+    // Two sweeps per second is plenty: the tag lasts 20 s and the cone is wide.
+    wildlife_scan_cooldown_s = 0.5;
+
+    const shooter::Vec3 player = getLocalPlayerPos();
+    shooter::Vec3 eye{player.x, player.y + 1.62, player.z};
+    if (gadgets.drone().active) {
+      const shooter::gameplay::FpvReconDrone& drone = gadgets.drone();
+      eye = shooter::Vec3{drone.position.x, drone.position.y, drone.position.z};
+    }
+    const shooter::Vec3 look = shooter::lookDirection(
+        static_cast<double>(yaw_rad), static_cast<double>(pitch_rad));
+
+    std::string label;
+    const std::uint32_t spotted =
+        wildlife_sys.spotWildlifeWithOptics(eye, look, 120.0, 0.55, &label);
+    if (spotted == 0u) {
+      return;
+    }
+    hud_state.pushKillFeed("[HUNT] SPOTTED " + label);
+    play2dUiChime("hm_body", 0.66);
+    syncStep18Hud();
+  }
+
+  /**
+   * Step 18 per-frame driver: advances every animal brain (herd panic, pack
+   * flanks, charge telegraphs, bear rear-up, bird flight, spider ambush), applies
+   * the venom damage over time and the knockback impulse, keeps the wind aligned
+   * with the Step-17 seasons, re-syncs the animal rigs / track meshes / carcass
+   * rings, and mirrors the whole hunting layer onto the HUD.
+   */
+  void stepStep18Wildlife(double dt_s) {
+    const double scaled_dt = std::max(0.0, dt_s);
+    if (!(scaled_dt > 0.0)) {
+      return;
+    }
+    const shooter::Vec3 player_pos = getLocalPlayerPos();
+    const shooter::Vec3 look = shooter::lookDirection(
+        static_cast<double>(yaw_rad), static_cast<double>(pitch_rad));
+    const bool player_alive = !hud_state.player_dead && !hud_state.player_downed;
+    const shooter::CharacterProxyState* ch = findLocalCharacterMut();
+    const bool crouched =
+        ch != nullptr && (ch->stance == shooter::Stance::Crouching ||
+                          ch->stance == shooter::Stance::Prone ||
+                          hud_state.prone_active);
+    // Noise: a sprinting operator is loud enough to carry 40 m across the meadow,
+    // while a motionless hunter barely registers against the ambient wind.
+    double noise = 0.35;
+    if (ch != nullptr) {
+      const double horiz_speed = std::hypot(ch->velocity.x, ch->velocity.z);
+      noise = std::clamp(horiz_speed / 7.0, 0.0, 1.0) * 0.85 + 0.15;
+      if (recent_shot_timer_s > 0.0) {
+        noise = std::min(1.5, noise + 0.25);
+      }
+    }
+    if (crouched) {
+      noise *= 0.65;
+    }
+
+    // The wind swings with the season so the scent compass is a live instrument
+    // and never a frozen constant: winter blows colder and harder out of the north.
+    const shooter::gameplay::SeasonKind season = biome_world.season();
+    double wind_yaw = -2.356194490192345;
+    double wind_speed = 3.2;
+    switch (season) {
+      case shooter::gameplay::SeasonKind::Summer:
+        wind_yaw = -0.7853981633974483;
+        wind_speed = 2.6;
+        break;
+      case shooter::gameplay::SeasonKind::Autumn:
+        wind_yaw = 2.356194490192345;
+        wind_speed = 4.4;
+        break;
+      case shooter::gameplay::SeasonKind::Winter:
+        wind_yaw = 3.14159265358979323846;
+        wind_speed = 5.6;
+        break;
+      case shooter::gameplay::SeasonKind::Spring:
+      default:
+        break;
+    }
+    wildlife_sys.setWind(wind_yaw, wind_speed);
+
+    const shooter::gameplay::BiomeSample* biome_sample = nullptr;
+    shooter::gameplay::BiomeSample sample{};
+    if (is_biome_world_map) {
+      sample = biome_world.sampleAt(player_pos);
+      biome_sample = &sample;
+    }
+
+    last_wildlife_tick = wildlife_sys.step(scaled_dt, player_pos, look, player_alive,
+                                           crouched, noise, season, biome_sample);
+    const bool immune = dev_state.god_mode || hud_state.in_safe_zone ||
+                        insideVillageSafeZone(player_pos);
+
+    // --- Incoming animal damage: charges, mauls, bites and venom over time. ---
+    // `player_damage` is the authoritative total and already folds in the venom
+    // damage-over-time channel; `venom_damage` is read separately so the toxin
+    // bypasses the plate carrier while a boar tusk or bear paw does not.
+    if (last_wildlife_tick.player_damage > 0.0 && player_alive && !immune) {
+      if (shooter::CharacterProxyState* local = findLocalCharacterMut()) {
+        const double venom_dot =
+            std::clamp(last_wildlife_tick.venom_damage, 0.0,
+                       last_wildlife_tick.player_damage);
+        const double physical =
+            std::max(0.0, last_wildlife_tick.player_damage - venom_dot);
+        // Soft tissue hits are absorbed by the plate carrier first, exactly like
+        // every other physical damage channel on the local operator.
+        const double armor_absorb = std::min<double>(local->armor, physical * 0.55);
+        local->armor = static_cast<float>(std::max(0.0, local->armor - armor_absorb));
+        const double hp_dmg = physical - armor_absorb + venom_dot;
+        const double new_health =
+            std::max(0.0, static_cast<double>(local->health) - hp_dmg);
+        local->health = static_cast<float>(new_health);
+        if (!(new_health > 0.0)) {
+          local->alive = false;
+        }
+        // Damage direction: the nearest live aggressor gives the bearing.
+        const double sy = std::sin(static_cast<double>(yaw_rad));
+        const double cy = std::cos(static_cast<double>(yaw_rad));
+        double bearing = 0.0;
+        double nearest = 1.0e9;
+        for (const shooter::gameplay::WildlifeInstance& animal :
+             wildlife_sys.animals()) {
+          if (!animal.alive) {
+            continue;
+          }
+          const shooter::Vec3 delta = animal.position - player_pos;
+          const double dist = std::hypot(delta.x, delta.z);
+          if (dist < nearest && dist > 1.0e-4) {
+            nearest = dist;
+            bearing = std::atan2(delta.x * cy + delta.z * -sy,
+                                 delta.x * -sy + delta.z * -cy);
+          }
+        }
+        hud_state.addDamageDirection(bearing,
+                                     std::clamp(hp_dmg / 45.0, 0.30, 1.0));
+      }
+      addCameraShake(std::clamp(last_wildlife_tick.player_damage / 60.0, 0.10, 0.55));
+    }
+    if (last_wildlife_tick.venom_applied) {
+      play2dUiChime("hm_armor", 0.66);
+    }
+
+    // --- Charge / maul knockback rides in as an instant velocity impulse. ---
+    if (shooter::lengthSq(last_wildlife_tick.knockback_impulse) > 1.0e-4) {
+      if (shooter::CharacterProxyState* local = findLocalCharacterMut()) {
+        local->velocity.x += last_wildlife_tick.knockback_impulse.x;
+        local->velocity.z += last_wildlife_tick.knockback_impulse.z;
+        if (last_wildlife_tick.knockback_impulse.y > 0.0) {
+          local->velocity.y += last_wildlife_tick.knockback_impulse.y;
+          local->grounded = false;
+        }
+      }
+    }
+
+    // --- Hunting bag encumbrance throttles the live movement wish vector. ---
+    // `buildInputCommand` multiplies both sticks by this scale, so a 30 kg haul
+    // really does walk the operator down to 80 percent of the base speed.
+    wildlife_encumbrance_scale =
+        std::clamp(last_wildlife_tick.encumbrance_speed_scale, 0.5, 1.0);
+
+    for (const std::string& line : last_wildlife_tick.log_messages) {
+      hud_state.pushKillFeed(line);
+    }
+
+    stepWildlifeOpticalScan(scaled_dt);
+
+    // --- Mirror the whole wildlife layer into the 3D renderer. ---
+    if (wildlife_renderer.isInitialized()) {
+      wildlife_renderer.sync(wildlife_sys, hud_state.thermal_active, sim_time_s,
+                             scaled_dt);
+    }
+
+    syncStep18Hud();
+  }
+
+  /**
+   * Step 18 `[E]` routing: the Village butcher buys the whole haul when the
+   * operator stands inside the hub dome, otherwise the nearest carcass is field
+   * dressed. Returns true when the hunting layer consumed the interaction.
+   */
+  bool tryWildlifeInteractAction(const shooter::Vec3& player_pos) {
+    // Village first: the butcher counter always outranks a carcass underfoot, but
+    // only takes the `[E]` tap while there is actually a haul to trade, so the
+    // hub NPCs underneath stay reachable.
+    const shooter::gameplay::HuntingBag& bag = wildlife_sys.bag();
+    if (is_biome_world_map && insideVillageSafeZone(player_pos) &&
+        !bag.items.empty()) {
+      std::uint32_t xp = 0u;
+      std::string log;
+      const std::uint32_t earned =
+          wildlife_sys.sellHuntingHaulAtVillage(wallet_credits, &xp, &log);
+      if (earned > 0u) {
+        (void)hideout_econ.profileMut().addXp(xp);
+        syncStep13UiLists();
+        hud_state.pushKillFeed(log);
+        play2dUiChime("hm_kill", 0.94);
+        addReplayMarker("hunt", "HUNTING HAUL SOLD", 2);
+      } else {
+        hud_state.pushKillFeed(log.empty() ? "[BUTCHER] EMPTY BAG" : log);
+        play2dUiChime("hm_body", 0.42);
+      }
+      syncStep18Hud();
+      return true;
+    }
+
+    if (last_wildlife_tick.nearest_carcass_id == 0u) {
+      return false;
+    }
+    const shooter::gameplay::WildlifeFieldDressResult dressed =
+        wildlife_sys.fieldDressNearestCarcass(player_pos);
+    if (!dressed.success) {
+      return false;
+    }
+    hud_state.pushKillFeed("[HUNT] " + dressed.feedback_message);
+    if (dressed.venom_glands_gained > 0u) {
+      hud_state.pushKillFeed("[HUNT] VENOM GLANDS +" +
+                             std::to_string(dressed.venom_glands_gained) +
+                             " - CRAFT AN ANTIDOTE");
+    }
+    (void)hideout_econ.profileMut().addXp(15u);
+    syncStep13UiLists();
+    play2dUiChime("hm_body", 0.82);
+    syncStep18Hud();
+    return true;
+  }
+
+  /** `[H]`: clears the spider venom load when the operator is actually poisoned. */
+  bool cureWildlifeVenomAction() {
+    if (wildlife_sys.venomIntensity() <= 0.01) {
+      return false;
+    }
+    wildlife_sys.cureVenom(12.0);
+    hud_state.venom_intensity = wildlife_sys.venomIntensity();
+    hud_state.pushKillFeed("[MEDKIT] VENOM CLEARED - RESISTANCE 12s");
+    play2dUiChime("hm_kill", 0.80);
+    syncStep18Hud();
+    return true;
+  }
+
+  /** Mirrors every Step-18 `CombatHudState` field from the live wildlife layer. */
+  void syncStep18Hud() {
+    const auto& tick = last_wildlife_tick;
+    const auto& bag = wildlife_sys.bag();
+
+    // The strip is data-driven: it only claims HUD band width while the layer
+    // actually holds an animal, so an empty arena keeps every pre-Step-18 layout.
+    hud_state.wildlife_hud_active = !wildlife_sys.animals().empty();
+    hud_state.alive_wildlife_count = wildlife_sys.aliveCount();
+    hud_state.harvestable_carcass_count = wildlife_sys.harvestableCarcassCount();
+
+    // Wind telemetry: the arrow is the wind blow direction inside the player's
+    // own yaw frame, so 0 rad reads as a tailwind and pi as a headwind.
+    const shooter::Vec3 wind = shooter::normalized(tick.wind_dir_xz, {1.0, 0.0, 0.0});
+    const double sy = std::sin(static_cast<double>(yaw_rad));
+    const double cy = std::cos(static_cast<double>(yaw_rad));
+    const double right_c = wind.x * cy + wind.z * -sy;
+    const double fwd_c = wind.x * -sy + wind.z * -cy;
+    hud_state.wind_relative_angle_rad = std::atan2(right_c, fwd_c);
+    hud_state.wind_speed_mps = std::max(0.0, tick.wind_speed_mps);
+    char wind_buf[48];
+    const std::string compass = tick.wind_compass_label.empty()
+                                    ? wildlife_sys.windCompassLabel()
+                                    : tick.wind_compass_label;
+    std::snprintf(wind_buf, sizeof(wind_buf), "%s %.1fm/s", compass.c_str(),
+                  hud_state.wind_speed_mps);
+    hud_state.wind_compass_label = wind_buf;
+    hud_state.wind_favorable_upwind = tick.wind_favorable_upwind;
+
+    hud_state.hunting_bag_weight_kg = std::max(0.0, bag.total_weight_kg);
+    hud_state.hunting_bag_value_credits = bag.total_value_credits;
+    hud_state.hunting_trophies_carried = static_cast<std::uint32_t>(bag.items.size());
+    hud_state.venom_intensity = std::clamp(wildlife_sys.venomIntensity(), 0.0, 1.0);
+    hud_state.ghillie_buff_s = std::max(0.0, wildlife_sys.ghillieRemainingS());
+    hud_state.wildlife_warning_banner = tick.warning_banner;
+
+    // Prompt: the butcher counter wins inside the hub dome, otherwise the field
+    // dress chip mirrors the solver's own carcass read-out.
+    const shooter::Vec3 player_pos = getLocalPlayerPos();
+    if (is_biome_world_map && insideVillageSafeZone(player_pos) &&
+        !bag.items.empty()) {
+      hud_state.hunting_prompt =
+          "[E] SELL HUNTING HAUL (" +
+          std::to_string(static_cast<unsigned>(bag.items.size())) + " / " +
+          std::to_string(static_cast<unsigned>(bag.total_value_credits)) + "cr)";
+    } else if (hud_state.harvestable_carcass_count > 0u &&
+               tick.nearest_carcass_id != 0u) {
+      // The solver emits `PRESS [F] FIELD-DRESS ...`; the game binds `[E]`, so the
+      // prefix is rewritten rather than duplicated.
+      std::string prompt = tick.field_dress_prompt;
+      const std::string from = "PRESS [F]";
+      const std::string to = "[E]";
+      const std::size_t at = prompt.find(from);
+      if (at != std::string::npos) {
+        prompt.replace(at, from.size(), to);
+      }
+      hud_state.hunting_prompt = prompt;
+    } else {
+      hud_state.hunting_prompt.clear();
+    }
+
+    // Wildlife codex rows: one per species, ready for the eighth modal tab.
+    const auto& entries = wildlife_sys.codex();
+    hud_state.wildlife_codex_rows.clear();
+    hud_state.wildlife_codex_rows.reserve(entries.size());
+    for (const shooter::gameplay::WildlifeCodexEntry& src : entries) {
+      shooter::render::HudBestiaryRow row{};
+      row.name = src.name.empty()
+                     ? std::string(shooter::gameplay::wildlifeKindName(src.kind))
+                     : src.name;
+      row.ability_summary =
+          src.behavior_summary.empty()
+              ? std::string(shooter::gameplay::wildlifeRoleTag(src.kind))
+              : src.behavior_summary;
+      row.weakpoint_hint = src.hunting_hint;
+      row.counterplay_hint =
+          std::string(shooter::gameplay::wildlifeHabitatHint(src.kind));
+      row.trophy_name =
+          src.trophy_name.empty()
+              ? std::string(shooter::gameplay::wildlifeTrophyName(src.kind))
+              : src.trophy_name;
+      row.trophy_credits =
+          src.base_credits > 0u
+              ? src.base_credits
+              : shooter::gameplay::wildlifeBaseTrophyCredits(src.kind);
+      row.kills = src.kills;
+      row.trophy_count = static_cast<std::uint16_t>(
+          std::min<std::uint32_t>(src.harvests, 0xFFFFu));
+      row.discovered = src.discovered;
+      row.scanned = src.spotted;
+      hud_state.wildlife_codex_rows.push_back(std::move(row));
+    }
+  }
+
+  /**
+   * Step 18: pushes every animal the optic tagged (or any predator actively
+   * charging) onto the circular radar with a player-yaw relative offset. The
+   * `forward_x` / `right_x` pair comes from the caller's already-built frame so
+   * the wildlife blips share the exact axes of every other blip.
+   */
+  void pushWildlifeRadarBlips(const shooter::Vec3& local_pos,
+                              double forward_x,
+                              double forward_z,
+                              double right_x,
+                              double right_z) {
+    auto pushBlip = [&](const shooter::Vec3& world_pos,
+                        shooter::render::RadarBlipKind kind,
+                        std::string tag) {
+      const shooter::Vec3 delta = world_pos - local_pos;
+      shooter::render::HudRadarBlip blip{};
+      blip.rel_forward_m = delta.x * forward_x + delta.z * forward_z;
+      blip.rel_right_m = delta.x * right_x + delta.z * right_z;
+      blip.kind = kind;
+      blip.tag = std::move(tag);
+      hud_state.radar_blips.push_back(std::move(blip));
+    };
+    for (const shooter::gameplay::WildlifeInstance& animal : wildlife_sys.animals()) {
+      if (!animal.alive) {
+        // Harvestable carcasses are the whole point of the hunting loop, so they
+        // always paint once they are within radar range.
+        if (animal.carcass_harvestable &&
+            shooter::distance(animal.position, local_pos) <= hud_state.radar_range_m) {
+          pushBlip(animal.position, shooter::render::RadarBlipKind::Carcass,
+                   std::string(shooter::gameplay::wildlifeKindName(animal.kind)) +
+                       " CARCASS");
+        }
+        continue;
+      }
+      const bool tagged = animal.spotted_s > 0.0;
+      const bool charging =
+          animal.state == shooter::gameplay::WildlifeState::Charge ||
+          animal.state == shooter::gameplay::WildlifeState::WindupCharge ||
+          animal.state == shooter::gameplay::WildlifeState::ThreatDisplay;
+      if (!tagged && !charging) {
+        continue;
+      }
+      if (shooter::distance(animal.position, local_pos) > hud_state.radar_range_m) {
+        continue;
+      }
+      pushBlip(animal.position, shooter::render::RadarBlipKind::Wildlife,
+               std::string(shooter::gameplay::wildlifeKindName(animal.kind)));
+    }
+  }
+
   /**
    * Step 13 per-frame driver: steps the gadgets (tripwire triggers, drone
    * battery), the allied squadmate (order follow / revive), the market price
@@ -2795,6 +3410,7 @@ struct SandboxApp {
          gadget_out.detonations) {
       pe_scene.vfx.spawnExplosion(det.position, det.radius_m);
       applyExplosionToMobs(det.position, det.radius_m, 120.0);
+      applyExplosionToWildlife(det.position, det.radius_m, 120.0);
       if (!det.summary.empty()) {
         hud_state.pushKillFeed(det.summary);
       }
@@ -3751,6 +4367,53 @@ struct SandboxApp {
         hud_state.pushKillFeed(std::string("[EDITOR] RIFT BOSS LAIR #") +
                                std::to_string(lair_id) +
                                " - 2.5x HP GRAV-BEHEMOTH RAID NEST");
+        break;
+      }
+      // Step 18: two wildlife authoring brushes. A prey zone seeds a grazer pair plus
+      // a ground bird so a hunt starts immediately; a predator den seeds a flanking
+      // wolf pair plus a boar that roots the undergrowth around the den.
+      case shooter::gameplay::ScenarioPropKind::WildlifePreyZone: {
+        const std::uint32_t deer_id =
+            wildlife_sys.spawnAnimal(shooter::gameplay::WildlifeKind::RoeDeer,
+                                     pos + shooter::Vec3{1.6, 0.0, -1.2});
+        const std::uint32_t bird_id =
+            wildlife_sys.spawnAnimal(shooter::gameplay::WildlifeKind::Capercaillie,
+                                     pos + shooter::Vec3{-1.8, 0.0, 1.4});
+        pe_scene.mob_renderer.spawnShockwaveRing(pos, 6.0, 0x86efacu, 0.9);
+        char prey_buf[176];
+        std::snprintf(prey_buf, sizeof(prey_buf),
+                      "[EDITOR] PREY ZONE - ROE DEER #%u + CAPERCAILLIE #%u",
+                      static_cast<unsigned>(deer_id),
+                      static_cast<unsigned>(bird_id));
+        hud_state.pushKillFeed(prey_buf);
+        if (wildlife_renderer.isInitialized()) {
+          wildlife_renderer.sync(wildlife_sys, hud_state.thermal_active, sim_time_s,
+                                 0.016);
+        }
+        syncStep18Hud();
+        break;
+      }
+      case shooter::gameplay::ScenarioPropKind::WildlifePredatorDen: {
+        const std::uint32_t pack_id =
+            wildlife_sys.spawnPack(shooter::gameplay::WildlifeKind::Wolf, pos, 2u);
+        const std::uint32_t boar_id =
+            wildlife_sys.spawnAnimal(shooter::gameplay::WildlifeKind::WildBoar,
+                                     pos + shooter::Vec3{4.2, 0.0, -3.6});
+        pe_scene.mob_renderer.spawnShockwaveRing(pos, 9.0, 0xf59e0bu, 0.9);
+        char den_buf[176];
+        std::snprintf(den_buf, sizeof(den_buf),
+                      "[EDITOR] PREDATOR DEN - WOLVES #%u + BOAR #%u",
+                      static_cast<unsigned>(pack_id),
+                      static_cast<unsigned>(boar_id));
+        hud_state.pushKillFeed(den_buf);
+        if (wildlife_renderer.isInitialized()) {
+          wildlife_renderer.sync(wildlife_sys, hud_state.thermal_active, sim_time_s,
+                                 0.016);
+        }
+        syncStep18Hud();
+        // The den banner is published AFTER the HUD mirror so the live tick's own
+        // warning field cannot blank it on the very same frame.
+        hud_state.wildlife_warning_banner = "[! PREDATOR DEN ! WOLF PACK FLANKS]";
         break;
       }
       case shooter::gameplay::ScenarioPropKind::BotSpawn:
@@ -6102,9 +6765,14 @@ struct SandboxApp {
               (emulated_rtt_ms == 0) ? 50 : (emulated_rtt_ms == 50 ? 150 : 0);
           configureNetworkLatency(next_rtt);
         } else if (code == "KeyH") {
-          show_hitboxes = !show_hitboxes;
-          hud_state.pushKillFeed(show_hitboxes ? "[DEBUG] NAVMESH & HITBOXES: ON"
-                                               : "[DEBUG] NAVMESH & HITBOXES: OFF");
+          // Step 18: while spider venom is live, `[H]` spends the medkit on the
+          // antidote shot and clears the venom load (12 s resistance). Otherwise it
+          // keeps its original navmesh / hitbox debug toggle.
+          if (!cureWildlifeVenomAction()) {
+            show_hitboxes = !show_hitboxes;
+            hud_state.pushKillFeed(show_hitboxes ? "[DEBUG] NAVMESH & HITBOXES: ON"
+                                                 : "[DEBUG] NAVMESH & HITBOXES: OFF");
+          }
         } else if (code == "KeyJ") {
           toggleLaser();
         } else if (code == "KeyT") {
@@ -6447,6 +7115,14 @@ struct SandboxApp {
     cmd.pitch_rad = static_cast<float>(std::clamp(
         static_cast<double>(pitch_rad) + zeroing_pitch_offset_rad, -1.45, 1.45));
     cmd.client_rtt_ms = emulated_rtt_ms;
+
+    // Step 18: a heavy hunting haul drags every step, so the wish sticks are scaled
+    // by the live bag encumbrance before the solver ever sees them.
+    const double carry_scale = std::clamp(wildlife_encumbrance_scale, 0.5, 1.0);
+    if (carry_scale < 0.999) {
+      cmd.move_forward *= static_cast<float>(carry_scale);
+      cmd.move_right *= static_cast<float>(carry_scale);
+    }
 
     if (hud_state.inventory_open || hud_state.player_dead || hud_state.player_downed ||
         hud_state.lobby_scoreboard_open) {
@@ -6846,6 +7522,14 @@ struct SandboxApp {
       notifyQuestProgress(shooter::gameplay::QuestObjectiveKind::SearchCrates, 1u);
       hud_state.pushKillFeed("LOOT: SEARCHED " + crate_lbl);
       play2dUiChime("hm_body", 0.65);
+      return;
+    }
+
+    // Step 18: the Village butcher buys the whole hunting haul, and anywhere else
+    // a carcass in reach is field dressed. It sits below the door / NPC / crate
+    // lanes so a hub conversation is never stolen by a dead deer, but above the
+    // generic ground loot so a fresh kill cannot be walked past.
+    if (tryWildlifeInteractAction(player_pos)) {
       return;
     }
 
@@ -7550,6 +8234,9 @@ struct SandboxApp {
         applyLocalShotToMobs(shot.muzzle_pos, shot.dir);
         // Step 17: the same operator round sweeps EMP transformers and SporePods.
         applyBiomeBulletDamage(shot.muzzle_pos, shot.dir);
+        // Step 18: and the same round sweeps the live wildlife, spooking the
+        // nearby herd with that load's own acoustic radius.
+        applyLocalShotToWildlife(shot.muzzle_pos, shot.dir);
         // Step 12: EVERY operator round sweeps the security hardware, so a burst
         // never lets a camera or turret escape the hit registration.
         forwardLocalShotToSecurity(shot.muzzle_pos, shot.dir);
@@ -7570,6 +8257,7 @@ struct SandboxApp {
                gadget_hit.detonations) {
             pe_scene.vfx.spawnExplosion(det.position, det.radius_m);
             applyExplosionToMobs(det.position, det.radius_m, 120.0);
+            applyExplosionToWildlife(det.position, det.radius_m, 120.0);
             addReplayMarker("tripwire", det.summary, 2);
           }
         }
@@ -7610,6 +8298,7 @@ struct SandboxApp {
     for (const shooter::combat::GrenadeDetonationEvent& det :
          server.lastTickDetonations()) {
       applyExplosionToMobs(det.position, det.blast_radius_m, det.max_damage);
+      applyExplosionToWildlife(det.position, det.blast_radius_m, det.max_damage);
     }
     total_detonations += server.lastTickDetonations().size();
 
@@ -8660,6 +9349,8 @@ struct SandboxApp {
       // Step 17: biome footprints share the exact same player-yaw frame as every
       // radar blip above, so the minimap zones and blips stay consistent.
       syncBiomeHudState(ch.position, fwd.x, fwd.z, right.x, right.z);
+      // Step 18: optic-tagged animals and harvestable carcasses ride the same frame.
+      pushWildlifeRadarBlips(ch.position, fwd.x, fwd.z, right.x, right.z);
     }
 
     // Squad party frame.
@@ -8745,6 +9436,10 @@ struct SandboxApp {
     // Step 16: mob / lair / trophy telemetry, boss phase, telegraph banner, psy /
     // EMP / acid screen effects, and the seven-row bestiary codex mirror.
     syncStep16Hud();
+
+    // Step 18: wind & scent compass, wildlife / carcass counters, hunting bag,
+    // venom load, ghillie badge, hunting prompt, threat banner and codex rows.
+    syncStep18Hud();
 
     // Step 13: gadget charges, replay transport, squad contract / killhouse
     // telemetry, the fighter profile, and the LOD streaming counters.
@@ -8926,6 +9621,8 @@ struct SandboxApp {
     // Step 17: biome sampling, Arcane portal teleports and Rift / spore exposure.
     stepStep17Biomes(dt_s);
     stepEditorArcanePortals(dt_s);
+    // Step 18: wildlife brains, wind & scent, venom, hunting bag, animal rigs.
+    stepStep18Wildlife(dt_s);
     const bool has_magnified_optic =
         std::find(inventory.primary_attachments.begin(),
                   inventory.primary_attachments.end(),

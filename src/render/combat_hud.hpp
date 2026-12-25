@@ -53,6 +53,10 @@ enum class RadarBlipKind : std::uint8_t {
   Extraction = 3,
   Loot = 4,
   Ping = 5,
+  // Step 18: natural forest wildlife spotted with binoculars, and harvestable
+  // carcasses waiting for a field-dress.
+  Wildlife = 6,
+  Carcass = 7,
 };
 
 struct HudRadarBlip {
@@ -524,6 +528,23 @@ struct CombatHudState {
   std::string biome_warning_banner;
   std::vector<HudBiomeZoneMarker> biome_radar_zones;
 
+  // Step 18: Natural Forest Wildlife, Wind/Scent Compass, Hunting Bag, Venom & Wildlife Codex.
+  bool wildlife_hud_active = false;
+  double wind_relative_angle_rad = 0.0;  // wind blow direction relative to player look forward (0=tail/downwind, pi=head/upwind)
+  double wind_speed_mps = 0.0;
+  std::string wind_compass_label;        // e.g. "NE 3.6m/s"
+  bool wind_favorable_upwind = true;
+  std::size_t alive_wildlife_count = 0;
+  std::size_t harvestable_carcass_count = 0;
+  double hunting_bag_weight_kg = 0.0;
+  std::uint32_t hunting_bag_value_credits = 0;
+  std::uint32_t hunting_trophies_carried = 0;
+  double venom_intensity = 0.0;          // [0..1] green spider-venom edge vignette
+  double ghillie_buff_s = 0.0;           // >0 shows green GHILLIE stealth badge
+  std::string hunting_prompt;            // e.g. "[E] FIELD DRESS ROE DEER (PRISTINE)" or "[E] SELL HUNTING HAUL"
+  std::string wildlife_warning_banner;   // e.g. "[! BEAR THREAT DISPLAY ! BACK OFF]"
+  std::vector<HudBestiaryRow> wildlife_codex_rows;
+
   HitMarkerKind hit_marker = HitMarkerKind::None;
   double hit_marker_timer_s = 0.0;
   std::vector<DamageIndicator> damage_indicators;
@@ -541,6 +562,14 @@ struct CombatHudState {
  * `biome_hud_active` is false, so every pre-Step-17 layout is unaffected.
  */
 [[nodiscard]] double biomeHudPillReserve(const CombatHudState& state) noexcept;
+
+/**
+ * Vertical space (px) the Step-18 compact wind & hunting strip occupies in the
+ * right HUD column, immediately beneath the Step-17 biome pill. It is exactly
+ * `0.0` whenever `wildlife_hud_active` is false, so every pre-Step-18 layout is
+ * byte-for-byte unaffected and the right-column widgets below never overlap.
+ */
+[[nodiscard]] double wildlifeHudPillReserve(const CombatHudState& state) noexcept;
 
 /**
  * Vector combat HUD drawn via Progressive Engine's `fs::Canvas` / `fs::Ctx2D`

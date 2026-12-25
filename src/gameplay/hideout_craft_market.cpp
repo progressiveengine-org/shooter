@@ -132,7 +132,7 @@ std::string moduleBonusSummary(HideoutModuleKind kind, std::uint8_t level) {
 
 std::vector<CraftRecipe> makeRecipes() {
   std::vector<CraftRecipe> out;
-  out.reserve(9u);
+  out.reserve(12u);
 
   CraftRecipe recipe{};
   recipe.recipe_id = 1u;
@@ -240,6 +240,45 @@ std::vector<CraftRecipe> makeRecipes() {
   recipe.credits_fee = 60u;
   recipe.min_workbench_level = 1u;
   recipe.output_qty = 30u;
+  out.push_back(recipe);
+
+  // Step 18: three field-crafting recipes that turn a forest hunt into
+  // consumables, so the hunting loop pays for itself from the first raid. All
+  // three sit at Tier 0 / Tier 1 with tiny part costs on purpose.
+  recipe = CraftRecipe{};
+  recipe.recipe_id = 10u;
+  recipe.output_kind = CraftOutputKind::HuntingRation;
+  recipe.label = "CRAFT VENISON FIELD RATION";
+  recipe.icon_key = "medical_box";
+  recipe.scrap_cost = 1u;
+  recipe.electronics_cost = 0u;
+  recipe.credits_fee = 20u;
+  recipe.min_workbench_level = 0u;
+  recipe.output_qty = 1u;
+  out.push_back(recipe);
+
+  recipe = CraftRecipe{};
+  recipe.recipe_id = 11u;
+  recipe.output_kind = CraftOutputKind::GhillieWrap;
+  recipe.label = "CRAFT GHILLIE STEALTH WRAP";
+  recipe.icon_key = "suppressor";
+  recipe.scrap_cost = 2u;
+  recipe.electronics_cost = 1u;
+  recipe.credits_fee = 45u;
+  recipe.min_workbench_level = 1u;
+  recipe.output_qty = 1u;
+  out.push_back(recipe);
+
+  recipe = CraftRecipe{};
+  recipe.recipe_id = 12u;
+  recipe.output_kind = CraftOutputKind::VenomAntidote;
+  recipe.label = "CRAFT VENOM ANTIDOTE";
+  recipe.icon_key = "medkit";
+  recipe.scrap_cost = 1u;
+  recipe.electronics_cost = 1u;
+  recipe.credits_fee = 30u;
+  recipe.min_workbench_level = 0u;
+  recipe.output_qty = 1u;
   out.push_back(recipe);
 
   return out;

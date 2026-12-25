@@ -77,6 +77,10 @@ enum class CraftOutputKind : std::uint8_t {
   PsyBlocker = 6,
   AntiShock = 7,
   EliteApRounds = 8,
+  // Step 18: field-crafting recipes harvested from the natural forest wildlife.
+  HuntingRation = 9,   // Venison / boar field ration: health + stamina boost.
+  GhillieWrap = 10,    // Forest pelt and silk ghillie wrap: 45 s stealth buff.
+  VenomAntidote = 11,  // Spider-gland venom antidote: cure + 20 s resistance.
 };
 
 struct CraftRecipe {

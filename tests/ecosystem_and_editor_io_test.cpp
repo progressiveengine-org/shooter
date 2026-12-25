@@ -4,6 +4,7 @@
 // the three new security/turret/airdrop brushes, the 20-joint weapon mount bridge,
 // and the ecosystem link status contract shared with sibling repositories.
 // Step-16 extends the brush palette to 18 kinds (mob lair / phantom / kinetic-psy / behemoth).
+// Step-17 adds four biome brushes; Step-18 adds wildlife prey zones and predator dens (24 kinds).
 
 #include <array>
 #include <cassert>
@@ -40,7 +41,7 @@ bool isFiniteVec(const Vec3& v) {
 }
 
 // ---------------------------------------------------------------------------
-// Scenario map editor: all 18 prop kinds, brush cycling, readable names.
+// Scenario map editor: all 24 prop kinds, brush cycling, readable names.
 // ---------------------------------------------------------------------------
 
 void testAllEighteenPropKindsAndBrushCycle() {
@@ -72,18 +73,22 @@ void testAllEighteenPropKindsAndBrushCycle() {
   assert(std::string(scenarioPropKindName(ScenarioPropKind::EmpTransformer)) == "EMP TRANSFORMER");
   assert(std::string(scenarioPropKindName(ScenarioPropKind::ArcanePortal)) == "ARCANE PORTAL");
   assert(std::string(scenarioPropKindName(ScenarioPropKind::RiftBossLair)) == "RIFT BOSS LAIR");
+  assert(std::string(scenarioPropKindName(ScenarioPropKind::WildlifePreyZone)) ==
+         "WILDLIFE PREY ZONE");
+  assert(std::string(scenarioPropKindName(ScenarioPropKind::WildlifePredatorDen)) ==
+         "PREDATOR DEN");
 
-  // cycleBrush() must walk 0..21 and wrap back to ExplosiveBarrel after 22 steps.
+  // cycleBrush() must walk 0..23 and wrap back to ExplosiveBarrel after 24 steps.
   ScenarioMapEditor editor;
   assert(editor.activeBrush() == ScenarioPropKind::ExplosiveBarrel);
-  for (int step = 1; step <= 22; ++step) {
+  for (int step = 1; step <= 24; ++step) {
     editor.cycleBrush();
-    assert(static_cast<int>(editor.activeBrush()) == (step % 22));
+    assert(static_cast<int>(editor.activeBrush()) == (step % 24));
   }
   assert(editor.activeBrush() == ScenarioPropKind::ExplosiveBarrel);
 
   // Every brush kind can be selected explicitly and placed.
-  for (int raw_kind = 0; raw_kind <= 21; ++raw_kind) {
+  for (int raw_kind = 0; raw_kind <= 23; ++raw_kind) {
     const auto kind = static_cast<ScenarioPropKind>(static_cast<std::uint8_t>(raw_kind));
     editor.setBrush(kind);
     assert(editor.activeBrush() == kind);
@@ -96,7 +101,7 @@ void testAllEighteenPropKindsAndBrushCycle() {
     assert(placed.kind == kind);
     assert(placed.subtype == static_cast<std::uint16_t>(raw_kind));
   }
-  assert(editor.objectCount() == 22u);
+  assert(editor.objectCount() == 24u);
 
   // Step-12 brushes are individually addressable and keep their own labels.
   const PlacedScenarioObject cam =
@@ -149,7 +154,21 @@ void testAllEighteenPropKindsAndBrushCycle() {
   assert(boss.label == "behemoth");
   assert(editor.objectCount() == 31u);
 
-  std::printf("[PASS] 22 scenario prop kinds, brush cycling, and Step-12..17 brush placement\n");
+  // Step-18 brushes: wildlife prey zones and predator dens author the natural
+  // forest food chain next to the anomalous mob lairs.
+  const PlacedScenarioObject prey_zone = editor.placeAt(
+      ScenarioPropKind::WildlifePreyZone, {14.25, 0.0, -6.5}, 0.375, 3, "prey_meadow");
+  const PlacedScenarioObject predator_den = editor.placeAt(
+      ScenarioPropKind::WildlifePredatorDen, {-9.75, 0.0, 12.25}, -1.25, 1, "den_west");
+  assert(prey_zone.kind == ScenarioPropKind::WildlifePreyZone);
+  assert(predator_den.kind == ScenarioPropKind::WildlifePredatorDen);
+  assert(prey_zone.label == "prey_meadow");
+  assert(predator_den.label == "den_west");
+  assert(nearlyEqual(prey_zone.position.x, 14.25, kTolerance));
+  assert(nearlyEqual(predator_den.position.z, 12.25, kTolerance));
+  assert(editor.objectCount() == 33u);
+
+  std::printf("[PASS] 24 scenario prop kinds, brush cycling, and Step-12..18 brush placement\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -188,6 +207,8 @@ void testCompactJsonExportImportRoundtrip() {
       {ScenarioPropKind::MobPhantom, {6.25, 0.0, -5.5}, -0.5, 2, "phantom_nest"},
       {ScenarioPropKind::MobKineticPsy, {-3.5, 0.0, 2.25}, 1.5, 3, "kinetic_psy"},
       {ScenarioPropKind::MobHeavyBoss, {12.0, 0.0, 12.0}, 3.0, 4, "behemoth"},
+      {ScenarioPropKind::WildlifePreyZone, {14.25, 0.0, -6.5}, 0.375, 3, "prey_meadow"},
+      {ScenarioPropKind::WildlifePredatorDen, {-9.75, 0.0, 12.25}, -1.25, 1, "den_west"},
   };
 
   for (const Expected& exp : expected) {
@@ -209,6 +230,8 @@ void testCompactJsonExportImportRoundtrip() {
   assert(compact.find("\"mob_phantom\"") != std::string::npos);
   assert(compact.find("\"mob_kinetic_psy\"") != std::string::npos);
   assert(compact.find("\"mob_heavy_boss\"") != std::string::npos);
+  assert(compact.find("\"wildlife_prey_zone\"") != std::string::npos);
+  assert(compact.find("\"wildlife_predator_den\"") != std::string::npos);
 
   // Deterministic: two exports of the same editor state are byte-identical.
   assert(source.exportCompactJson("sector_7_arena") == compact);
@@ -299,9 +322,9 @@ void testPrettyAndCompactParsingVariants() {
   assert(from_spaced.objects()[1].yaw_rad == 0.0);
   assert(from_spaced.objects()[1].subtype == 0u);
 
-  // Numeric enum kinds 0..21 are accepted (brush payload index form).
+  // Numeric enum kinds 0..23 are accepted (brush payload index form).
   std::string numeric = "{\"version\":1,\"objects\":[";
-  for (int k = 0; k <= 21; ++k) {
+  for (int k = 0; k <= 23; ++k) {
     if (k != 0) {
       numeric += ",";
     }
@@ -312,8 +335,8 @@ void testPrettyAndCompactParsingVariants() {
   ScenarioMapEditor from_numeric;
   std::size_t numeric_count = 0u;
   assert(from_numeric.importScenarioJson(numeric, &numeric_count));
-  assert(numeric_count == 22u);
-  for (int k = 0; k <= 21; ++k) {
+  assert(numeric_count == 24u);
+  for (int k = 0; k <= 23; ++k) {
     assert(static_cast<int>(from_numeric.objects()[static_cast<std::size_t>(k)].kind) == k);
   }
 
@@ -344,7 +367,7 @@ void testMalformedJsonRejectionKeepsState() {
       "{\"version\":1,\"objects\":{}}",
       "{\"version\":1,\"objects\":[42]}",
       "{\"version\":1,\"objects\":[{\"id\":1,\"kind\":\"not_a_prop\",\"x\":0,\"y\":0,\"z\":0}]}",
-      "{\"version\":1,\"objects\":[{\"id\":1,\"kind\":22,\"x\":0,\"y\":0,\"z\":0}]}",
+      "{\"version\":1,\"objects\":[{\"id\":1,\"kind\":24,\"x\":0,\"y\":0,\"z\":0}]}",
       "{\"version\":1,\"objects\":[{\"id\":1,\"kind\":-1,\"x\":0,\"y\":0,\"z\":0}]}",
       "{\"version\":1,\"objects\":[{\"id\":1,\"kind\":true,\"x\":0,\"y\":0,\"z\":0}]}",
       "{\"version\":1,\"objects\":[{\"id\":1,\"kind\":\"auto_turret\",\"x\":\"bad\",\"y\":0,"

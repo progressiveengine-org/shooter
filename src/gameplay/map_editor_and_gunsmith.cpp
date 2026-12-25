@@ -22,10 +22,10 @@ constexpr double kMaxOrbitPitchRad = 1.05;
 constexpr double kGridSnapXZ = 0.25;
 constexpr double kGridSnapY = 0.05;
 
-// Total number of ScenarioPropKind values (ExplosiveBarrel .. RiftBossLair).
-constexpr std::uint8_t kScenarioPropKindCount = 22u;
+// Total number of ScenarioPropKind values (ExplosiveBarrel .. WildlifePredatorDen).
+constexpr std::uint8_t kScenarioPropKindCount = 24u;
 // Highest accepted numeric `kind` value in persisted scenario JSON.
-constexpr int kScenarioPropKindMaxIndex = 21;
+constexpr int kScenarioPropKindMaxIndex = 23;
 
 [[nodiscard]] bool containsAttachment(const std::vector<AttachmentKind>& attachments,
                                       AttachmentKind kind) {
@@ -89,6 +89,10 @@ void addAttachmentUnique(std::vector<AttachmentKind>& attachments, AttachmentKin
       return "arcane_portal";
     case ScenarioPropKind::RiftBossLair:
       return "rift_boss_lair";
+    case ScenarioPropKind::WildlifePreyZone:
+      return "wildlife_prey_zone";
+    case ScenarioPropKind::WildlifePredatorDen:
+      return "wildlife_predator_den";
   }
   return "explosive_barrel";
 }
@@ -181,6 +185,14 @@ void addAttachmentUnique(std::vector<AttachmentKind>& attachments, AttachmentKin
   }
   if (text == "rift_boss_lair") {
     out = ScenarioPropKind::RiftBossLair;
+    return true;
+  }
+  if (text == "wildlife_prey_zone") {
+    out = ScenarioPropKind::WildlifePreyZone;
+    return true;
+  }
+  if (text == "wildlife_predator_den") {
+    out = ScenarioPropKind::WildlifePredatorDen;
     return true;
   }
   return false;
@@ -653,7 +665,7 @@ class JsonParser {
 
 /**
  * Reads a scenario prop kind: either a symbolic key (for example `auto_turret`) or
- * an integer enum value in the closed range `0..17` (brush payloads).
+ * an integer enum value in the closed range `0..23` (brush payloads).
  */
 [[nodiscard]] bool readScenarioPropKindField(const JsonValue& obj,
                                              ScenarioPropKind& out,
@@ -939,6 +951,10 @@ const char* scenarioPropKindName(ScenarioPropKind kind) noexcept {
       return "ARCANE PORTAL";
     case ScenarioPropKind::RiftBossLair:
       return "RIFT BOSS LAIR";
+    case ScenarioPropKind::WildlifePreyZone:
+      return "WILDLIFE PREY ZONE";
+    case ScenarioPropKind::WildlifePredatorDen:
+      return "PREDATOR DEN";
   }
   return "UNKNOWN PROP";
 }

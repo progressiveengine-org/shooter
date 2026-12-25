@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <cstdint>
@@ -148,12 +149,21 @@ void testScenarioPropNamesAndBrush() {
   assert(std::string(scenarioPropKindName(ScenarioPropKind::EmpTransformer)) == "EMP TRANSFORMER");
   assert(std::string(scenarioPropKindName(ScenarioPropKind::ArcanePortal)) == "ARCANE PORTAL");
   assert(std::string(scenarioPropKindName(ScenarioPropKind::RiftBossLair)) == "RIFT BOSS LAIR");
+  assert(std::string(scenarioPropKindName(ScenarioPropKind::WildlifePreyZone)) ==
+         "WILDLIFE PREY ZONE");
+  assert(std::string(scenarioPropKindName(ScenarioPropKind::WildlifePredatorDen)) ==
+         "PREDATOR DEN");
+
+  // Step-18 wildlife brushes occupy the two trailing enum slots.
+  assert(static_cast<int>(ScenarioPropKind::RiftBossLair) == 21);
+  assert(static_cast<int>(ScenarioPropKind::WildlifePreyZone) == 22);
+  assert(static_cast<int>(ScenarioPropKind::WildlifePredatorDen) == 23);
 
   ScenarioMapEditor editor;
   assert(editor.activeBrush() == ScenarioPropKind::ExplosiveBarrel);
-  for (int i = 1; i <= 22; ++i) {
+  for (int i = 1; i <= 24; ++i) {
     editor.cycleBrush();
-    assert(static_cast<int>(editor.activeBrush()) == (i % 22));
+    assert(static_cast<int>(editor.activeBrush()) == (i % 24));
   }
   assert(editor.activeBrush() == ScenarioPropKind::ExplosiveBarrel);
 
@@ -182,8 +192,32 @@ void testScenarioPropNamesAndBrush() {
   assert(editor.activeBrush() == ScenarioPropKind::ArcanePortal);
   editor.setBrush(ScenarioPropKind::RiftBossLair);
   assert(editor.activeBrush() == ScenarioPropKind::RiftBossLair);
+  editor.setBrush(ScenarioPropKind::WildlifePreyZone);
+  assert(editor.activeBrush() == ScenarioPropKind::WildlifePreyZone);
+  editor.setBrush(ScenarioPropKind::WildlifePredatorDen);
+  assert(editor.activeBrush() == ScenarioPropKind::WildlifePredatorDen);
 
-  std::printf("[PASS] scenarioPropKindName and cycleBrush wrapping across all 22 prop kinds\n");
+  // Every one of the 24 brushes is reachable through cycleBrush() in enum order
+  // and reports a distinct, non-empty label.
+  editor.setBrush(ScenarioPropKind::ExplosiveBarrel);
+  std::vector<std::string> brush_labels;
+  brush_labels.push_back(scenarioPropKindName(editor.activeBrush()));
+  for (int i = 1; i <= 24; ++i) {
+    editor.cycleBrush();
+    const std::string label = scenarioPropKindName(editor.activeBrush());
+    assert(!label.empty());
+    assert(label != "UNKNOWN PROP");
+    if (i < 24) {
+      assert(std::find(brush_labels.begin(), brush_labels.end(), label) ==
+             brush_labels.end());
+      brush_labels.push_back(label);
+    }
+  }
+  assert(editor.activeBrush() == ScenarioPropKind::ExplosiveBarrel);
+  assert(brush_labels.size() == 24u);
+
+  std::printf(
+      "[PASS] scenarioPropKindName and cycleBrush wrapping across all 24 prop kinds\n");
 }
 
 void testScenarioMapEditorRoundtripAndErrors() {
@@ -303,7 +337,7 @@ void testScenarioMapEditorRoundtripAndErrors() {
       "\"y\": 0, \"z\": 0}]}",
       "{\"version\": 1, \"objects\": [{\"id\": 0, \"kind\": \"bot_spawn\", \"x\": 0, \"y\": 0, "
       "\"z\": 0}]}",
-      "{\"version\": 1, \"objects\": [{\"id\": 1, \"kind\": 22, \"x\": 0, \"y\": 0, "
+      "{\"version\": 1, \"objects\": [{\"id\": 1, \"kind\": 24, \"x\": 0, \"y\": 0, "
       "\"z\": 0}]}",
       "{\"version\": 1, \"objects\": [{\"id\": 1, \"kind\": 999, \"x\": 0, \"y\": 0, "
       "\"z\": 0}]}",
@@ -319,6 +353,76 @@ void testScenarioMapEditorRoundtripAndErrors() {
   std::printf("[PASS] ScenarioMapEditor place, undo, JSON roundtrip, and error rejection\n");
 }
 
+/**
+ * Step 18: the two wildlife brushes serialize with stable symbolic keys, survive
+ * a numeric payload round-trip, and stay strictly inside the new kind bounds.
+ */
+void testWildlifeBrushesJsonRoundtrip() {
+  ScenarioMapEditor editor;
+  editor.clear();
+  editor.setBrush(ScenarioPropKind::WildlifePreyZone);
+
+  const PlacedScenarioObject prey = editor.placeAt(
+      ScenarioPropKind::WildlifePreyZone, {14.25, 0.0, -6.5}, 0.375, 3, "prey_meadow_north");
+  const PlacedScenarioObject den = editor.placeAt(
+      ScenarioPropKind::WildlifePredatorDen, {-9.75, 0.0, 12.25}, -1.25, 1, "predator_den_west");
+  assert(prey.kind == ScenarioPropKind::WildlifePreyZone);
+  assert(den.kind == ScenarioPropKind::WildlifePredatorDen);
+  assert(editor.objectCount() == 2u);
+
+  // Pretty JSON uses the readable symbolic keys.
+  const std::string map_json = editor.toJson("wildlife_sector");
+  assert(map_json.find("\"wildlife_prey_zone\"") != std::string::npos);
+  assert(map_json.find("\"wildlife_predator_den\"") != std::string::npos);
+
+  ScenarioMapEditor loaded;
+  std::string why;
+  assert(loaded.fromJson(map_json, &why));
+  assert(why.empty());
+  assert(loaded.objectCount() == 2u);
+  assert(loaded.objects()[0].kind == ScenarioPropKind::WildlifePreyZone);
+  assert(loaded.objects()[1].kind == ScenarioPropKind::WildlifePredatorDen);
+  assert(nearlyEqual(loaded.objects()[0].position.x, 14.25));
+  assert(nearlyEqual(loaded.objects()[1].position.z, 12.25));
+  assert(loaded.objects()[0].label == "prey_meadow_north");
+  assert(loaded.objects()[1].label == "predator_den_west");
+  assert(loaded.toJson("wildlife_sector") == map_json);
+
+  // Compact share payload round-trips identically.
+  const std::string compact = editor.exportCompactJson("wildlife_sector");
+  assert(compact.find('\n') == std::string::npos);
+  assert(compact.find("\"wildlife_prey_zone\"") != std::string::npos);
+  ScenarioMapEditor compact_loaded;
+  std::size_t compact_count = 0u;
+  assert(compact_loaded.importScenarioJson(compact, &compact_count, &why));
+  assert(compact_count == 2u);
+  assert(compact_loaded.objects()[0].kind == ScenarioPropKind::WildlifePreyZone);
+  assert(compact_loaded.objects()[1].kind == ScenarioPropKind::WildlifePredatorDen);
+
+  // Numeric payloads 22 and 23 now resolve to the wildlife brushes...
+  const std::string numeric =
+      "{\"version\":1,\"objects\":[{\"id\":1,\"kind\":22,\"x\":0,\"y\":0,\"z\":0},"
+      "{\"id\":2,\"kind\":23,\"x\":1,\"y\":0,\"z\":1}]}";
+  ScenarioMapEditor numeric_loaded;
+  std::size_t numeric_count = 0u;
+  assert(numeric_loaded.importScenarioJson(numeric, &numeric_count, &why));
+  assert(numeric_count == 2u);
+  assert(numeric_loaded.objects()[0].kind == ScenarioPropKind::WildlifePreyZone);
+  assert(numeric_loaded.objects()[1].kind == ScenarioPropKind::WildlifePredatorDen);
+
+  // ...while 24 (one past the last kind) is still rejected without corruption.
+  ScenarioMapEditor guard;
+  guard.placeAt(ScenarioPropKind::WildlifePreyZone, {0.0, 0.0, 0.0}, 0.0, 0, "keep_me");
+  std::string err;
+  assert(!guard.fromJson(
+      "{\"version\":1,\"objects\":[{\"id\":1,\"kind\":24,\"x\":0,\"y\":0,\"z\":0}]}", &err));
+  assert(!err.empty());
+  assert(guard.objectCount() == 1u);
+  assert(guard.objects()[0].kind == ScenarioPropKind::WildlifePreyZone);
+
+  std::printf("[PASS] Step-18 wildlife brush JSON roundtrip and kind bounds\n");
+}
+
 }  // namespace
 
 int main() {
@@ -326,6 +430,7 @@ int main() {
   testGunsmithStatsAndHardpoints();
   testScenarioPropNamesAndBrush();
   testScenarioMapEditorRoundtripAndErrors();
+  testWildlifeBrushesJsonRoundtrip();
   std::printf("map_editor_gunsmith_test passed\n");
   return 0;
 }
