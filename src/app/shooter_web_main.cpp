@@ -6431,32 +6431,32 @@ struct WebShooterApp {
                           std::min(255, cg + 24),
                           std::min(255, cb + 16),
                           0.98));
-      const std::string name =
-          (known ? row.name : std::string("UNKNOWN ANOMALY"));
-      g.fillText(fitTextLabel(name, 22u), r.x + 6.0, r.y + r.h * 0.5 - 4.5);
+      const std::string name = row.name.empty() ? std::string("ANOMALY") : row.name;
+      g.fillText(fitTextLabel(name, 24u), r.x + 6.0, r.y + r.h * 0.5 - 4.5);
 
       g.font("600 7.5px ui-monospace, monospace");
       g.fillStyle(known ? "rgba(214, 226, 206, 0.92)"
-                        : "rgba(150, 158, 146, 0.72)");
+                        : "rgba(166, 178, 162, 0.84)");
       const std::string sub =
-          std::string(row.scanned ? "[SCANNED]" : (row.discovered ? "[SEEN]" : "[LOCKED]")) +
+          std::string(row.scanned ? "[SCANNED]" : (row.discovered ? "[SEEN]" : "[UNSCANNED]")) +
           " KILLS " + std::to_string(row.kills) +
-          "  |  " + row.trophy_name + " x" + std::to_string(row.trophy_count) +
-          " = " + std::to_string(static_cast<unsigned>(row.trophy_credits) *
-                                 static_cast<unsigned>(row.trophy_count)) + " CR";
-      g.fillText(fitTextLabel(sub, 62u), r.x + 6.0, r.y + r.h * 0.5 + 5.5);
+          " | " + row.trophy_name + " x" + std::to_string(row.trophy_count) +
+          " (" + std::to_string(row.trophy_credits) + " CR)";
+      g.fillText(fitTextLabel(sub, 58u), r.x + 6.0, r.y + r.h * 0.5 + 5.5);
 
       // Right column: weakpoint + counterplay hints.
       g.textAlign("right");
       g.font("600 7.5px ui-monospace, monospace");
       g.fillStyle(known ? "rgba(250, 226, 172, 0.94)"
-                        : "rgba(140, 148, 136, 0.66)");
-      g.fillText(fitTextLabel(std::string("WK: ") + row.weakpoint_hint, 44u),
+                        : "rgba(178, 184, 166, 0.80)");
+      const std::size_t hint_chars =
+          static_cast<std::size_t>(std::clamp((r.w * 0.54) / 4.8, 36.0, 68.0));
+      g.fillText(fitTextLabel(std::string("WK: ") + row.weakpoint_hint, hint_chars),
                  r.x + r.w - 6.0,
                  r.y + r.h * 0.5 - 4.5);
       g.fillStyle(known ? "rgba(178, 226, 200, 0.94)"
-                        : "rgba(140, 148, 136, 0.66)");
-      g.fillText(fitTextLabel(std::string("CTR: ") + row.counterplay_hint, 44u),
+                        : "rgba(162, 184, 172, 0.80)");
+      g.fillText(fitTextLabel(std::string("CTR: ") + row.counterplay_hint, hint_chars),
                  r.x + r.w - 6.0,
                  r.y + r.h * 0.5 + 5.5);
       g.textAlign("left");
@@ -11613,8 +11613,8 @@ struct WebShooterApp {
       g.fillText(raid_banner, px + pw * 0.5, py + ph * 0.5 + 0.5, pw - 12.0);
     }
 
-    // 4) PostFX / acoustics / wetness / hardware counters along the bottom edge.
-    {
+    // 4) PostFX / acoustics / wetness / hardware counters cleanly above chat & quickbar.
+    if (!hud_state.inventory_open && !online_ux.lobby().overlay_open && !replay_open) {
       char strip[224];
       std::snprintf(strip,
                     sizeof(strip),
@@ -11629,7 +11629,7 @@ struct WebShooterApp {
       const double tw = g.measureText(strip).width;
       const double pw = std::min(fw - 24.0, tw + 16.0);
       const double px = narrow ? 12.0 : std::max(12.0, (fw - pw) * 0.5);
-      const double py = fh - 18.0;
+      const double py = std::max(12.0, fh - 126.0);
       g.fillStyle("rgba(12, 17, 14, 0.80)");
       g.beginPath();
       g.roundRect(px, py, pw, 14.0, 3.0);
@@ -12419,8 +12419,8 @@ struct WebShooterApp {
       g.textAlign("left");
     }
 
-    // 8) Bottom-left Step-13 gadget / career telemetry strip.
-    {
+    // 8) Step-13 gadget / career telemetry strip stacked cleanly above chat & PostFX.
+    if (!hud_state.inventory_open && !online_ux.lobby().overlay_open && !replay_open) {
       const auto& prof = hideout_econ.profile();
       char strip[224];
       std::snprintf(strip,
@@ -12440,7 +12440,7 @@ struct WebShooterApp {
       const double pw = std::min(fw - 24.0, tw + 16.0);
       const double ph = 15.0;
       const double px = compact ? 12.0 : std::max(12.0, (fw - pw) * 0.5);
-      const double py = std::max(12.0, fh - 34.0);
+      const double py = std::max(12.0, fh - 144.0);
       g.fillStyle("rgba(10, 16, 13, 0.82)");
       g.beginPath();
       g.roundRect(px, py, pw, ph, 3.0);
@@ -13119,12 +13119,30 @@ struct WebShooterApp {
         gunsmith_inspect.active || map_editor.isEnabled() ||
         online_ux.lobby().overlay_open;
 
-    // Shared vertical lanes for the two centred banners, so the telegraph warning
-    // and the boss bar never overlap on short viewports.
-    const double warn_y = std::min(158.0, fh * 0.20);
+    // Shared vertical lanes for the two centred banners, positioned cleanly below
+    // `#hud-dev-bar` (`y = 122..150`) so the boss header never collides with DOM pills.
+    const double warn_y = std::max(176.0, std::min(194.0, fh * 0.22));
     const double boss_y = warn_y + ((!hide_gameplay && !hud_state.mob_warning_banner.empty())
                                         ? 46.0
                                         : 0.0);
+
+    // Hide floating DOM bars whenever a full-screen Canvas2D modal is active so
+    // nothing overlaps the 8-tab Inventory/Bestiary modal or Lobby/Scoreboard.
+    static bool s_prev_dom_modal_hidden = false;
+    const bool dom_modal_active =
+        hud_state.inventory_open || online_ux.lobby().overlay_open || replay_open;
+    if (dom_modal_active != s_prev_dom_modal_hidden) {
+      s_prev_dom_modal_hidden = dom_modal_active;
+#if SH_HAS_EMSCRIPTEN_BRIDGE
+      EM_ASM(
+          {
+            if (typeof document !== 'undefined' && document.body) {
+              document.body.classList.toggle('sh-modal-open', Boolean($0));
+            }
+          },
+          dom_modal_active ? 1 : 0);
+#endif
+    }
 
     // 1) Psy-Weaver magenta disorientation vignette + lock progress ring at the reticle.
     if (hud_state.psy_disorient_alpha > 0.02 || hud_state.psy_lock_progress > 0.02) {

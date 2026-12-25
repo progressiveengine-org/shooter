@@ -56,6 +56,15 @@
       z-index: 2;
     }
 
+    body.sh-modal-open #hud-dev-bar,
+    body.sh-modal-open #controls-panel,
+    body.sh-modal-open #chat-bar,
+    body.sh-modal-open #conn-panel {
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.12s ease;
+    }
+
     #boot-overlay {
       position: fixed;
       inset: 0;
