@@ -54,16 +54,6 @@ const Vec3 kFarZone{-900.0, 0.0, -900.0};
   return nullptr;
 }
 
-[[nodiscard]] WildlifeInstance* findAnimalMutable(WildlifeAndHuntingSystem& sys,
-                                                  std::uint32_t animal_id) {
-  for (WildlifeInstance& animal : sys.animals()) {
-    if (animal.animal_id == animal_id) {
-      return &animal;
-    }
-  }
-  return nullptr;
-}
-
 [[nodiscard]] std::size_t countKind(const WildlifeAndHuntingSystem& sys, WildlifeKind kind) {
   std::size_t count = 0;
   for (const WildlifeInstance& animal : sys.animals()) {
@@ -616,7 +606,7 @@ void testWildBoarChargeAndOvershootStagger() {
                                           SeasonKind::Summer, nullptr);
   assert(contains(tick.warning_banner, "BOAR CHARGE"));
   assert(hasLogContaining(tick.log_messages, "BOAR"));
-  WildlifeInstance* boar = findAnimalMutable(wildlife, boar_id);
+  const WildlifeInstance* boar = findAnimal(wildlife, boar_id);
   assert(boar != nullptr);
   assert(boar->state == WildlifeState::WindupCharge);
   assert(boar->state_timer_s > 0.7 && boar->state_timer_s <= 0.85);
@@ -626,7 +616,7 @@ void testWildBoarChargeAndOvershootStagger() {
   bool saw_charge = false;
   for (int i = 0; i < 40 && !saw_charge; ++i) {
     wildlife.step(0.05, player, forward, true, false, 0.0, SeasonKind::Summer, nullptr);
-    boar = findAnimalMutable(wildlife, boar_id);
+    boar = findAnimal(wildlife, boar_id);
     assert(boar != nullptr);
     if (boar->state == WildlifeState::WindupCharge) {
       saw_windup = true;
@@ -649,7 +639,7 @@ void testWildBoarChargeAndOvershootStagger() {
     const WildlifeTickOutput charge_tick =
         wildlife.step(0.05, player, forward, true, false, 0.0, SeasonKind::Summer, nullptr);
     damage_taken += charge_tick.player_damage;
-    boar = findAnimalMutable(wildlife, boar_id);
+    boar = findAnimal(wildlife, boar_id);
     assert(boar != nullptr);
     if (boar->state == WildlifeState::Staggered) {
       staggered = true;
@@ -662,7 +652,7 @@ void testWildBoarChargeAndOvershootStagger() {
 
   // After the stagger the boar recovers out of Staggered.
   runTicks(wildlife, 2.4, Vec3{0.0, 0.0, 95.0}, forward, SeasonKind::Summer);
-  boar = findAnimalMutable(wildlife, boar_id);
+  boar = findAnimal(wildlife, boar_id);
   assert(boar != nullptr);
   assert(boar->state != WildlifeState::Staggered);
   assert(boar->state != WildlifeState::Charge);
@@ -704,12 +694,12 @@ void testBrownBearThreatDisplayDeescalationAndMaul() {
   WildlifeTickOutput tick = wildlife.step(0.05, Vec3{0.0, 0.0, 13.0}, forward, true, false,
                                           0.0, SeasonKind::Summer, nullptr);
   assert(contains(tick.warning_banner, "BEAR THREAT DISPLAY"));
-  WildlifeInstance* bear = findAnimalMutable(wildlife, bear_id);
+  const WildlifeInstance* bear = findAnimal(wildlife, bear_id);
   assert(bear != nullptr);
   assert(bear->state == WildlifeState::ThreatDisplay);
 
   runTicks(wildlife, 0.6, Vec3{0.0, 0.0, 13.0}, forward, SeasonKind::Summer);
-  bear = findAnimalMutable(wildlife, bear_id);
+  bear = findAnimal(wildlife, bear_id);
   assert(bear != nullptr);
   assert(bear->state == WildlifeState::ThreatDisplay);
   assert(bear->rear_up_ratio > 0.5);
@@ -718,12 +708,12 @@ void testBrownBearThreatDisplayDeescalationAndMaul() {
   // Backing out beyond 18 m without shooting calms the bear back to patrol.
   tick = wildlife.step(0.05, Vec3{0.0, 0.0, 26.0}, forward, true, false, 0.0,
                        SeasonKind::Summer, nullptr);
-  bear = findAnimalMutable(wildlife, bear_id);
+  bear = findAnimal(wildlife, bear_id);
   assert(bear != nullptr);
   assert(bear->state == WildlifeState::Patrol);
   assert(hasLogContaining(tick.log_messages, "CALMS DOWN"));
   runTicks(wildlife, 1.0, Vec3{0.0, 0.0, 26.0}, forward, SeasonKind::Summer);
-  bear = findAnimalMutable(wildlife, bear_id);
+  bear = findAnimal(wildlife, bear_id);
   assert(bear != nullptr);
   assert(bear->state == WildlifeState::Patrol);
   assert(bear->rear_up_ratio < 0.3);
@@ -734,7 +724,7 @@ void testBrownBearThreatDisplayDeescalationAndMaul() {
                                                 AmmoType::FMJ);
   assert(shot.hit);
   assert(!shot.killed);  // 420 HP soaks a single hunting round
-  bear = findAnimalMutable(wildlife, bear_id);
+  bear = findAnimal(wildlife, bear_id);
   assert(bear != nullptr);
   assert(bear->state == WildlifeState::Charge);
   assert(near(static_cast<double>(bear->max_health), 420.0));
