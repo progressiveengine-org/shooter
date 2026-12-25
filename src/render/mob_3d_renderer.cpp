@@ -1069,11 +1069,26 @@ Mob3DRenderer::MobVisualRig Mob3DRenderer::buildMobRig(gameplay::MobKind kind) {
 
       // Snapshot every cloned GLB material's authored emissive baseline so live
       // hit-flash and boss-phase shifts never zero out baked emissive maps.
-      auto collect_mats = [&](auto&& self, const fs::Object3D& obj, bool in_wp, bool in_halo) -> void {
-        const bool next_wp = in_wp || (&obj == rig.glb_weakpoint_group.get());
-        const bool next_halo = in_halo || (&obj == rig.glb_halo_group.get());
-        if (obj.isMesh()) {
-          if (const auto* mesh = dynamic_cast<const fs::Mesh*>(&obj);
+      // Iterative stack traversal avoids GCC 14 -std=c++26 generic-lambda ICE.
+      struct WalkFrame {
+        const fs::Object3D* obj = nullptr;
+        bool in_wp = false;
+        bool in_halo = false;
+      };
+      const fs::Object3D* wp_ptr = rig.glb_weakpoint_group.get();
+      const fs::Object3D* halo_ptr = rig.glb_halo_group.get();
+      std::vector<WalkFrame> stack;
+      stack.push_back(WalkFrame{cloned.root.get(), false, false});
+      while (!stack.empty()) {
+        const WalkFrame cur = stack.back();
+        stack.pop_back();
+        if (cur.obj == nullptr) {
+          continue;
+        }
+        const bool next_wp = cur.in_wp || (cur.obj == wp_ptr);
+        const bool next_halo = cur.in_halo || (cur.obj == halo_ptr);
+        if (cur.obj->isMesh()) {
+          if (const auto* mesh = dynamic_cast<const fs::Mesh*>(cur.obj);
               mesh != nullptr && mesh->material) {
             const fs::Material* raw = mesh->material.get();
             bool seen = false;
@@ -1098,13 +1113,12 @@ Mob3DRenderer::MobVisualRig Mob3DRenderer::buildMobRig(gameplay::MobKind kind) {
             }
           }
         }
-        for (const auto& child : obj.children) {
+        for (const auto& child : cur.obj->children) {
           if (child) {
-            self(self, *child, next_wp, next_halo);
+            stack.push_back(WalkFrame{child.get(), next_wp, next_halo});
           }
         }
-      };
-      collect_mats(collect_mats, *cloned.root, false, false);
+      }
 
       // Keep subtle toxic mist ring beneath GLB AcidHusk for crisp ground readability.
       if (kind == gameplay::MobKind::AcidHusk) {
