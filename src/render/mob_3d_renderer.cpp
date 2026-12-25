@@ -1116,6 +1116,9 @@ Mob3DRenderer::MobVisualRig Mob3DRenderer::buildMobRig(gameplay::MobKind kind) {
         rig.glb_halo_group = it->second;
         rig.glb_halo_base_y = rig.glb_halo_group->position.y;
       }
+      if (auto it = cloned.nodes.find("orbit_shard_c"); it != cloned.nodes.end() && it->second) {
+        rig.glb_shard3_group = it->second;
+      }
 
       // Snapshot every cloned GLB material's authored emissive baseline so live
       // hit-flash and boss-phase shifts never zero out baked emissive maps.
@@ -1393,14 +1396,21 @@ void Mob3DRenderer::sync(const gameplay::MobsAndLairsSystem& sys,
         break;
       }
       case gameplay::MobKind::Kinetic: {
-        // Levitating core: slow bob, counter-rotating faceted shell.
+        // Levitating core: slow bob; procedural shell spins, sculpted GLB keeps
+        // its cyclops eye locked forward while its gyroscope rings and 3 concrete
+        // shards swirl around it and pull in tight when charging a throw.
         const double hover = 0.10 * std::sin(now * 1.7) + 0.04 * std::sin(now * 3.3);
         rig.body->position.set(0.0, hover, 0.0);
-        rig.body->rotation.set(0.05 * std::sin(now * 0.9), now * (channeling ? 3.1 : 0.85), 0.0);
+        if (rig.uses_glb) {
+          rig.body->rotation.set(0.06 * std::sin(now * 1.1), 0.10 * std::sin(now * 0.7),
+                                 0.05 * std::cos(now * 0.9));
+        } else {
+          rig.body->rotation.set(0.05 * std::sin(now * 0.9), now * (channeling ? 3.1 : 0.85), 0.0);
+        }
 
         // Three shards orbit; they pull in tight while charging a throw.
-        const double orbit_r = channeling ? 0.42 : 0.66;
-        const double orbit_rate = channeling ? 4.2 : 1.9;
+        const double orbit_r = channeling ? 0.44 : 0.68;
+        const double orbit_rate = channeling ? 4.4 : 1.9;
         const double base_a = now * orbit_rate;
         for (int slot = 0; slot < 2; ++slot) {
           const GroupPtr& limb = (slot == 0) ? rig.limb_l : rig.limb_r;
@@ -1412,6 +1422,19 @@ void Mob3DRenderer::sync(const gameplay::MobsAndLairsSystem& sys,
                              std::sin(a) * orbit_r);
           limb->rotation.set(0.35 * std::sin(now * 1.4 + a), a * 0.7, 0.28 * std::cos(now + a));
         }
+        if (rig.glb_shard3_group) {
+          const double a = base_a + 4.1888;
+          rig.glb_shard3_group->position.set(
+              std::cos(a) * orbit_r, 1.32 + 0.12 * std::sin(a * 2.0 - now), std::sin(a) * orbit_r);
+          rig.glb_shard3_group->rotation.set(
+              0.30 * std::cos(now + a), a * 0.8, 0.35 * std::sin(now * 1.2 + a));
+        }
+        if (rig.glb_halo_group) {
+          rig.glb_halo_group->rotation.set(
+              0.24 * std::sin(now * 1.3),
+              now * (channeling ? 4.4 : 1.4),
+              0.20 * std::cos(now * 1.1));
+        }
         if (rig.shield_or_aura) {
           const double a = base_a + 4.1888;
           rig.shield_or_aura->position.set(std::cos(a) * orbit_r,
@@ -1422,6 +1445,16 @@ void Mob3DRenderer::sync(const gameplay::MobsAndLairsSystem& sys,
         }
 
         const double eye_pulse = 0.8 + 0.4 * pulseWave(now, channeling ? 9.0 : 5.2, phase);
+        if (rig.glb_weakpoint_group) {
+          const double s = 0.92 + 0.18 * eye_pulse;
+          rig.glb_weakpoint_group->scale.set(s, s, s);
+          for (const auto& slot : rig.glb_materials) {
+            if (slot.material && slot.is_weakpoint) {
+              slot.material->emissiveIntensity =
+                  slot.base_intensity * (0.90 + 1.05 * eye_pulse) + flash * 0.7;
+            }
+          }
+        }
         if (rig.weakpoint_glow && rig.weakpoint_glow->material) {
           rig.weakpoint_glow->material->color.setHex(0xa855f7u);
           rig.weakpoint_glow->material->emissive.setHex(0xa855f7u);
