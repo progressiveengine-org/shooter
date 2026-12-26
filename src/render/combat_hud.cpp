@@ -7957,6 +7957,47 @@ void CombatHudRenderer::paint(const CombatHudState& state) {
   drawInteractPrompt(g, state, width_, height_);
   // Step 18: lower-center hunting field-dress / sell-haul prompt chip.
   drawHuntingPrompt(g, state, width_, height_);
+  // Step 19: bottom-center Tactical Build Bar when Build Mode is active.
+  if (state.dungeon_hud_active && state.dungeon_build_mode &&
+      !state.inventory_open && !state.player_dead) {
+    const double fw = static_cast<double>(width_);
+    const double fh = static_cast<double>(height_);
+    const double bw = std::min(fw - 28.0, 520.0);
+    const double bh = 52.0;
+    const double bx = fw * 0.5 - bw * 0.5;
+    const double by = std::max(80.0, fh - 178.0);
+    const bool ok = state.dungeon_ghost_valid;
+    const int sr = ok ? 34 : 239;
+    const int sg = ok ? 197 : 68;
+    const int sb = ok ? 94 : 68;
+    g.fillStyle("rgba(10, 15, 18, 0.92)");
+    g.beginPath();
+    g.roundRect(bx, by, bw, bh, 6.0);
+    g.fill();
+    g.strokeStyle(rgbaCss(sr, sg, sb, 0.88));
+    g.lineWidth(1.5);
+    g.beginPath();
+    g.roundRect(bx, by, bw, bh, 6.0);
+    g.stroke();
+    g.textAlign("left");
+    g.textBaseline("middle");
+    g.font("700 10px ui-monospace, monospace");
+    g.fillStyle(rgbaCss(sr, sg, sb, 0.98));
+    g.fillText("TACTICAL BUILD: " + state.dungeon_selected_buildable,
+               bx + 10.0, by + 13.0, bw * 0.56);
+    g.textAlign("right");
+    g.font("700 9px ui-monospace, monospace");
+    const std::string tag = ok ? "[VALID - ENTER TO PLACE]"
+                               : ("[BLOCKED: " + state.dungeon_ghost_reason + "]");
+    g.fillText(tag, bx + bw - 10.0, by + 13.0, bw * 0.42);
+    g.textAlign("left");
+    g.font("600 8.5px ui-monospace, monospace");
+    g.fillStyle("rgba(216, 228, 220, 0.94)");
+    g.fillText(state.dungeon_build_hint.empty()
+                   ? "[PgUp/PgDn] Cycle 5 Buildables | [Enter] Place | [Ins] Close"
+                   : (state.dungeon_build_hint + " | [PgUp/PgDn] Cycle | [Enter] Place"),
+               bx + 10.0, by + 35.0, bw - 20.0);
+  }
 
   // Step 16: psychic / EMP / acid screen-space interference sits low in the stack
   // so every crisp HUD readout stays legible over the distorted field.

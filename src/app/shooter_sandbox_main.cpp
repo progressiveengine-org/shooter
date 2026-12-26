@@ -54,6 +54,8 @@
 #include "gameplay/tactical_movement.hpp"
 #include "gameplay/vertical_and_breach.hpp"
 #include "gameplay/wildlife_and_hunting.hpp"
+#include "gameplay/dungeon_system.hpp"
+#include "render/dungeon_3d_renderer.hpp"
 #include "input/actionmap.h"
 #include "net/bitstream.hpp"
 #include "net/client_interp.hpp"
@@ -582,6 +584,13 @@ struct SandboxApp {
   shooter::gameplay::BiomeTickOutput last_biome_tick{};
   /// True while `--map world` / `--map biomes` owns the running arena.
   bool is_biome_world_map = false;
+  /// Step 19: Multi-Level Subterranean Dungeon & Tactical Building controller.
+  shooter::gameplay::DungeonSystem dungeon_sys;
+  shooter::gameplay::DungeonTickOutput last_dungeon_tick{};
+  bool is_dungeon_map = false;
+  bool dungeon_interact_latch = false;
+  bool dungeon_bvh_dirty = false;
+  std::size_t dungeon_last_built_count = 0;
   /// Guards `populateMobsAndHazards` so an arena rebuild never duplicates lairs.
   bool biome_world_populated = false;
   /// Latches an `[E]` interact tap for the next biome fixed tick (portal pads).
@@ -2646,6 +2655,79 @@ struct SandboxApp {
    * ladders / abyss ziplines onto the scene. The biome atmosphere is attached
    * later, once the SDL renderer is live.
    */
+  void setupDungeonMap(std::uint32_t start_floor = 1u) {
+    dungeon_sys.loadDungeon(shooter::gameplay::makeStep19ProvingDungeon(),
+                            shooter::gameplay::DungeonDifficultyTier::Normal,
+                            start_floor);
+    dungeon_sys.setResources(28u, 14u);
+    (void)shooter::render::buildDungeonFloorArena(dungeon_sys, bvh, &pe_scene);
+    is_dungeon_map = true;
+    is_biome_world_map = false;
+    dungeon_bvh_dirty = false;
+    dungeon_last_built_count = dungeon_sys.builtStructures().size();
+  }
+
+  void stepStep19Dungeon(double dt_s) {
+    if (!is_dungeon_map || !dungeon_sys.isActive()) {
+      hud_state.dungeon_hud_active = false;
+      hud_state.dungeon_build_mode = false;
+      return;
+    }
+    const shooter::Vec3 player_pos = getLocalPlayerPos();
+    if (dungeon_sys.buildModeActive()) {
+      (void)dungeon_sys.updateGhostPreview(player_pos, static_cast<double>(yaw_rad), 4.4);
+    }
+    shooter::gameplay::DungeonTickInput in{};
+    in.player_pos = player_pos;
+    in.player_yaw_rad = static_cast<double>(yaw_rad);
+    in.gas_mask_equipped = gas_mask.equipped;
+    in.gas_mask_filter_ratio = gas_mask.filter_ratio;
+    in.interact_pressed = dungeon_interact_latch;
+    in.dt_s = dt_s;
+    dungeon_interact_latch = false;
+    last_dungeon_tick = dungeon_sys.step(in);
+
+    if (last_dungeon_tick.floor_changed) {
+      const shooter::ArenaGeometrySpec sp =
+          shooter::render::buildDungeonFloorArena(dungeon_sys, bvh, &pe_scene);
+      server.setWorldBvh(&bvh);
+      spawn_safe_pos = sp.player_spawn_pos;
+      if (shooter::CharacterProxyState* ch = findLocalCharacterMut()) {
+        ch->position = sp.player_spawn_pos;
+        ch->velocity = {};
+      }
+    } else if (dungeon_bvh_dirty ||
+               dungeon_sys.builtStructures().size() != dungeon_last_built_count) {
+      (void)shooter::render::rebuildDungeonCollisionBvh(dungeon_sys, bvh);
+      server.setWorldBvh(&bvh);
+      dungeon_last_built_count = dungeon_sys.builtStructures().size();
+      dungeon_bvh_dirty = false;
+    }
+
+    pe_scene.syncDungeon(dungeon_sys, sim_time_s);
+    hud_state.dungeon_hud_active = true;
+    hud_state.dungeon_title = dungeon_sys.definition().title;
+    if (const auto* fl = dungeon_sys.currentFloor()) {
+      hud_state.dungeon_floor_label = "F" + std::to_string(fl->floor_number) + " " + fl->name;
+    }
+    hud_state.dungeon_temp_c = last_dungeon_tick.local_temp_c;
+    hud_state.dungeon_core_temp_c = last_dungeon_tick.core_body_temp_c;
+    hud_state.dungeon_suit_battery = last_dungeon_tick.suit_battery_ratio;
+    hud_state.dungeon_cryo_vignette = last_dungeon_tick.cryo_vignette_alpha;
+    hud_state.dungeon_radar_signal = last_dungeon_tick.radar_signal_strength;
+    hud_state.dungeon_radar_online = last_dungeon_tick.radar_online;
+    hud_state.dungeon_warmed_by_stove = last_dungeon_tick.warmed_by_stove;
+    hud_state.dungeon_build_mode = dungeon_sys.buildModeActive();
+    const auto& sp = shooter::gameplay::buildableSpec(dungeon_sys.selectedBuildable());
+    hud_state.dungeon_selected_buildable = sp.display_name;
+    hud_state.dungeon_build_hint = sp.counter_hint;
+    hud_state.dungeon_ghost_valid = dungeon_sys.ghostPreview().valid;
+    hud_state.dungeon_ghost_reason = dungeon_sys.ghostPreview().reason;
+    hud_state.dungeon_scrap_parts = dungeon_sys.scrapParts();
+    hud_state.dungeon_electronics_parts = dungeon_sys.electronicsParts();
+    hud_state.dungeon_built_count = dungeon_sys.structuresBuiltCount();
+  }
+
   void setupBiomeWorldMap() {
     const shooter::ArenaGeometrySpec spec =
         shooter::buildBiomeWorldArena(bvh, &pe_scene, &biome_world, &vertical_ctrl);
@@ -6748,6 +6830,56 @@ struct SandboxApp {
           ev.preventDefault();
           return;
         }
+        // Step 19: End enters/descends Dungeon, Insert toggles Tactical Build Mode.
+        if (code == "End") {
+          if (!is_dungeon_map) {
+            setupDungeonMap(1u);
+            server.setWorldBvh(&bvh);
+            if (const auto* fl = dungeon_sys.currentFloor()) {
+              spawn_safe_pos = fl->spawn_pos;
+              if (shooter::CharacterProxyState* ch = findLocalCharacterMut()) {
+                ch->position = fl->spawn_pos;
+                ch->velocity = {};
+              }
+            }
+          } else {
+            const std::uint32_t next_f =
+                (dungeon_sys.currentFloorNumber() %
+                 static_cast<std::uint32_t>(std::max<std::size_t>(
+                     1u, dungeon_sys.definition().floors.size()))) + 1u;
+            (void)dungeon_sys.transitionToFloor(next_f);
+            (void)shooter::render::buildDungeonFloorArena(dungeon_sys, bvh, &pe_scene);
+            server.setWorldBvh(&bvh);
+          }
+          ev.preventDefault();
+          return;
+        }
+        if (code == "Insert" && is_dungeon_map) {
+          dungeon_sys.setBuildMode(!dungeon_sys.buildModeActive());
+          ev.preventDefault();
+          return;
+        }
+        if (is_dungeon_map && dungeon_sys.buildModeActive()) {
+          if (code == "PageUp") {
+            dungeon_sys.cycleBuildable(1);
+            ev.preventDefault();
+            return;
+          }
+          if (code == "PageDown") {
+            dungeon_sys.cycleBuildable(-1);
+            ev.preventDefault();
+            return;
+          }
+          if (code == "Enter" || code == "NumpadEnter") {
+            (void)dungeon_sys.updateGhostPreview(
+                getLocalPlayerPos(), static_cast<double>(yaw_rad), 4.4);
+            if (dungeon_sys.tryPlaceSelected() != 0u) {
+              dungeon_bvh_dirty = true;
+            }
+            ev.preventDefault();
+            return;
+          }
+        }
         // Step 12: `[Ctrl]` + `[Shift]` while moving forward triggers the
         // tactical sprint-slide; a plain `[Ctrl]` double-tap toggles prone.
         if (code == "ControlLeft") {
@@ -9684,6 +9816,8 @@ struct SandboxApp {
     stepEditorArcanePortals(dt_s);
     // Step 18: wildlife brains, wind & scent, venom, hunting bag, animal rigs.
     stepStep18Wildlife(dt_s);
+    // Step 19: subterranean dungeon simulation, hazards & 5 tactical buildables.
+    stepStep19Dungeon(dt_s);
     const bool has_magnified_optic =
         std::find(inventory.primary_attachments.begin(),
                   inventory.primary_attachments.end(),
@@ -10130,6 +10264,8 @@ int main(int argc, char** argv) {
   bool use_parkhaus = false;
   bool use_baunatal = false;
   bool use_biome_world = false;
+  bool use_dungeon = false;
+  std::uint32_t dungeon_floor_arg = 1u;
   std::string season_arg = "spring";
   std::string mode_arg = "domination";
   std::string mod_path;
@@ -10144,13 +10280,20 @@ int main(int argc, char** argv) {
       headless_frames = std::atoi(argv[++i]);
     } else if (arg == "--map" && i + 1 < argc) {
       const std::string map_arg = argv[++i];
-      if (map_arg == "world" || map_arg == "biomes") {
+      if (map_arg == "dungeon") {
+        use_dungeon = true;
+      } else if (map_arg == "world" || map_arg == "biomes") {
         use_biome_world = true;
       } else if (map_arg == "baunatal") {
         use_parkhaus = true;
         use_baunatal = true;
       } else if (map_arg == "parkhaus") {
         use_parkhaus = true;
+      }
+    } else if (arg == "--floor" && i + 1 < argc) {
+      const int f = std::atoi(argv[++i]);
+      if (f >= 1 && f <= 8) {
+        dungeon_floor_arg = static_cast<std::uint32_t>(f);
       }
     } else if (arg == "--season" && i + 1 < argc) {
       season_arg = argv[++i];
@@ -10172,8 +10315,8 @@ int main(int argc, char** argv) {
       return 0;
     }
   }
-  if (use_biome_world) {
-    // The biome world owns its own GLB-free geometry, so the building flags yield.
+  if (use_biome_world || use_dungeon) {
+    // The biome world and subterranean dungeon own their own geometry, so building flags yield.
     use_parkhaus = false;
     use_baunatal = false;
   }
@@ -10228,7 +10371,15 @@ int main(int argc, char** argv) {
     }
   };
 
-  if (use_biome_world) {
+  if (use_dungeon) {
+    app->setupDungeonMap(dungeon_floor_arg);
+    if (const auto* fl = app->dungeon_sys.currentFloor()) {
+      spec.player_spawn_pos = fl->spawn_pos;
+    }
+    spec.arena_half_extent_m = 48.0;
+    spec.bvh_triangle_count = app->bvh.triangles().size();
+    spec.pe_static_mesh_count = app->pe_scene.dungeon_renderer.stats().static_arch_mesh_count;
+  } else if (use_biome_world) {
     // Step 17: open-world biomes, seasons and the playable Deep Rift Chasm.
     app->setupBiomeWorldMap();
     app->applyInitialBiomeSeason(season_arg);

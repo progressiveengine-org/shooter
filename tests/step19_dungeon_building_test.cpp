@@ -385,11 +385,30 @@ void testFloorTransitionBarrelStoveAndBaunameshRelay() {
 }
 
 void test3DRendererCC0PropsZeroLightsAndHudReserve() {
+  // HUD reserve & CombatHudRenderer Step-19 paint check (jammed radar, cryo vignette, build bar).
   CombatHudState hud{};
   hud.dungeon_hud_active = false;
   CHECK(dungeonHudPillReserve(hud) == 0.0);
   hud.dungeon_hud_active = true;
+  hud.dungeon_floor_label = "F2 ACID & CRYO -75C";
+  hud.dungeon_temp_c = -75.0;
+  hud.dungeon_suit_battery = 0.72;
+  hud.dungeon_cryo_vignette = 0.85;
+  hud.dungeon_radar_online = false;
+  hud.dungeon_build_mode = true;
+  hud.dungeon_selected_buildable = "BARREL STOVE";
+  hud.dungeon_build_hint = "Warms Squad Inside -75 C Cryo Pockets";
+  hud.dungeon_ghost_valid = true;
   CHECK(dungeonHudPillReserve(hud) >= 48.0);
+  CombatHudRenderer hud_renderer;
+  hud_renderer.init(640, 360);
+  hud_renderer.paint(hud);
+  CHECK(hud_renderer.rgbaPixels().size() == 640u * 360u * 4u);
+  hud.dungeon_radar_online = true;
+  hud.dungeon_ghost_valid = false;
+  hud.dungeon_ghost_reason = "UNSUPPORTED OVER CHASM";
+  hud_renderer.paint(hud);
+  CHECK(hud_renderer.version() >= 2u);
 
 #if SH_HAS_PROGRESSIVE_ENGINE
   DungeonSystem sys;

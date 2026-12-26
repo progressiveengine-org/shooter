@@ -1538,7 +1538,8 @@
       const statusEl = document.getElementById('boot-status');
       function loadWasm() {
         const s = document.createElement('script');
-        s.src = 'shooter_web.js';
+        const vParam = new URLSearchParams(window.location.search).get('v');
+        s.src = vParam ? ('shooter_web.js?v=' + encodeURIComponent(vParam)) : 'shooter_web.js';
         document.body.appendChild(s);
       }
       if (window.crossOriginIsolated) {

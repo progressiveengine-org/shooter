@@ -1130,11 +1130,15 @@ void Dungeon3DRenderer::rebuildFloor(
                    abyss_wall_mat, "chasm_rail_l");
         addBoxMesh(arch_group_, 2.4, 0.08, 0.08, {hz.center.x + 3.05, fy + 0.86, rz},
                    abyss_wall_mat, "chasm_rail_r");
+        // Glowing central BRIDGE ANCHOR chevron strip between inner bollards!
+        auto anchor_mat = makeEmissiveMat(0xf59e0bu, 1.35, "chasm_bridge_anchor");
+        addBoxMesh(arch_group_, 2.2, 0.04, 0.22, {hz.center.x, fy + 0.025, rz},
+                   anchor_mat, "chasm_bridge_anchor_pad");
       }
       hv.surface_mat = makeEmissiveMat(0x1e293bu, 0.85, "chasm_mist", true, 0.68);
       hv.surface_mesh = addBoxMesh(arch_group_, wx - 0.1, 0.12, wz - 0.1,
                                    {hz.center.x, fy - 3.6, hz.center.z}, hv.surface_mat, "chasm_abyss_floor");
-      stats_.static_arch_mesh_count += 17u;
+      stats_.static_arch_mesh_count += 19u;
     } else if (hz.kind == gameplay::DungeonHazardKind::AcidVat) {
       // Recessed containment trough + safety bollards + bubbling toxic lime acid + vapor haze.
       addBoxMesh(arch_group_, wx, 1.0, 0.24,
@@ -1151,6 +1155,9 @@ void Dungeon3DRenderer::rebuildFloor(
           addBoxMesh(arch_group_, 0.12, 0.88, 0.12, {hz.center.x + bx, fy + 0.44, rz},
                      caution_mat, "acid_bollard");
         }
+        auto anchor_mat = makeEmissiveMat(0x4ade80u, 1.35, "acid_bridge_anchor");
+        addBoxMesh(arch_group_, 2.2, 0.04, 0.22, {hz.center.x, fy + 0.025, rz},
+                   anchor_mat, "acid_bridge_anchor_pad");
       }
       // Bubbling toxic lime surface + translucent drifting corrosive vapor blanket.
       hv.surface_mat = makeEmissiveMat(0x4ade80u, 1.45, "acid_surface", true, 0.86);
@@ -1162,17 +1169,24 @@ void Dungeon3DRenderer::rebuildFloor(
       hv.base_y = fy - 0.52;
       stats_.static_arch_mesh_count += 14u;
     } else if (hz.kind == gameplay::DungeonHazardKind::ElectricArc) {
-      // Overhead twin Tesla emitter pylons + glowing cyan floor arc grate.
+      // Overhead twin Tesla emitter pylons + glowing spark tips + floor arc grate.
       auto steel_mat = makeSurfaceMat(0x4b5563u, 64.0, "arc_emitter_steel");
       hv.surface_mat = makeEmissiveMat(0x38bdf8u, 1.45, "arc_emitter_glow", true, 0.62);
+      auto spark_mat = makeEmissiveMat(0x7dd3fcu, 1.85, "arc_emitter_spark_tip");
       addBoxMesh(arch_group_, 0.36, 1.15, 0.36,
                  {hz.center.x - 1.4, fy + ch - 0.65, hz.center.z}, steel_mat, "arc_coil_l");
       addBoxMesh(arch_group_, 0.36, 1.15, 0.36,
                  {hz.center.x + 1.4, fy + ch - 0.65, hz.center.z}, steel_mat, "arc_coil_r");
+      auto tip_l = fs::make<fs::Mesh>(fs::sphereGeometry(0.18, 10, 8), spark_mat);
+      tip_l->position.set(hz.center.x - 1.4, fy + ch - 1.25, hz.center.z);
+      arch_group_->add(tip_l);
+      auto tip_r = fs::make<fs::Mesh>(fs::sphereGeometry(0.18, 10, 8), spark_mat);
+      tip_r->position.set(hz.center.x + 1.4, fy + ch - 1.25, hz.center.z);
+      arch_group_->add(tip_r);
       hv.surface_mesh = addBoxMesh(arch_group_, wx * 0.72, 0.06, wz * 0.72,
                                    {hz.center.x, fy + 0.03, hz.center.z}, hv.surface_mat, "arc_floor_pad");
       hv.base_y = fy + 0.03;
-      stats_.static_arch_mesh_count += 3u;
+      stats_.static_arch_mesh_count += 5u;
     } else if (hz.kind == gameplay::DungeonHazardKind::CryoPocket) {
       // Crystalline -75 C frost sheet + hanging ceiling icicles + rim crystal spires.
       hv.surface_mat = makeEmissiveMat(0x7dd3fcu, 0.80, "cryo_frost_layer", true, 0.42);
@@ -1187,14 +1201,25 @@ void Dungeon3DRenderer::rebuildFloor(
         cone->position.set(hz.center.x + ox, fy + ch - 0.65, hz.center.z + oz);
         cone->name = "cryo_icicle_" + std::to_string(ic);
         arch_group_->add(cone);
-        // Upward-jutting crystalline floor frost spires framing the -75 C threshold!
-        auto spire = fs::make<fs::Mesh>(fs::cylinderGeometry(0.04, 0.34, 1.35, 6), ice_mat);
-        spire->position.set(hz.center.x + (ic % 2 == 0 ? -1.0 : 1.0) * (hz.half_extents.x - 1.4),
-                            fy + 0.65,
-                            hz.center.z + (ic < 2 ? 0.82 : -0.65) * hz.half_extents.z);
-        spire->name = "cryo_floor_spire_" + std::to_string(ic);
-        arch_group_->add(spire);
-        stats_.static_arch_mesh_count += 2u;
+        // Multi-shard crystalline floor frost clusters framing the -75 C threshold!
+        const double sx = hz.center.x + (ic % 2 == 0 ? -1.0 : 1.0) * (hz.half_extents.x - 1.45);
+        const double sz = hz.center.z + (ic < 2 ? 0.82 : -0.65) * hz.half_extents.z;
+        const double tilt_s = (ic % 2 == 0) ? -1.0 : 1.0;
+        auto main_shard = fs::make<fs::Mesh>(fs::cylinderGeometry(0.03, 0.30, 1.45, 6), ice_mat);
+        main_shard->position.set(sx, fy + 0.70, sz);
+        main_shard->rotation.z = tilt_s * 0.14;
+        arch_group_->add(main_shard);
+        auto side_a = fs::make<fs::Mesh>(fs::cylinderGeometry(0.025, 0.22, 0.96, 6), ice_mat);
+        side_a->position.set(sx - tilt_s * 0.26, fy + 0.45, sz + 0.18);
+        side_a->rotation.z = -tilt_s * 0.28;
+        side_a->rotation.x = 0.18;
+        arch_group_->add(side_a);
+        auto side_b = fs::make<fs::Mesh>(fs::cylinderGeometry(0.02, 0.18, 0.74, 5), ice_mat);
+        side_b->position.set(sx + tilt_s * 0.16, fy + 0.34, sz - 0.22);
+        side_b->rotation.z = tilt_s * 0.32;
+        side_b->rotation.x = -0.22;
+        arch_group_->add(side_b);
+        stats_.static_arch_mesh_count += 4u;
       }
       hv.base_y = fy + 0.03;
       ++stats_.static_arch_mesh_count;
@@ -1357,6 +1382,12 @@ void Dungeon3DRenderer::rebuildFloor(
                                     "lift_beacon_" + std::to_string(tr.transition_id), true, 0.88);
     addBoxMesh(tv.group, 1.6, 0.14, 0.18, {0.0, std::min(3.9, ch - 0.6), 1.36},
                tv.beacon_mat, "lift_status_sign");
+    // Floor-number indicator chevron bars mounted on the lift stanchion face.
+    for (std::uint32_t fi = 0u; fi < std::min<std::uint32_t>(floor.floor_number, 5u); ++fi) {
+      addBoxMesh(tv.group, 0.22, 0.08, 0.10,
+                 {-1.32, 1.45 + 0.18 * static_cast<double>(fi), 1.36},
+                 tv.beacon_mat, "lift_floor_pip_" + std::to_string(fi));
+    }
     interact_group_->add(tv.group);
     transitions_.push_back(std::move(tv));
   }
