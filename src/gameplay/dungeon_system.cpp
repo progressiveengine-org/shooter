@@ -527,6 +527,52 @@ BuildGhostPreview DungeonSystem::updateGhostPreview(const Vec3& player_pos,
                          floor_y,
                          player_pos.z + fwd_z * clamped_reach};
   ghost_.yaw_rad = player_yaw_rad;
+
+  // Magnetic bridge-snap assist: when aiming a TimberBridge near a Chasm, AcidVat,
+  // or ThinIce trench, cleanly center the span over the trench and align perpendicular
+  // to its banks so tactical bridging in live 3D gameplay snaps onto the anchor pads.
+  if (fl != nullptr && ghost_.kind == BuildableKind::TimberBridge) {
+    double best_dist = 1e9;
+    Vec3 snapped_pos = ghost_.position;
+    double snapped_yaw = ghost_.yaw_rad;
+    bool did_snap = false;
+    for (const auto& hz : fl->hazards) {
+      if (!hz.active) {
+        continue;
+      }
+      if (hz.kind != DungeonHazardKind::Chasm &&
+          hz.kind != DungeonHazardKind::AcidVat &&
+          hz.kind != DungeonHazardKind::ThinIce) {
+        continue;
+      }
+      if (hz.half_extents.x >= hz.half_extents.z) {
+        const double dz = std::abs(ghost_.position.z - hz.center.z);
+        const double dx = std::abs(ghost_.position.x - hz.center.x);
+        if (dx <= std::max(0.8, hz.half_extents.x - 0.6) &&
+            dz <= hz.half_extents.z + 2.2 && dz < best_dist) {
+          best_dist = dz;
+          snapped_pos = Vec3{ghost_.position.x, floor_y, hz.center.z};
+          snapped_yaw = 0.0;
+          did_snap = true;
+        }
+      } else {
+        const double dx = std::abs(ghost_.position.x - hz.center.x);
+        const double dz = std::abs(ghost_.position.z - hz.center.z);
+        if (dz <= std::max(0.8, hz.half_extents.z - 0.6) &&
+            dx <= hz.half_extents.x + 2.2 && dx < best_dist) {
+          best_dist = dx;
+          snapped_pos = Vec3{hz.center.x, floor_y, ghost_.position.z};
+          snapped_yaw = kPi * 0.5;
+          did_snap = true;
+        }
+      }
+    }
+    if (did_snap) {
+      ghost_.position = snapped_pos;
+      ghost_.yaw_rad = snapped_yaw;
+    }
+  }
+
   ghost_.valid = validatePlacement(ghost_.kind, ghost_.position, ghost_.yaw_rad,
                                    ghost_.has_support, ghost_.enough_resources, ghost_.reason);
   return ghost_;
@@ -1347,7 +1393,6 @@ DungeonDefinition makeStep19ProvingDungeon() {
       {render::DungeonPropKind::RockFace02, {9.2, 0.0, 9.4}, -0.55, 1.20},
       {render::DungeonPropKind::FloodLights, {-5.0, 0.0, 7.6}, 0.55, 1.0},
       {render::DungeonPropKind::PortableGenerator, {-6.4, 0.0, 8.2}, 0.35, 1.0},
-      {render::DungeonPropKind::OldMilitaryCrate, {4.4, 0.0, 7.8}, -0.30, 1.0},
       {render::DungeonPropKind::ConcreteRoadBarrier, {3.6, 0.0, 4.4}, 0.18, 1.0},
       {render::DungeonPropKind::ConcreteRoadBarrier02, {-3.8, 0.0, 4.2}, -0.15, 1.0},
       {render::DungeonPropKind::ModularPipes, {-9.5, 0.0, 6.2}, 1.57, 1.0},
@@ -1478,7 +1523,6 @@ DungeonDefinition makeStep19ProvingDungeon() {
       {render::DungeonPropKind::RockFace01, {9.5, -18.0, -14.5}, -0.60, 1.1},
       {render::DungeonPropKind::BarrelStove, {-5.4, -18.0, -21.0}, 0.25, 1.0},
       {render::DungeonPropKind::FloodLights, {5.5, -18.0, -21.5}, -2.3, 1.0},
-      {render::DungeonPropKind::OldMilitaryCrate, {4.2, -18.0, -19.5}, 0.15, 1.0},
       {render::DungeonPropKind::HangingIndustrialLamp, {0.0, -13.5, -14.0}, 0.0, 1.0},
   };
   f2.rooms.push_back(std::move(f2_cryo));

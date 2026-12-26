@@ -274,6 +274,11 @@ class MobsAndLairsSystem {
                            EntityId local_player_id = kInvalidEntityId);
 
   [[nodiscard]] const std::vector<MobInstance>& mobs() const noexcept { return mobs_; }
+  /** Replaces the rendered mob roster directly (used by Step-19/20/21 dungeons to drive Mob3DRenderer). */
+  void setVisualMobsForRender(std::vector<MobInstance> mobs) {
+    mobs_ = std::move(mobs);
+    lairs_.clear();
+  }
   [[nodiscard]] const std::vector<MobLair>& lairs() const noexcept { return lairs_; }
   [[nodiscard]] const std::vector<KineticDebrisProjectile>& kineticDebris() const noexcept {
     return kinetic_debris_;

@@ -70,6 +70,14 @@ void testGhostPreviewAndSupportValidation() {
   CHECK(g_bridge.valid);
   CHECK(g_bridge.has_support);
 
+  // 3b) Magnetic bridge-snap assist: aiming slightly angled near the Chasm brink snaps squarely across z = -1.5.
+  const BuildGhostPreview g_snap = sys.updateGhostPreview({0.3, 0.0, 4.4}, 0.22, 4.6);
+  CHECK(g_snap.active);
+  CHECK(g_snap.valid);
+  CHECK(g_snap.has_support);
+  CHECK(std::abs(g_snap.position.z - (-1.5)) < 1e-6);
+  CHECK(std::abs(g_snap.yaw_rad) < 1e-6);
+
   // 4) Invalid placement outside all rooms (deep solid rock at x = 80).
   const BuildGhostPreview g_oob = sys.updateGhostPreview({80.0, 0.0, 10.0}, 0.0, 3.0);
   CHECK(!g_oob.valid);

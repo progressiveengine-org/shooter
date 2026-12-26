@@ -5139,6 +5139,39 @@ struct WebShooterApp {
     }
     pe_scene.syncHeroEntities(d_heroes, hud_state.thermal_active, sim_time_s, dt_s);
 
+    // Sync active non-hero Step-16 sculpted mobs (Kinetic, VoltPack, AegisBreacher,
+    // GravBehemoth, PsyWeaver, AcidHusk, Phantom) & boss seismic shockwave rings.
+    std::vector<shooter::gameplay::MobInstance> d_mobs;
+    for (const auto& en : dungeon_sys.activeEnemies()) {
+      if (!en.alive || en.is_hero_entity) {
+        continue;
+      }
+      shooter::gameplay::MobInstance m{};
+      m.mob_id = 30000u + en.enemy_id;
+      m.kind = en.mob_kind;
+      m.position = en.position;
+      m.home_pos = en.home_pos;
+      m.yaw_rad = en.yaw_rad;
+      m.height_m = (en.mob_kind == shooter::gameplay::MobKind::GravBehemoth)
+                       ? 2.85
+                       : ((en.mob_kind == shooter::gameplay::MobKind::VoltPack) ? 1.10 : 1.85);
+      m.health = en.hp;
+      m.max_health = en.max_hp;
+      m.alive = en.alive;
+      m.anim_phase_rad = en.anim_phase_rad;
+      m.hit_flash_s = en.hit_flash_s;
+      m.cloak_alpha = (en.mob_kind == shooter::gameplay::MobKind::Phantom) ? 0.42 : 1.0;
+      m.boss_phase = en.boss_phase;
+      m.state = (en.attack_telegraph > 0.35) ? shooter::gameplay::MobBehaviorState::Attack
+                                             : shooter::gameplay::MobBehaviorState::Pursue;
+      d_mobs.push_back(m);
+    }
+    mobs_sys.setVisualMobsForRender(std::move(d_mobs));
+    for (const auto& sw_orig : last_dungeon_tick.seismic_wave_origins) {
+      pe_scene.mob_renderer.spawnShockwaveRing(sw_orig, 14.0, 0xe879f9u, 1.25);
+    }
+    pe_scene.syncMobsAndLairs(mobs_sys, hud_state.thermal_active, sim_time_s, dt_s);
+
     // Apply dungeon environmental/enemy damage & safe-room healing to local operator.
     const shooter::CharacterProxyState local_ch = currentCharacterCopy();
     if (local_ch.alive && !dev_state.god_mode) {
@@ -5428,6 +5461,9 @@ struct WebShooterApp {
     }
     if (step16_pull_timer_s > 0.0) {
       step16_pull_timer_s = std::max(0.0, step16_pull_timer_s - dt_s);
+    }
+    if (is_dungeon_map) {
+      return;
     }
 
     const shooter::CharacterProxyState local_ch = currentCharacterCopy();
@@ -13443,7 +13479,26 @@ struct WebShooterApp {
       const int wet_pct = static_cast<int>(std::lround(
           std::clamp(pe_scene.wetness_system.wetness(), 0.0, 1.0) * 100.0));
       char line_buf[192];
-      if (gas_mask.equipped) {
+      const bool dungeon_telemetry = (is_dungeon_map && dungeon_sys.isActive());
+      if (dungeon_telemetry) {
+        const auto* fl = dungeon_sys.currentFloor();
+        const int depth_m =
+            fl != nullptr ? static_cast<int>(std::lround(std::abs(fl->floor_y_m) + 12.0)) : 12;
+        if (gas_mask.equipped) {
+          std::snprintf(line_buf,
+                        sizeof(line_buf),
+                        "DEPTH -%dM | MASK %d%% | %s",
+                        depth_m,
+                        mask_pct,
+                        shooter::gameplay::dungeonDifficultyName(dungeon_sys.difficultyTier()));
+        } else {
+          std::snprintf(line_buf,
+                        sizeof(line_buf),
+                        "SUBTERRANEAN -%dM | %s",
+                        depth_m,
+                        shooter::gameplay::dungeonDifficultyName(dungeon_sys.difficultyTier()));
+        }
+      } else if (gas_mask.equipped) {
         std::snprintf(line_buf,
                       sizeof(line_buf),
                       "WX %s | PORTALS %zu/%zu | MASK %d%% | WET %d%%",
@@ -13466,11 +13521,13 @@ struct WebShooterApp {
       const double bw = narrow ? 232.0 : 262.0;
       const double bh = 18.0;
       const bool storm = (weather.preset() != fs::env::WeatherPreset::Clear);
-      g.fillStyle("rgba(15, 20, 18, 0.82)");
+      g.fillStyle(dungeon_telemetry ? "rgba(11, 20, 28, 0.86)" : "rgba(15, 20, 18, 0.82)");
       g.beginPath();
       g.roundRect(bx, by, bw, bh, 4.0);
       g.fill();
-      g.strokeStyle(storm ? "rgba(112, 186, 245, 0.78)" : "rgba(116, 134, 102, 0.52)");
+      g.strokeStyle(dungeon_telemetry
+                        ? "rgba(56, 189, 248, 0.65)"
+                        : (storm ? "rgba(112, 186, 245, 0.78)" : "rgba(116, 134, 102, 0.52)"));
       g.lineWidth(1.0);
       g.beginPath();
       g.roundRect(bx, by, bw, bh, 4.0);
@@ -13478,8 +13535,10 @@ struct WebShooterApp {
       g.font("700 8.5px ui-monospace, monospace");
       g.textAlign("left");
       g.textBaseline("middle");
-      g.fillStyle(storm ? "rgba(176, 226, 255, 0.98)" : "rgba(206, 222, 202, 0.94)");
-      g.fillText(fitTextLabel(line_buf, narrow ? 26u : 28u), bx + 7.0, by + bh * 0.5 + 0.5);
+      g.fillStyle(dungeon_telemetry
+                      ? "rgba(186, 230, 253, 0.96)"
+                      : (storm ? "rgba(176, 226, 255, 0.98)" : "rgba(206, 222, 202, 0.94)"));
+      g.fillText(fitTextLabel(line_buf, narrow ? 26u : 30u), bx + 7.0, by + bh * 0.5 + 0.5);
     }
 
     // 2) Pulsing hazard warning pill above the reticle.
