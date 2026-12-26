@@ -362,33 +362,38 @@ void addWallSectionWithPillars(const std::shared_ptr<fs::Group>& parent,
   addBoxMesh(parent, w, ceiling_h, d, mid, wall_mat, tag + "_wall");
   ++mesh_count;
 
-  // Lower concrete dado bumper plinth for visual grounding and beveled depth.
-  const double plinth_w = along_x ? len : (wall_thick + 0.18);
-  const double plinth_d = along_x ? (wall_thick + 0.18) : len;
-  addBoxMesh(parent, plinth_w, 0.42, plinth_d,
-             {mid.x, floor_y + 0.21, mid.z}, trim_mat, tag + "_dado");
-  ++mesh_count;
+  // Lower concrete dado bumper plinth + continuous wall conduit pipe for beveled depth.
+  const double plinth_w = along_x ? len : (wall_thick + 0.22);
+  const double plinth_d = along_x ? (wall_thick + 0.22) : len;
+  addBoxMesh(parent, plinth_w, 0.44, plinth_d,
+             {mid.x, floor_y + 0.22, mid.z}, trim_mat, tag + "_dado");
+  addBoxMesh(parent, plinth_w, 0.14, plinth_d,
+             {mid.x, floor_y + 1.35, mid.z}, trim_mat, tag + "_conduit_rail");
+  mesh_count += 2u;
 
   // Upper structural cornice beam at ceiling line.
-  addBoxMesh(parent, plinth_w, 0.36, plinth_d,
-             {mid.x, floor_y + ceiling_h - 0.18, mid.z}, trim_mat, tag + "_cornice");
+  addBoxMesh(parent, plinth_w, 0.38, plinth_d,
+             {mid.x, floor_y + ceiling_h - 0.19, mid.z}, trim_mat, tag + "_cornice");
   ++mesh_count;
 
-  // Vertical steel H-beam pilasters every ~4.8 m along long cavern walls.
-  const int bays = std::max(1, static_cast<int>(std::floor(len / 4.8)));
+  // Vertical steel H-beam pilasters every ~4.5 m along long cavern walls.
+  const int bays = std::max(1, static_cast<int>(std::floor(len / 4.5)));
   for (int i = 1; i < bays; ++i) {
     const double t = static_cast<double>(i) / static_cast<double>(bays);
     const double px = start.x + dx * t;
     const double pz = start.z + dz * t;
-    addBoxMesh(parent, 0.34, ceiling_h, 0.34,
+    addBoxMesh(parent, 0.38, ceiling_h, 0.38,
                {px, floor_y + ceiling_h * 0.5, pz}, trim_mat,
                tag + "_pilaster_" + std::to_string(i));
-    ++mesh_count;
+    addBoxMesh(parent, 0.56, 0.36, 0.56,
+               {px, floor_y + 0.18, pz}, trim_mat,
+               tag + "_pilaster_base_" + std::to_string(i));
+    mesh_count += 2u;
 
-    // Industrial glowing sconce strip mounted at eye-to-lintel height (zero fs::Light).
+    // Industrial glowing sconce strip + vertical warm/cool glow bar (zero fs::Light).
     if (i % 2 == 1) {
-      addBoxMesh(parent, along_x ? 0.42 : 0.42, 0.14, along_x ? 0.42 : 0.42,
-                 {px, floor_y + std::min(3.4, ceiling_h - 1.1), pz},
+      addBoxMesh(parent, 0.44, 0.18, 0.44,
+                 {px, floor_y + std::min(3.5, ceiling_h - 1.0), pz},
                  glow_mat, tag + "_sconce_" + std::to_string(i));
       ++mesh_count;
     }
@@ -878,31 +883,54 @@ void Dungeon3DRenderer::rebuildFloor(
     ++stats_.static_arch_mesh_count;
 
     if (room.has_ceiling_beams) {
+      auto cone_mat = fs::basic({
+          .color = fs::Color(pal.strip_glow_hex),
+          .transparent = true,
+          .opacity = 0.085,
+          .side = fs::Side::Double,
+          .depthWrite = false,
+          .fog = false,
+          .blending = fs::Blending::Additive,
+          .emissive = fs::Color(pal.strip_glow_hex),
+          .emissiveIntensity = 0.85,
+          .name = "room_lamp_cone_" + std::to_string(room.room_id),
+      });
       const double span_z = room.half_extents.z * 2.0;
-      const int rib_count = std::max(2, static_cast<int>(std::floor(span_z / 5.2)));
+      const int rib_count = std::max(2, static_cast<int>(std::floor(span_z / 5.0)));
       for (int ri = 1; ri < rib_count; ++ri) {
         const double rz = (room.center.z - room.half_extents.z) +
                           span_z * (static_cast<double>(ri) / static_cast<double>(rib_count));
-        // Overhead transverse I-beam flange & web.
-        addBoxMesh(arch_group_, room.half_extents.x * 2.0 - 0.4, 0.34, 0.38,
-                   {room.center.x, fy + ch - 0.17, rz}, trim_mat,
+        // Overhead transverse I-beam flange & longitudinal cable duct.
+        addBoxMesh(arch_group_, room.half_extents.x * 2.0 - 0.4, 0.36, 0.40,
+                   {room.center.x, fy + ch - 0.18, rz}, trim_mat,
                    "room_" + std::to_string(room.room_id) + "_rib_" + std::to_string(ri));
         ++stats_.static_arch_mesh_count;
 
-        // Angled knee-brace haunch blocks on both wall shoulders.
-        addBoxMesh(arch_group_, 0.65, 0.85, 0.34,
-                   {room.center.x - room.half_extents.x + 0.45, fy + ch - 0.65, rz},
-                   trim_mat, "room_" + std::to_string(room.room_id) + "_haunch_w");
-        addBoxMesh(arch_group_, 0.65, 0.85, 0.34,
-                   {room.center.x + room.half_extents.x - 0.45, fy + ch - 0.65, rz},
-                   trim_mat, "room_" + std::to_string(room.room_id) + "_haunch_e");
-        stats_.static_arch_mesh_count += 2u;
+        // Stepped knee-brace haunch gussets on both wall shoulders.
+        addBoxMesh(arch_group_, 0.85, 0.45, 0.38,
+                   {room.center.x - room.half_extents.x + 0.55, fy + ch - 0.52, rz},
+                   trim_mat, "room_" + std::to_string(room.room_id) + "_haunch_w1");
+        addBoxMesh(arch_group_, 0.45, 0.95, 0.36,
+                   {room.center.x - room.half_extents.x + 0.34, fy + ch - 0.92, rz},
+                   trim_mat, "room_" + std::to_string(room.room_id) + "_haunch_w2");
+        addBoxMesh(arch_group_, 0.85, 0.45, 0.38,
+                   {room.center.x + room.half_extents.x - 0.55, fy + ch - 0.52, rz},
+                   trim_mat, "room_" + std::to_string(room.room_id) + "_haunch_e1");
+        addBoxMesh(arch_group_, 0.45, 0.95, 0.36,
+                   {room.center.x + room.half_extents.x - 0.34, fy + ch - 0.92, rz},
+                   trim_mat, "room_" + std::to_string(room.room_id) + "_haunch_e2");
+        stats_.static_arch_mesh_count += 4u;
 
-        // Emissive overhead bunker lamp tube (ZERO fs::Light!).
-        addBoxMesh(arch_group_, std::min(3.8, room.half_extents.x * 0.72), 0.10, 0.18,
-                   {room.center.x, fy + ch - 0.38, rz}, strip_mat,
+        // Emissive overhead bunker lamp tube + soft additive volumetric shaft (ZERO fs::Light!).
+        addBoxMesh(arch_group_, std::min(4.2, room.half_extents.x * 0.74), 0.12, 0.22,
+                   {room.center.x, fy + ch - 0.40, rz}, strip_mat,
                    "room_" + std::to_string(room.room_id) + "_lamp_" + std::to_string(ri));
-        ++stats_.static_arch_mesh_count;
+        auto shaft = fs::make<fs::Mesh>(
+            fs::cylinderGeometry(0.55, 2.35, std::max(2.0, ch - 0.8), 10, 1, true), cone_mat);
+        shaft->position.set(room.center.x, fy + ch * 0.5 - 0.2, rz);
+        shaft->name = "room_" + std::to_string(room.room_id) + "_shaft_" + std::to_string(ri);
+        arch_group_->add(shaft);
+        stats_.static_arch_mesh_count += 2u;
       }
     }
 
@@ -1045,11 +1073,15 @@ void Dungeon3DRenderer::rebuildFloor(
                  {hz.center.x, fy + 0.06, hz.center.z - hz.half_extents.z - 0.12}, caution_mat, "acid_curb_n");
       addBoxMesh(arch_group_, wx, 0.12, 0.22,
                  {hz.center.x, fy + 0.06, hz.center.z + hz.half_extents.z + 0.12}, caution_mat, "acid_curb_s");
-      hv.surface_mat = makeEmissiveMat(0x4ade80u, 1.35, "acid_surface", true, 0.82);
+      // Bubbling toxic lime surface + translucent drifting corrosive vapor blanket.
+      hv.surface_mat = makeEmissiveMat(0x4ade80u, 1.45, "acid_surface", true, 0.86);
       hv.surface_mesh = addBoxMesh(arch_group_, wx - 0.12, 0.14, wz - 0.12,
-                                   {hz.center.x, fy - 0.55, hz.center.z}, hv.surface_mat, "acid_pool_fluid");
-      hv.base_y = fy - 0.55;
-      stats_.static_arch_mesh_count += 5u;
+                                   {hz.center.x, fy - 0.52, hz.center.z}, hv.surface_mat, "acid_pool_fluid");
+      auto vapor_mat = makeEmissiveMat(0x84cc16u, 0.90, "acid_vapor", true, 0.16);
+      addBoxMesh(arch_group_, wx - 0.3, 0.48, wz - 0.3,
+                 {hz.center.x, fy - 0.14, hz.center.z}, vapor_mat, "acid_toxic_haze");
+      hv.base_y = fy - 0.52;
+      stats_.static_arch_mesh_count += 6u;
     } else if (hz.kind == gameplay::DungeonHazardKind::ElectricArc) {
       // Overhead twin Tesla emitter pylons + glowing cyan floor arc grate.
       auto steel_mat = makeSurfaceMat(0x4b5563u, 64.0, "arc_emitter_steel");
@@ -1370,14 +1402,16 @@ Dungeon3DRenderer::StructureVisual Dungeon3DRenderer::createStructureVisual(
       flue->position.set(0.0, 1.52, -0.14);
       sv.group->add(flue);
     }
-    // Glowing orange hearth ember core + ground warmth-radius shimmer ring (zero fs::Light!).
-    auto ember = fs::make<fs::Mesh>(fs::sphereGeometry(0.24, 12, 10), sv.accent_mat);
-    ember->position.set(0.0, 0.52, 0.26);
+    // Recessed glowing orange hearth coals inside firebox + iron grate + subtle ground warmth ring.
+    auto firebox_mat = makeSurfaceMat(0x1f1b18u, 18.0, "stove_firebox_frame");
+    addBoxMesh(sv.group, 0.30, 0.24, 0.14, {0.0, 0.44, 0.33}, firebox_mat, "stove_firebox_hood");
+    auto ember = fs::make<fs::Mesh>(fs::sphereGeometry(0.13, 12, 10), sv.accent_mat);
+    ember->position.set(0.0, 0.42, 0.35);
     sv.group->add(ember);
-    auto ring_geo = fs::torusGeometry(1.15, 0.04, 8, 28);
+    auto ring_geo = fs::torusGeometry(1.25, 0.032, 8, 28);
     ring_geo->rotateX(kHalfPi);
     sv.glow_ring = fs::make<fs::Mesh>(ring_geo, sv.accent_mat);
-    sv.glow_ring->position.set(0.0, 0.08, 0.0);
+    sv.glow_ring->position.set(0.0, 0.06, 0.0);
     sv.group->add(sv.glow_ring);
   } else {
     // BaunameshRelay: tactical folding tripod, transceiver box, tall antenna mast & green pulse ring.
@@ -1766,10 +1800,10 @@ ArenaGeometrySpec buildDungeonFloorArena(const gameplay::DungeonSystem& sys,
     out_scene->scene->fog = std::make_shared<fs::Fog>(fs::Color(fl->fog_color_hex), 12.0, 62.0);
 
     // Strictly 2 static base scene lights (identical to range/biome maps) + ZERO dynamic lights.
-    auto hemi = fs::hemisphereLight(fs::Color(0xb8c8dc), fs::Color(0x1f242c), 0.78);
+    auto hemi = fs::hemisphereLight(fs::Color(0xd0e6fc), fs::Color(0x2d3542), 0.96);
     hemi->name = "dungeon_base_hemisphere_light";
-    auto key = fs::directionalLight(fs::Color(0xffe6c4), 0.95);
-    key->position.set(16.0, 34.0, 12.0);
+    auto key = fs::directionalLight(fs::Color(0xffecd2), 1.28);
+    key->position.set(14.0, 32.0, 18.0);
     key->castShadow = false;
     key->name = "dungeon_base_key_light";
     out_scene->scene->add(hemi, key);

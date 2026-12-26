@@ -1282,7 +1282,7 @@ DungeonShotResult DungeonSystem::fireShot(const Vec3& ray_origin,
 DungeonDefinition makeStep19ProvingDungeon() {
   DungeonDefinition def{};
   def.dungeon_id = "step19_proving_shaft";
-  def.title = "WALDAU SUBTERRANEAN PROVING SHAFT";
+  def.title = "PROVING SHAFT";
   def.description =
       "Two-floor subterranean engineering dungeon testing multi-level shafts, "
       "power switches, blast airlocks, and all 5 anomalous-physics buildables.";
@@ -1291,7 +1291,7 @@ DungeonDefinition makeStep19ProvingDungeon() {
   // --- FLOOR 1: Granite Adit + Electric Gallery + Chasm + Lift ---
   FloorLayout f1{};
   f1.floor_number = 1u;
-  f1.name = "FLOOR 1: GRANITE ADIT & ARC GALLERY";
+  f1.name = "GRANITE ADIT & ARC GALLERY";
   f1.subtitle = "Bridge the chasm, ground plasma arcs, and power the service lift";
   f1.primary_theme = DungeonRoomTheme::GraniteAdit;
   f1.floor_y_m = 0.0;
@@ -1299,8 +1299,8 @@ DungeonDefinition makeStep19ProvingDungeon() {
   f1.ambient_temp_c = 11.0;
   f1.gravity_scale = 1.0;
   f1.radar_jammed_by_depth = true;
-  f1.fog_color_hex = 0x151c24u;
-  f1.fog_density = 0.017;
+  f1.fog_color_hex = 0x161f29u;
+  f1.fog_density = 0.015;
   f1.spawn_pos = Vec3{0.0, 0.0, 12.0};
   f1.spawn_yaw_rad = 0.0;
 
@@ -1312,14 +1312,19 @@ DungeonDefinition makeStep19ProvingDungeon() {
   f1_entry.half_extents = Vec3{11.0, 2.8, 9.0};
   f1_entry.connected_rooms = {102u};
   f1_entry.props = {
-      {render::DungeonPropKind::RockFace01, {-9.2, 0.0, 12.5}, 0.45, 1.15},
-      {render::DungeonPropKind::RockFace02, {9.2, 0.0, 11.8}, -0.55, 1.20},
-      {render::DungeonPropKind::FloodLights, {-4.2, 0.0, 13.8}, 0.55, 1.0},
-      {render::DungeonPropKind::PortableGenerator, {-5.6, 0.0, 14.2}, 0.35, 1.0},
-      {render::DungeonPropKind::OldMilitaryCrate, {4.6, 0.0, 13.2}, -0.30, 1.0},
-      {render::DungeonPropKind::ConcreteRoadBarrier, {2.8, 0.0, 8.2}, 0.15, 1.0},
-      {render::DungeonPropKind::ModularPipes, {-9.5, 0.0, 7.2}, 1.57, 1.0},
-      {render::DungeonPropKind::IndustrialCagedSconce, {9.8, 2.6, 8.5}, -1.57, 1.0},
+      {render::DungeonPropKind::RockFace01, {-9.2, 0.0, 9.8}, 0.45, 1.15},
+      {render::DungeonPropKind::RockFace02, {9.2, 0.0, 9.4}, -0.55, 1.20},
+      {render::DungeonPropKind::FloodLights, {-5.0, 0.0, 7.6}, 0.55, 1.0},
+      {render::DungeonPropKind::PortableGenerator, {-6.4, 0.0, 8.2}, 0.35, 1.0},
+      {render::DungeonPropKind::OldMilitaryCrate, {4.4, 0.0, 7.8}, -0.30, 1.0},
+      {render::DungeonPropKind::ConcreteRoadBarrier, {3.6, 0.0, 4.4}, 0.18, 1.0},
+      {render::DungeonPropKind::ConcreteRoadBarrier02, {-3.8, 0.0, 4.2}, -0.15, 1.0},
+      {render::DungeonPropKind::ModularPipes, {-9.5, 0.0, 6.2}, 1.57, 1.0},
+      {render::DungeonPropKind::Barrel01, {6.8, 0.0, 6.8}, 0.0, 1.0},
+      {render::DungeonPropKind::PropaneTank, {6.1, 0.0, 7.2}, 0.45, 1.0},
+      {render::DungeonPropKind::WornMetalRack, {-8.6, 0.0, 11.4}, 1.57, 1.0},
+      {render::DungeonPropKind::AmmoBox, {5.2, 0.0, 7.4}, 0.25, 1.0},
+      {render::DungeonPropKind::IndustrialCagedSconce, {9.8, 2.6, 7.5}, -1.57, 1.0},
   };
   f1.rooms.push_back(std::move(f1_entry));
 
@@ -1365,7 +1370,7 @@ DungeonDefinition makeStep19ProvingDungeon() {
       Vec3{0.0, 0.0, -1.5}, Vec3{9.5, 2.0, 2.4}, 32.0, 10.0, 3.0, 0.0, 1.0, false, false, true});
   f1.hazards.push_back(DungeonHazardZone{
       1002u, DungeonHazardKind::ElectricArc, "PLASMA-ELECTRIC ARC CONDUIT",
-      Vec3{0.0, 0.0, -11.5}, Vec3{6.5, 2.5, 4.0}, 20.0, 12.0, 2.2, 0.0, 1.0, false, false, true});
+      Vec3{0.0, 0.0, -11.5}, Vec3{6.5, 2.5, 4.0}, 20.0, 12.0, 2.2, 1.6, 1.0, false, false, true});
 
   f1.switches.push_back(PowerSwitch{
       2001u, "FLOOR 1 LIFT BREAKER", Vec3{7.6, 0.0, -13.0}, 3.2, false, 3001u, 4001u});
@@ -1375,7 +1380,7 @@ DungeonDefinition makeStep19ProvingDungeon() {
   f1.checkpoints.push_back(SquadCheckpoint{
       5001u, "ADIT ENTRY STAGING", Vec3{0.0, 0.0, 13.5}, 4.5, true, false, 15.0});
   f1.loot_caches.push_back(LootCache{
-      6001u, "UNION ENGINEERING CRATE", Vec3{4.6, 0.0, 13.2}, 2.8, false, false,
+      6001u, "UNION ENGINEERING CRATE", Vec3{4.4, 0.0, 7.8}, 2.8, false, false,
       320u, 8u, 4u, ""});
   f1.transitions.push_back(VerticalTransition{
       4001u, "SHAFT LIFT TO FLOOR 2", DungeonTransitionKind::Lift,
@@ -1384,11 +1389,11 @@ DungeonDefinition makeStep19ProvingDungeon() {
   EncounterWave f1_wave{};
   f1_wave.wave_id = 7001u;
   f1_wave.title = "ADIT AUTOMATON AMBUSH";
-  f1_wave.trigger_center = Vec3{0.0, 0.0, -9.0};
-  f1_wave.trigger_radius_m = 10.0;
+  f1_wave.trigger_center = Vec3{0.0, 0.0, 6.0};
+  f1_wave.trigger_radius_m = 14.0;
   f1_wave.spawns = {
       {true, MobKind::Kinetic, render::HeroEntityKind::CorruptedFactoryBot,
-       Vec3{-4.2, 0.0, -13.5}, 0.25, 190.0f, false, "CORRUPTED BOT-1"},
+       Vec3{-3.4, 0.0, -7.8}, 0.25, 190.0f, false, "CORRUPTED BOT-1"},
       {false, MobKind::Kinetic, render::HeroEntityKind::CorruptedFactoryBot,
        Vec3{4.0, 0.0, -12.8}, -0.25, 140.0f, false, "KINETIC STALKER"},
   };
@@ -1398,16 +1403,16 @@ DungeonDefinition makeStep19ProvingDungeon() {
   // --- FLOOR 2: Flooded Acid Vat + -75 C Cryo Pocket + Thin Ice + Extraction ---
   FloorLayout f2{};
   f2.floor_number = 2u;
-  f2.name = "FLOOR 2: ACID COLLECTOR & -75 C CRYO POCKET";
+  f2.name = "ACID COLLECTOR & -75C CRYO";
   f2.subtitle = "Bridge acid & thin ice, warm squad with Barrel Stove, extract";
   f2.primary_theme = DungeonRoomTheme::CryoPocket;
   f2.floor_y_m = -18.0;
   f2.ceiling_height_m = 5.8;
-  f2.ambient_temp_c = -75.0;
+  f2.ambient_temp_c = -6.0;
   f2.gravity_scale = 0.78;
   f2.radar_jammed_by_depth = true;
-  f2.fog_color_hex = 0x10222du;
-  f2.fog_density = 0.020;
+  f2.fog_color_hex = 0x132734u;
+  f2.fog_density = 0.017;
   f2.spawn_pos = Vec3{0.0, -18.0, 12.0};
   f2.spawn_yaw_rad = 0.0;
 
@@ -1419,10 +1424,13 @@ DungeonDefinition makeStep19ProvingDungeon() {
   f2_acid.half_extents = Vec3{11.0, 2.9, 10.0};
   f2_acid.connected_rooms = {202u};
   f2_acid.props = {
-      {render::DungeonPropKind::ModularIndustrialPipes01, {-9.0, -18.0, 8.0}, 1.57, 1.1},
-      {render::DungeonPropKind::Barrel02, {7.2, -18.0, 10.5}, 0.0, 1.0},
-      {render::DungeonPropKind::PropaneTank, {6.2, -18.0, 10.8}, 0.4, 1.0},
-      {render::DungeonPropKind::OldGasMask, {-3.0, -18.0, 12.2}, 0.0, 1.0},
+      {render::DungeonPropKind::ModularIndustrialPipes01, {-9.0, -18.0, 7.5}, 1.57, 1.1},
+      {render::DungeonPropKind::ModularPipes, {9.2, -18.0, 7.2}, -1.57, 1.0},
+      {render::DungeonPropKind::FloodLights, {-5.2, -18.0, 7.4}, 0.45, 1.0},
+      {render::DungeonPropKind::Barrel02, {6.8, -18.0, 7.5}, 0.0, 1.0},
+      {render::DungeonPropKind::PropaneTank, {5.8, -18.0, 8.0}, 0.4, 1.0},
+      {render::DungeonPropKind::OldGasMask, {-3.4, -18.0, 7.6}, 0.2, 1.0},
+      {render::DungeonPropKind::OldMilitaryCrate, {4.2, -18.0, 8.4}, -0.35, 1.0},
       {render::DungeonPropKind::ModularAirductCircular01, {0.0, -13.6, 5.5}, 0.0, 1.0},
   };
   f2.rooms.push_back(std::move(f2_acid));
@@ -1466,13 +1474,13 @@ DungeonDefinition makeStep19ProvingDungeon() {
   EncounterWave f2_wave{};
   f2_wave.wave_id = 7002u;
   f2_wave.title = "CRYO POCKET PREDATORS";
-  f2_wave.trigger_center = Vec3{0.0, -18.0, -14.0};
-  f2_wave.trigger_radius_m = 11.0;
+  f2_wave.trigger_center = Vec3{0.0, -18.0, 4.0};
+  f2_wave.trigger_radius_m = 16.0;
   f2_wave.spawns = {
       {true, MobKind::Phantom, render::HeroEntityKind::Yeti,
-       Vec3{-3.8, -18.0, -16.5}, 0.25, 260.0f, false, "CRYO YETI"},
+       Vec3{-3.8, -18.0, -12.5}, 0.25, 260.0f, false, "CRYO YETI"},
       {true, MobKind::Phantom, render::HeroEntityKind::PolarBear,
-       Vec3{4.2, -18.0, -15.0}, -0.35, 240.0f, false, "ARCTIC BEAR"},
+       Vec3{4.2, -18.0, -11.8}, -0.35, 240.0f, false, "ARCTIC BEAR"},
   };
   f2.waves.push_back(std::move(f2_wave));
   def.floors.push_back(std::move(f2));

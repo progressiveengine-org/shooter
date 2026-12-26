@@ -1357,9 +1357,13 @@ struct WebShooterApp {
       director.buildNavMeshFromBvh(bvh, nav_min, nav_max, 2.0);
     }
 
-    npc_registry.spawnDefaultCampNpcs(spawn_pos);
+    if (!is_dungeon_map) {
+      npc_registry.spawnDefaultCampNpcs(spawn_pos);
+      applyTimePreset(current_time_preset);
+    } else {
+      npc_registry.clear();
+    }
     visit_upper_deck_recorded = false;
-    applyTimePreset(current_time_preset);
     syncStep8UiLists();
   }
 
@@ -5155,7 +5159,20 @@ struct WebShooterApp {
     hud_state.dungeon_title = dungeon_sys.definition().title;
     if (const auto* fl = dungeon_sys.currentFloor()) {
       hud_state.dungeon_floor_label =
-          "F" + std::to_string(fl->floor_number) + ": " + fl->name;
+          "F" + std::to_string(fl->floor_number) + " " + fl->name;
+    }
+    if (hud_canvas) {
+      hud_canvas.setAttribute("data-dungeon-floor",
+                              std::to_string(dungeon_sys.currentFloorNumber()));
+      hud_canvas.setAttribute("data-dungeon-radar",
+                              last_dungeon_tick.radar_online ? "1" : "0");
+      hud_canvas.setAttribute("data-dungeon-built",
+                              std::to_string(dungeon_sys.structuresBuiltCount()));
+      hud_canvas.setAttribute(
+          "data-dungeon-temp",
+          std::to_string(static_cast<int>(std::lround(last_dungeon_tick.local_temp_c))));
+      hud_canvas.setAttribute("data-dungeon-build-mode",
+                              dungeon_sys.buildModeActive() ? "1" : "0");
     }
     hud_state.dungeon_difficulty_label =
         shooter::gameplay::dungeonDifficultyName(dungeon_sys.difficultyTier());
@@ -7207,7 +7224,7 @@ struct WebShooterApp {
     }
 
     vault_fences.clear();
-    {
+    if (!is_dungeon_map) {
       shooter::gameplay::VaultableFence f1{};
       f1.fence_id = 9101u;
       f1.center = spawn_pos + shooter::Vec3{0.0, 0.52, -5.0};
@@ -7219,15 +7236,16 @@ struct WebShooterApp {
       f2.center = spawn_pos + shooter::Vec3{4.8, 0.52, -3.5};
       f2.half_extents = shooter::Vec3{2.2, 0.52, 0.14};
       vault_fences.push_back(f2);
-    }
 
-    for (const auto& fence : vault_fences) {
-      shooter::gameplay::appendVaultableFenceTriangles(
-          tris, fence, fence.fence_id == 9101u ? kDevFenceObjectIdA : kDevFenceObjectIdB);
+      for (const auto& fence : vault_fences) {
+        shooter::gameplay::appendVaultableFenceTriangles(
+            tris, fence, fence.fence_id == 9101u ? kDevFenceObjectIdA : kDevFenceObjectIdB);
+      }
+      bvh.build(std::move(tris));
+      ground_weapons.spawnDefaultTestWeapons(spawn_pos);
+    } else {
+      ground_weapons.clear();
     }
-    bvh.build(std::move(tris));
-
-    ground_weapons.spawnDefaultTestWeapons(spawn_pos);
 
     if (pe_scene.scene) {
       third_person_rig.init(pe_scene.scene);
@@ -9586,6 +9604,10 @@ struct WebShooterApp {
     director.clear();
     match_stats = shooter::gameplay::PlayerMatchStats{};
     pending_barrel_blasts.clear();
+    if (is_dungeon_map) {
+      // Subterranean dungeon floors own their own safe rooms, checkpoints & hazards.
+      return;
+    }
 
     // Permanent spawn Safe Zone around spawn_pos, generous enough that nothing
     // hostile can reach the operator before they step out of camp.
@@ -15935,7 +15957,8 @@ struct WebShooterApp {
       const double bw = std::min(fw - 28.0, 540.0);
       const double bh = 54.0;
       const double bx = cx - bw * 0.5;
-      const double by = std::max(80.0, fh - 178.0);
+      const double chat_clearance = (w < 980) ? 242.0 : 178.0;
+      const double by = std::max(80.0, fh - chat_clearance);
       const bool ok = hud_state.dungeon_ghost_valid;
       const int sr = ok ? 34 : 239;
       const int sg = ok ? 197 : 68;
@@ -17321,8 +17344,10 @@ struct WebShooterApp {
     squad.updateMemberFromState(squadmate_state, squad_viewer_pos);
 
     pe_scene.syncObjectivesAndLoot(game_modes, loot_registry, sim_time_s);
-    pe_scene.syncStep7WorldEffects(director, squad, tactical, sim_time_s);
-    pe_scene.syncSafeZoneNpcs(npc_registry, sim_time_s);
+    if (!is_dungeon_map) {
+      pe_scene.syncStep7WorldEffects(director, squad, tactical, sim_time_s);
+      pe_scene.syncSafeZoneNpcs(npc_registry, sim_time_s);
+    }
     pe_scene.vfx.step(dt_s);
     pe_scene.vfx.syncToScene();
 
@@ -17511,7 +17536,9 @@ struct WebShooterApp {
     server.setLagCompensationEnabled(true);
 
     local_player_id = server.spawnPlayer(spawn_pos, 0);
-    if (parkhaus_info_ptr != nullptr && !parkhaus_info_ptr->bot_spawns.empty()) {
+    if (is_dungeon_map) {
+      // Dungeon floors populate their own sculpted hero/mob waves; skip outdoor range target bots.
+    } else if (parkhaus_info_ptr != nullptr && !parkhaus_info_ptr->bot_spawns.empty()) {
       const auto& spawns = parkhaus_info_ptr->bot_spawns;
       for (std::size_t i = 0; i < spawns.size() && i < 6; ++i) {
         const shooter::Vec3& p = spawns[i];
