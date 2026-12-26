@@ -5176,7 +5176,9 @@ struct WebShooterApp {
       hv.yaw_rad = en.yaw_rad;
       hv.scale = (en.hero_kind == shooter::render::HeroEntityKind::RiftLeviathan)
                      ? 1.22
-                     : (en.is_boss ? 1.15 : 0.96);
+                     : ((en.is_boss && en.hero_kind == shooter::render::HeroEntityKind::Yeti)
+                            ? 1.34
+                            : (en.is_boss ? 1.18 : 0.96));
       hv.anim_phase_rad = en.anim_phase_rad;
       hv.attack_telegraph = en.attack_telegraph;
       hv.boss_phase = en.boss_phase;

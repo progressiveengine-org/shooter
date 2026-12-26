@@ -455,21 +455,26 @@ void DungeonSystem::spawnWaveEnemies(EncounterWave& wave) {
     const DungeonEnemySpawnSpec& anchor = wave.spawns.front();
     for (std::uint32_t ri = 0u; ri < extra; ++ri) {
       const double side = (ri % 2u == 0u) ? -1.0 : 1.0;
-      const double step_m = 2.0 + 0.6 * static_cast<double>(ri / 2u);
+      const double step_m = 3.2 + 0.8 * static_cast<double>(ri / 2u);
       Vec3 cand{anchor.position.x + side * step_m, anchor.position.y,
-                anchor.position.z - 0.6 * static_cast<double>(ri + 1u)};
+                anchor.position.z - 0.9 * static_cast<double>(ri + 1u)};
       if (fl != nullptr && (!isPointInsideAnyRoom(*fl, cand) || isPointOverVoidHazard(*fl, cand))) {
-        cand = Vec3{anchor.position.x + side * 1.1, anchor.position.y, anchor.position.z};
+        cand = Vec3{anchor.position.x + side * 1.6, anchor.position.y, anchor.position.z};
       }
+      const bool cryo_floor = (fl != nullptr && fl->ambient_temp_c <= -20.0);
       DungeonActiveEnemy rein{};
       rein.enemy_id = next_enemy_id_++;
       rein.wave_id = wave.wave_id;
-      rein.is_hero_entity = (ri % 2u == 0u) ? true : anchor.is_hero_entity;
-      rein.mob_kind = anchor.is_hero_entity ? MobKind::VoltPack : anchor.mob_kind;
-      rein.hero_kind =
-          (fl != nullptr && fl->ambient_temp_c <= -20.0)
-              ? render::HeroEntityKind::Yeti
-              : render::HeroEntityKind::CorruptedFactoryBot;
+      if (cryo_floor) {
+        // Diversify sub-zero surge packs (Phantom + Corrupted Bot) so boss Yeti stands unmistakably unique!
+        rein.is_hero_entity = (ri % 2u == 0u);
+        rein.hero_kind = render::HeroEntityKind::CorruptedFactoryBot;
+        rein.mob_kind = MobKind::Phantom;
+      } else {
+        rein.is_hero_entity = (ri % 2u == 0u);
+        rein.mob_kind = MobKind::VoltPack;
+        rein.hero_kind = render::HeroEntityKind::CorruptedFactoryBot;
+      }
       rein.callsign =
           std::string(tier_ == DungeonDifficultyTier::AnomalySurge ? "SURGE ESCORT #"
                                                                    : "HARD ESCORT #") +

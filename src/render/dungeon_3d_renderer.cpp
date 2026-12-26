@@ -1028,21 +1028,27 @@ void Dungeon3DRenderer::rebuildFloor(
   // 1) Build detailed subterranean architecture for every RoomNode.
   for (const auto& room : floor.rooms) {
     const ThemePalette pal = paletteForTheme(room.theme);
-    auto floor_mat = makeSurfaceMat(pal.floor_hex, 22.0,
-                                    "room_floor_" + std::to_string(room.room_id), tex_floor);
+    const bool is_cryo_theme = (room.theme == gameplay::DungeonRoomTheme::CryoVault ||
+                                room.theme == gameplay::DungeonRoomTheme::CryoPocket);
+    auto floor_mat = makeSurfaceMat(pal.floor_hex, is_cryo_theme ? 68.0 : 22.0,
+                                    "room_floor_" + std::to_string(room.room_id),
+                                    is_cryo_theme ? nullptr : tex_floor);
     auto wall_mat = makeSurfaceMat(pal.wall_hex, pal.wall_shininess,
-                                   "room_wall_" + std::to_string(room.room_id), tex_wall);
-    auto trim_mat = makeSurfaceMat(pal.trim_hex, 48.0,
-                                   "room_trim_" + std::to_string(room.room_id), tex_metal);
-    auto ceil_mat = makeSurfaceMat(pal.ceiling_hex, 12.0,
+                                   "room_wall_" + std::to_string(room.room_id),
+                                   is_cryo_theme ? nullptr : tex_wall);
+    auto trim_mat = makeSurfaceMat(pal.trim_hex, is_cryo_theme ? 96.0 : 48.0,
+                                   "room_trim_" + std::to_string(room.room_id),
+                                   is_cryo_theme ? nullptr : tex_metal);
+    auto ceil_mat = makeSurfaceMat(pal.ceiling_hex, is_cryo_theme ? 36.0 : 12.0,
                                    "room_ceil_" + std::to_string(room.room_id));
     auto strip_mat = makeEmissiveMat(pal.strip_glow_hex, 1.35,
                                      "room_strip_glow_" + std::to_string(room.room_id));
 
     // Walkable floor deck slabs + bolted center walkway & floor expansion joints.
     const auto slabs = computeWalkableFloorSlabs(room, floor);
-    auto runner_mat = makeSurfaceMat(pal.trim_hex, 36.0,
-                                     "room_runner_" + std::to_string(room.room_id), tex_metal);
+    auto runner_mat = makeSurfaceMat(pal.trim_hex, is_cryo_theme ? 88.0 : 36.0,
+                                     "room_runner_" + std::to_string(room.room_id),
+                                     is_cryo_theme ? nullptr : tex_metal);
     for (std::size_t si = 0; si < slabs.size(); ++si) {
       const Rect2D& s = slabs[si];
       addBoxMesh(arch_group_, s.max_x - s.min_x, 0.50, s.max_z - s.min_z,
@@ -1192,6 +1198,12 @@ void Dungeon3DRenderer::rebuildFloor(
           addBoxMesh(arch_group_, p_len + 0.4, 0.18, 0.78,
                      {p_mid, fy + door_h + 0.06, z_pos},
                      ceil_mat, "portal_flange_" + std::to_string(room.room_id));
+          if (is_cryo_theme) {
+            addBoxMesh(arch_group_, p_len - 0.6, 0.09, 0.84,
+                       {p_mid, fy + door_h + 0.18, z_pos},
+                       strip_mat, "cryo_portal_glow_bar_" + std::to_string(room.room_id));
+            ++stats_.static_arch_mesh_count;
+          }
           const int gussets = std::max(2, static_cast<int>(std::floor(p_len / 4.2)));
           for (int gi = 1; gi < gussets; ++gi) {
             const double gx = p.span_min + p_len * (static_cast<double>(gi) / static_cast<double>(gussets));
@@ -1314,18 +1326,36 @@ void Dungeon3DRenderer::rebuildFloor(
           stats_.static_arch_mesh_count += 3u;
         }
       }
-      // Twin overhead copper high-voltage busbar rails spanning the chamber ceiling.
+      // Twin overhead copper high-voltage busbar rails + cross-trusses & insulator drops.
       for (int sx : {-1, 1}) {
         auto bus = fs::make<fs::Mesh>(
-            fs::cylinderGeometry(0.10, 0.10, room.half_extents.z * 1.85, 10), copper_bus_mat);
+            fs::cylinderGeometry(0.11, 0.11, room.half_extents.z * 1.85, 10), copper_bus_mat);
         bus->rotation.x = kHalfPi;
         bus->position.set(room.center.x + static_cast<double>(sx) * (room.half_extents.x * 0.46),
                           fy + ch - 0.95, room.center.z);
         arch_group_->add(bus);
-        ++stats_.static_arch_mesh_count;
+        // Riveted floor cable-trench plates flanking the entry walkway.
+        addBoxMesh(arch_group_, 1.15, 0.04, room.half_extents.z * 1.45,
+                   {room.center.x + static_cast<double>(sx) * 3.1, fy + 0.02, room.center.z},
+                   xfmr_mat, "substation_cable_grate_" + std::to_string(sx > 0 ? 1 : 0));
+        stats_.static_arch_mesh_count += 2u;
+      }
+      for (int bi = 1; bi <= bays; ++bi) {
+        const double bz = (room.center.z - room.half_extents.z) +
+                          (room.half_extents.z * 2.0) * (static_cast<double>(bi) / static_cast<double>(bays + 1));
+        addBoxMesh(arch_group_, room.half_extents.x * 1.05, 0.14, 0.22,
+                   {room.center.x, fy + ch - 0.80, bz}, xfmr_mat,
+                   "substation_bus_truss_" + std::to_string(bi));
+        for (int sx : {-1, 1}) {
+          auto drop = fs::make<fs::Mesh>(fs::cylinderGeometry(0.08, 0.12, 0.55, 8), ceramic_mat);
+          drop->position.set(room.center.x + static_cast<double>(sx) * (room.half_extents.x * 0.46),
+                             fy + ch - 1.25, bz);
+          arch_group_->add(drop);
+        }
+        stats_.static_arch_mesh_count += 3u;
       }
     } else if (room.theme == gameplay::DungeonRoomTheme::PipeMaze) {
-      // Multi-tier subterranean overhead coolant pipe mains, flange collars & vertical wall risers.
+      // Multi-tier subterranean overhead coolant pipe mains, transverse flanged pipe bridges & risers.
       auto pipe_steel_mat = makeSurfaceMat(0x3f545cu, 56.0, "pipemaze_coolant_main");
       auto pipe_copper_mat = makeSurfaceMat(0x9a5b38u, 74.0, "pipemaze_copper_pipe");
       auto valve_glow_mat = makeEmissiveMat(0x34d399u, 1.35, "pipemaze_pressure_gauge");
@@ -1345,6 +1375,17 @@ void Dungeon3DRenderer::rebuildFloor(
       for (int ri = 1; ri <= risers; ++ri) {
         const double rz = (room.center.z - room.half_extents.z) +
                           (room.half_extents.z * 2.0) * (static_cast<double>(ri) / static_cast<double>(risers + 1));
+        // Overhead transverse flanged coolant pipe bridge with glowing emerald valve handwheel!
+        auto cross_p = fs::make<fs::Mesh>(
+            fs::cylinderGeometry(0.18, 0.18, room.half_extents.x * 1.88, 12), pipe_copper_mat);
+        cross_p->rotation.z = kHalfPi;
+        cross_p->position.set(room.center.x, fy + ch - 1.18, rz);
+        arch_group_->add(cross_p);
+        auto wheel_geo = fs::torusGeometry(0.32, 0.045, 8, 18);
+        auto wheel = fs::make<fs::Mesh>(wheel_geo, valve_glow_mat);
+        wheel->position.set(room.center.x + ((ri % 2 == 0) ? 2.6 : -2.6), fy + ch - 1.48, rz);
+        arch_group_->add(wheel);
+        stats_.static_arch_mesh_count += 2u;
         for (int sx : {-1, 1}) {
           const double rx = room.center.x + static_cast<double>(sx) * (room.half_extents.x - 0.72);
           auto riser = fs::make<fs::Mesh>(fs::cylinderGeometry(0.16, 0.16, ch - 0.6, 10), pipe_steel_mat);
@@ -1357,39 +1398,69 @@ void Dungeon3DRenderer::rebuildFloor(
           stats_.static_arch_mesh_count += 2u;
         }
       }
+    } else if (room.theme == gameplay::DungeonRoomTheme::SafeRoom) {
+      // Glowing emerald Safe Room portal sign bar guiding squads toward shelter & checkpoints!
+      auto safe_beacon = makeEmissiveMat(0x4ade80u, 1.55, "saferoom_portal_beacon");
+      addBoxMesh(arch_group_, 0.22, 0.22, 3.6,
+                 {room.center.x + room.half_extents.x - 0.12, fy + 3.45, room.center.z},
+                 safe_beacon, "saferoom_east_beacon");
+      ++stats_.static_arch_mesh_count;
     } else if (room.theme == gameplay::DungeonRoomTheme::CryoVault) {
-      // Frosted steel cryo ribs & illuminated cylindrical bio-specimen containment pods (ZERO fs::Light).
-      auto pod_cap_mat = makeSurfaceMat(0x384d60u, 76.0, "cryo_pod_steel_cap");
-      auto pod_glass_mat = makeSurfaceMat(0x7dd3fcu, 110.0, "cryo_pod_glass", nullptr, true, 0.34);
-      auto pod_core_mat = makeEmissiveMat(0x38bdf8u, 1.55, "cryo_pod_stasis_core", true, 0.82);
-      auto cryo_frost_mat = makeSurfaceMat(0xc8ecffu, 92.0, "cryo_vault_frost_rib", nullptr, true, 0.80);
+      // Frosted steel cryo ribs & museum-grade cylindrical bio-specimen containment pods (ZERO fs::Light).
+      auto pod_cap_mat = makeSurfaceMat(0x283848u, 82.0, "cryo_pod_steel_cap");
+      auto pod_glass_mat = makeSurfaceMat(0x7dd3fcu, 118.0, "cryo_pod_glass", nullptr, true, 0.30);
+      auto pod_core_mat = makeEmissiveMat(0x38bdf8u, 1.65, "cryo_pod_stasis_core", true, 0.85);
+      auto pod_sample_mat = makeEmissiveMat(0xbae6fdu, 1.85, "cryo_pod_sample_ring", true, 0.90);
+      auto cryo_frost_mat = makeSurfaceMat(0xc8ecffu, 96.0, "cryo_vault_frost_rib", nullptr, true, 0.80);
       if (room.half_extents.z >= 9.0) {
         for (int pz_i : {-1, 1}) {
           for (int sx : {-1, 1}) {
             const double px = room.center.x + static_cast<double>(sx) * (room.half_extents.x - 2.35);
             const double pz = room.center.z + static_cast<double>(pz_i) * 4.4;
-            auto base = fs::make<fs::Mesh>(fs::cylinderGeometry(0.92, 1.05, 0.55, 14), pod_cap_mat);
-            base->position.set(px, fy + 0.275, pz);
+            auto base = fs::make<fs::Mesh>(fs::cylinderGeometry(0.95, 1.12, 0.56, 16), pod_cap_mat);
+            base->position.set(px, fy + 0.28, pz);
             arch_group_->add(base);
-            auto top = fs::make<fs::Mesh>(fs::cylinderGeometry(1.00, 0.92, 0.45, 14), pod_cap_mat);
-            top->position.set(px, fy + 3.55, pz);
+            auto top = fs::make<fs::Mesh>(fs::cylinderGeometry(1.04, 0.94, 0.48, 16), pod_cap_mat);
+            top->position.set(px, fy + 3.56, pz);
             arch_group_->add(top);
-            auto glass = fs::make<fs::Mesh>(fs::cylinderGeometry(0.76, 0.76, 2.85, 16), pod_glass_mat);
-            glass->position.set(px, fy + 1.95, pz);
+            // Overhead cryogenic coolant feed pipe connecting pod cap to the vaulted ceiling!
+            const double feed_h = std::max(0.5, ch - 3.80);
+            auto feed = fs::make<fs::Mesh>(fs::cylinderGeometry(0.18, 0.22, feed_h, 10), pod_cap_mat);
+            feed->position.set(px, fy + 3.80 + feed_h * 0.5, pz);
+            arch_group_->add(feed);
+            auto glass = fs::make<fs::Mesh>(fs::cylinderGeometry(0.76, 0.76, 2.86, 18), pod_glass_mat);
+            glass->position.set(px, fy + 1.96, pz);
             arch_group_->add(glass);
-            auto core = fs::make<fs::Mesh>(fs::cylinderGeometry(0.24, 0.24, 2.55, 12), pod_core_mat);
-            core->position.set(px, fy + 1.95, pz);
+            auto core = fs::make<fs::Mesh>(fs::cylinderGeometry(0.22, 0.22, 2.58, 12), pod_core_mat);
+            core->position.set(px, fy + 1.96, pz);
             arch_group_->add(core);
-            auto collar_geo = fs::torusGeometry(0.84, 0.06, 8, 20);
-            collar_geo->rotateX(kHalfPi);
-            auto collar = fs::make<fs::Mesh>(collar_geo, pod_core_mat);
-            collar->position.set(px, fy + 0.60, pz);
-            arch_group_->add(collar);
-            stats_.static_arch_mesh_count += 5u;
+            // Dual glowing stasis collar rings (lower & upper) + suspended specimen sample rings.
+            for (double cy : {0.60, 3.28}) {
+              auto collar_geo = fs::torusGeometry(0.86, 0.06, 8, 22);
+              collar_geo->rotateX(kHalfPi);
+              auto collar = fs::make<fs::Mesh>(collar_geo, pod_core_mat);
+              collar->position.set(px, fy + cy, pz);
+              arch_group_->add(collar);
+            }
+            for (double sy : {1.45, 2.05, 2.65}) {
+              auto sample_geo = fs::torusGeometry(0.42, 0.045, 8, 18);
+              sample_geo->rotateX(kHalfPi);
+              auto sample = fs::make<fs::Mesh>(sample_geo, pod_sample_mat);
+              sample->position.set(px, fy + sy, pz);
+              arch_group_->add(sample);
+            }
+            // Three external dark-steel protective structural cage struts (120 deg spacing).
+            for (int si = 0; si < 3; ++si) {
+              const double sang = (static_cast<double>(si) / 3.0) * 2.0 * kPi + 0.35;
+              auto strut = fs::make<fs::Mesh>(fs::boxGeometry(0.11, 2.95, 0.11), pod_cap_mat);
+              strut->position.set(px + std::cos(sang) * 0.86, fy + 1.96, pz + std::sin(sang) * 0.86);
+              arch_group_->add(strut);
+            }
+            stats_.static_arch_mesh_count += 13u;
           }
         }
       }
-      // Subtle translucent ceiling frost spears framing the sub-zero vault rafters.
+      // Translucent ceiling frost spears framing the sub-zero vault rafters.
       for (int fi = -2; fi <= 2; ++fi) {
         const double fx = room.center.x + static_cast<double>(fi) * (room.half_extents.x * 0.34);
         const double fh = 0.65 + 0.22 * static_cast<double>(std::abs(fi % 2));
@@ -1638,27 +1709,27 @@ void Dungeon3DRenderer::rebuildFloor(
       ++stats_.static_arch_mesh_count;
     } else if (hz.kind == gameplay::DungeonHazardKind::ThinIce) {
       // Translucent fracturing ice sheet suspended over dark freezing chasm water,
-      // etched with angular dark-blue fissure crack lines and amber rim markers.
-      hv.surface_mat = makeSurfaceMat(0xa5e4fcu, 105.0, "thin_ice_sheet", nullptr, true, 0.74);
-      hv.surface_mesh = addBoxMesh(arch_group_, wx - 0.08, 0.16, wz - 0.08,
-                                   {hz.center.x, fy - 0.08, hz.center.z}, hv.surface_mat, "thin_ice_deck");
+      // elevated cleanly above the walkway strip with vivid angular dark-cobalt crack lines.
+      hv.surface_mat = makeSurfaceMat(0x9ce6ffu, 110.0, "thin_ice_sheet", nullptr, true, 0.84);
+      hv.surface_mesh = addBoxMesh(arch_group_, wx - 0.08, 0.05, wz - 0.08,
+                                   {hz.center.x, fy + 0.036, hz.center.z}, hv.surface_mat, "thin_ice_deck");
       auto crack_mat = makeSurfaceMat(0x041d30u, 92.0, "thin_ice_crack_seam");
       const double crack_xs[6] = {-6.2, -3.6, -1.2, 1.1, 3.8, 6.0};
       const double crack_angs[6] = {0.42, -0.52, 0.36, -0.44, 0.56, -0.38};
       for (int ci = 0; ci < 6; ++ci) {
-        auto crack = fs::make<fs::Mesh>(fs::boxGeometry(0.15, 0.032, wz * 0.90), crack_mat);
-        crack->position.set(hz.center.x + crack_xs[ci], fy + 0.024, hz.center.z);
+        auto crack = fs::make<fs::Mesh>(fs::boxGeometry(0.16, 0.032, wz * 0.90), crack_mat);
+        crack->position.set(hz.center.x + crack_xs[ci], fy + 0.060, hz.center.z);
         crack->rotation.y = crack_angs[ci];
         arch_group_->add(crack);
       }
       // Subtle amber rim curbs signaling the fragile ThinIce threshold for TimberBridge placement.
-      addBoxMesh(arch_group_, wx, 0.08, 0.16,
-                 {hz.center.x, fy + 0.04, hz.center.z + hz.half_extents.z + 0.08}, caution_mat, "ice_curb_s");
-      addBoxMesh(arch_group_, wx, 0.08, 0.16,
-                 {hz.center.x, fy + 0.04, hz.center.z - hz.half_extents.z - 0.08}, caution_mat, "ice_curb_n");
+      addBoxMesh(arch_group_, wx, 0.09, 0.16,
+                 {hz.center.x, fy + 0.045, hz.center.z + hz.half_extents.z + 0.08}, caution_mat, "ice_curb_s");
+      addBoxMesh(arch_group_, wx, 0.09, 0.16,
+                 {hz.center.x, fy + 0.045, hz.center.z - hz.half_extents.z - 0.08}, caution_mat, "ice_curb_n");
       auto abyss_ice = makeEmissiveMat(0x0c4a6eu, 0.65, "thin_ice_underwater", true, 0.78);
       addBoxMesh(arch_group_, wx, 0.12, wz, {hz.center.x, fy - 2.2, hz.center.z}, abyss_ice, "thin_ice_water");
-      hv.base_y = fy - 0.08;
+      hv.base_y = fy + 0.036;
       stats_.static_arch_mesh_count += 10u;
     } else if (hz.kind == gameplay::DungeonHazardKind::SeismicVent) {
       hv.surface_mat = makeEmissiveMat(0xf97316u, 1.35, "seismic_vent_glow", true, 0.70);
