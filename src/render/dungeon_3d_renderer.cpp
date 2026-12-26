@@ -222,7 +222,7 @@ struct ThemePalette {
     case gameplay::DungeonRoomTheme::CryoPocket:
       return {0x7c9eb6u, 0x53738cu, 0xa2cce6u, 0x2b4257u, 0x7dd3fcu, 78.0};
     case gameplay::DungeonRoomTheme::TungstenArena:
-      return {0x353942u, 0x252830u, 0x855a3du, 0x171a21u, 0xe879f9u, 56.0};
+      return {0x444a58u, 0x333946u, 0x9c6e4bu, 0x20242eu, 0xe879f9u, 62.0};
     case gameplay::DungeonRoomTheme::IndustrialSubstation:
       return {0x4c535bu, 0x3a414au, 0x786544u, 0x21272eu, 0xfbbf24u, 30.0};
     case gameplay::DungeonRoomTheme::PipeMaze:
@@ -405,27 +405,28 @@ void buildTungstenBeltArenaCover(const std::shared_ptr<fs::Group>& parent,
                                  double floor_y,
                                  std::size_t& mesh_count) {
   // Monumental Floor-5 fractured scorched equatorial tungsten belt centerpiece + cover ring.
-  auto tungsten_mat = makeSurfaceMat(0x2c3039u, 82.0, "tungsten_belt_armor");
-  auto char_mat = makeSurfaceMat(0x1a1c22u, 44.0, "tungsten_belt_charred_rib");
-  auto slag_mat = makeEmissiveMat(0xf97316u, 1.55, "tungsten_belt_slag");
-  auto plasma_fissure_mat = makeEmissiveMat(0xe879f9u, 1.45, "tungsten_belt_rift_fissure", true, 0.85);
-  auto cyan_vent_mat = makeEmissiveMat(0x22d3eeu, 1.35, "tungsten_belt_cyan_vent", true, 0.82);
+  // Angles at 0/60/120/180/240/300 deg leave a wide, unobstructed hero sightline along X=0!
+  auto tungsten_mat = makeSurfaceMat(0x485060u, 86.0, "tungsten_belt_armor");
+  auto char_mat = makeSurfaceMat(0x2a303cu, 48.0, "tungsten_belt_charred_rib");
+  auto slag_mat = makeEmissiveMat(0xf97316u, 1.65, "tungsten_belt_slag");
+  auto plasma_fissure_mat = makeEmissiveMat(0xe879f9u, 1.55, "tungsten_belt_rift_fissure", true, 0.88);
+  auto cyan_vent_mat = makeEmissiveMat(0x22d3eeu, 1.45, "tungsten_belt_cyan_vent", true, 0.85);
 
   // 1) Central scorched equatorial fracture crater ring directly beneath RIFT-LEVIATHAN.
   const double inner_r = std::min(room.half_extents.x, room.half_extents.z) * 0.22;
-  auto crater_ring_geo = fs::torusGeometry(inner_r, 0.16, 10, 40);
+  auto crater_ring_geo = fs::torusGeometry(inner_r, 0.18, 10, 40);
   crater_ring_geo->rotateX(kHalfPi);
   auto crater_ring = fs::make<fs::Mesh>(crater_ring_geo, plasma_fissure_mat);
   crater_ring->name = "tungsten_central_rift_ring";
-  crater_ring->position.set(room.center.x, floor_y + 0.08, room.center.z);
+  crater_ring->position.set(room.center.x, floor_y + 0.08, room.center.z - 2.0);
   parent->add(crater_ring);
   ++mesh_count;
 
-  auto outer_fissure_geo = fs::torusGeometry(inner_r * 1.45, 0.08, 8, 44);
+  auto outer_fissure_geo = fs::torusGeometry(inner_r * 1.48, 0.09, 8, 44);
   outer_fissure_geo->rotateX(kHalfPi);
   auto outer_fissure = fs::make<fs::Mesh>(outer_fissure_geo, slag_mat);
   outer_fissure->name = "tungsten_outer_slag_ring";
-  outer_fissure->position.set(room.center.x, floor_y + 0.05, room.center.z);
+  outer_fissure->position.set(room.center.x, floor_y + 0.05, room.center.z - 2.0);
   parent->add(outer_fissure);
   ++mesh_count;
 
@@ -433,7 +434,7 @@ void buildTungstenBeltArenaCover(const std::shared_ptr<fs::Group>& parent,
   constexpr int kSegments = 6;
   const double ring_r = std::min(room.half_extents.x, room.half_extents.z) * 0.44;
   for (int i = 0; i < kSegments; ++i) {
-    const double ang = (static_cast<double>(i) / static_cast<double>(kSegments)) * 2.0 * kPi + 0.28;
+    const double ang = (static_cast<double>(i) / static_cast<double>(kSegments)) * 2.0 * kPi;
     const double cx = room.center.x + std::cos(ang) * ring_r;
     const double cz = room.center.z + std::sin(ang) * ring_r;
     auto seg = fs::make<fs::Group>();
@@ -461,21 +462,22 @@ void buildTungstenBeltArenaCover(const std::shared_ptr<fs::Group>& parent,
     mesh_count += 7u;
   }
 
-  // 3) Towering fractured equatorial tungsten monolith ribs framing the outer chamber rim.
-  const double outer_r = std::min(room.half_extents.x, room.half_extents.z) * 0.78;
+  // 3) Towering fractured equatorial tungsten monolith ribs framing the outer chamber rim
+  //    (placed symmetrically off the X=0 central axis so sightlines stay wide open!).
+  const double outer_r = std::min(room.half_extents.x, room.half_extents.z) * 0.80;
   for (int i = 0; i < 6; ++i) {
-    const double ang = (static_cast<double>(i) / 6.0) * 2.0 * kPi + 0.52;
+    const double ang = (static_cast<double>(i) / 6.0) * 2.0 * kPi;
     const double mx = room.center.x + std::cos(ang) * outer_r;
     const double mz = room.center.z + std::sin(ang) * outer_r;
     auto rib = fs::make<fs::Group>();
     rib->name = "tungsten_monolith_rib_" + std::to_string(i);
     rib->position.set(mx, floor_y, mz);
     rib->rotation.y = -ang + kHalfPi;
-    auto col = fs::make<fs::Mesh>(fs::boxGeometry(1.15, 6.2, 1.35), char_mat);
-    col->position.set(0.0, 3.1, 0.0);
+    auto col = fs::make<fs::Mesh>(fs::boxGeometry(1.15, 6.4, 1.35), char_mat);
+    col->position.set(0.0, 3.2, 0.0);
     col->rotation.x = 0.14;  // Tilted inward like the fractured equatorial containment shell!
     rib->add(col);
-    addBoxMesh(rib, 0.22, 4.8, 1.42, {0.0, 2.8, 0.0}, plasma_fissure_mat, "monolith_glow_seam");
+    addBoxMesh(rib, 0.24, 5.0, 1.44, {0.0, 2.9, 0.0}, plasma_fissure_mat, "monolith_glow_seam");
     parent->add(rib);
     mesh_count += 2u;
   }
@@ -623,15 +625,15 @@ std::size_t rebuildDungeonCollisionBvh(const gameplay::DungeonSystem& sys,
           0.35);
     }
 
-    // Floor-5 Tungsten Arena cover collision ring.
+    // Floor-5 Tungsten Arena cover collision ring (synchronized with visual belt angles).
     if (room.theme == gameplay::DungeonRoomTheme::TungstenArena) {
       constexpr int kSegments = 6;
       const double ring_r = std::min(room.half_extents.x, room.half_extents.z) * 0.44;
       for (int i = 0; i < kSegments; ++i) {
-        const double ang = (static_cast<double>(i) / static_cast<double>(kSegments)) * 2.0 * kPi + 0.28;
+        const double ang = (static_cast<double>(i) / static_cast<double>(kSegments)) * 2.0 * kPi;
         const Vec3 c{room.center.x + std::cos(ang) * ring_r, fy + 0.85,
                      room.center.z + std::sin(ang) * ring_r};
-        appendRotatedBoxTriangles(tris, c, {2.3, 0.85, 0.55}, -ang + kHalfPi,
+        appendRotatedBoxTriangles(tris, c, {2.35, 0.85, 0.55}, -ang + kHalfPi,
                                   static_cast<EntityId>(1700u + i), kSolidLayer,
                                   MaterialSurfaceId::SteelRha, 0.9);
       }
@@ -2095,9 +2097,11 @@ ArenaGeometrySpec buildDungeonFloorArena(const gameplay::DungeonSystem& sys,
     out_scene->scene->fog = std::make_shared<fs::Fog>(fs::Color(fl->fog_color_hex), fog_near, fog_far);
 
     // Strictly 2 static base scene lights (identical to range/biome maps) + ZERO dynamic lights.
-    auto hemi = fs::hemisphereLight(fs::Color(0xd0e6fc), fs::Color(0x2d3542), 0.96);
+    const bool tall_boss_arena = (fl->ceiling_height_m >= 9.0);
+    auto hemi = fs::hemisphereLight(fs::Color(0xd8ecff), fs::Color(0x364050),
+                                    tall_boss_arena ? 1.14 : 0.96);
     hemi->name = "dungeon_base_hemisphere_light";
-    auto key = fs::directionalLight(fs::Color(0xffecd2), 1.28);
+    auto key = fs::directionalLight(fs::Color(0xffecd2), tall_boss_arena ? 1.48 : 1.28);
     key->position.set(14.0, 32.0, 18.0);
     key->castShadow = false;
     key->name = "dungeon_base_key_light";

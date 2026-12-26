@@ -525,9 +525,9 @@ DungeonDefinition makeWaldauDeepRiftRaidDungeon() {
     f5.ambient_temp_c = 32.0;
     f5.gravity_scale = 0.85;
     f5.radar_jammed_by_depth = true;
-    f5.fog_color_hex = 0x16121fu;
-    f5.fog_density = 0.011;
-    f5.spawn_pos = Vec3{0.0, -96.0, 22.0};
+    f5.fog_color_hex = 0x1c1728u;
+    f5.fog_density = 0.010;
+    f5.spawn_pos = Vec3{0.0, -96.0, 21.5};
     f5.spawn_yaw_rad = 0.0;
 
     RoomNode r501{};
@@ -573,11 +573,12 @@ DungeonDefinition makeWaldauDeepRiftRaidDungeon() {
     };
     f5.rooms.push_back(std::move(r502));
 
-    // Twin Baunatal Union heavy walking mechs deployed into the Deep Rift breach!
+    // Twin Baunatal Union heavy walking mechs deployed into the Deep Rift breach,
+    // framed cleanly left & right and angled inward toward RIFT-LEVIATHAN!
     f5.allies = {
-        {render::HeroEntityKind::UnionMech, Vec3{-10.5, -96.0, 14.5}, 0.42, 1.05,
+        {render::HeroEntityKind::UnionMech, Vec3{-7.6, -96.0, 12.2}, -0.42, 1.0,
          "UNION MECH EISENFAUST-1"},
-        {render::HeroEntityKind::UnionMech, Vec3{10.5, -96.0, 14.5}, -0.42, 1.05,
+        {render::HeroEntityKind::UnionMech, Vec3{7.6, -96.0, 12.2}, 0.42, 1.0,
          "UNION MECH EISENFAUST-2"},
     };
 
@@ -608,11 +609,11 @@ DungeonDefinition makeWaldauDeepRiftRaidDungeon() {
     w5.trigger_radius_m = 28.0;
     w5.spawns = {
         {true, MobKind::GravBehemoth, render::HeroEntityKind::RiftLeviathan,
-         Vec3{0.0, -96.0, -2.0}, kPi, 2400.0f, true, "RIFT-LEVIATHAN"},
+         Vec3{0.0, -96.0, -4.5}, kPi, 2400.0f, true, "RIFT-LEVIATHAN"},
         {true, MobKind::Kinetic, render::HeroEntityKind::CorruptedFactoryBot,
-         Vec3{-7.8, -96.0, 5.2}, kPi, 180.0f, false, "RIFT SENTINEL-W"},
+         Vec3{-8.4, -96.0, 3.6}, kPi, 180.0f, false, "RIFT SENTINEL-W"},
         {false, MobKind::VoltPack, render::HeroEntityKind::CorruptedFactoryBot,
-         Vec3{7.8, -96.0, 5.2}, kPi, 140.0f, false, "RIFT HOUND-E"},
+         Vec3{8.4, -96.0, 3.6}, kPi, 140.0f, false, "RIFT HOUND-E"},
     };
     f5.waves.push_back(std::move(w5));
     def.floors.push_back(std::move(f5));

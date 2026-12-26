@@ -1148,7 +1148,15 @@ DungeonTickOutput DungeonSystem::step(const DungeonTickInput& input) {
       e.yaw_rad = std::atan2(-dx, -dz);
     }
 
-    // Move toward player while respecting unbridged Chasms/AcidVats, closed Airlocks & Barricades!
+    // Move toward player while respecting unbridged Chasms/AcidVats, closed Airlocks,
+    // safe arrival/checkpoint staging zones, arena leash bounds & tactical Barricades!
+    bool player_in_safe_staging = (distXZ(input.player_pos, fl->spawn_pos) < 5.5);
+    for (const auto& cp : fl->checkpoints) {
+      if (cp.activated && distXZ(input.player_pos, cp.position) <= cp.radius_m) {
+        player_in_safe_staging = true;
+        break;
+      }
+    }
     if (dist > 2.6 && dist < 36.0) {
       const double speed = e.is_boss ? 2.4 : 2.9;
       const Vec3 prev = e.position;
@@ -1160,6 +1168,17 @@ DungeonTickOutput DungeonSystem::step(const DungeonTickInput& input) {
       const bool blocked_by_door =
           overlapsClosedAirlock(*fl, next, Vec3{0.6, 1.0, 0.6});
       const bool inside_room = isPointInsideAnyRoom(*fl, next);
+      bool blocked_by_staging = (distXZ(next, fl->spawn_pos) < 6.8);
+      if (!blocked_by_staging) {
+        for (const auto& cp : fl->checkpoints) {
+          if (cp.activated && distXZ(next, cp.position) < cp.radius_m + 2.2) {
+            blocked_by_staging = true;
+            break;
+          }
+        }
+      }
+      const double max_leash = e.is_boss ? 6.8 : 10.5;
+      const bool exceeds_leash = (distXZ(next, e.home_pos) > max_leash);
       if (resolveEntityBlockedByBarricade(prev, next, e.is_boss ? 1.1 : 0.6)) {
         // Enemy slams the barricade instead of passing through it!
         Vec3 hit{};
@@ -1170,10 +1189,11 @@ DungeonTickOutput DungeonSystem::step(const DungeonTickInput& input) {
                 &hit, &bar_id)) {
           damageStructure(bar_id, static_cast<float>(22.0 * hz_mult * dt));
         }
-      } else if (inside_room && !blocked_by_void && !blocked_by_door) {
+      } else if (inside_room && !blocked_by_void && !blocked_by_door &&
+                 !blocked_by_staging && !exceeds_leash) {
         e.position = next;
       } else {
-        // Patrol laterally along the chasm/acid rim menacingly rather than crossing open pits!
+        // Patrol laterally along the chasm/arena rim menacingly within leash!
         const double sway_x = e.home_pos.x + std::sin(e.anim_phase_rad * 0.35) * 2.2;
         Vec3 patrol{e.position.x + std::clamp(sway_x - e.position.x, -speed * dt, speed * dt),
                     e.position.y, e.position.z};
@@ -1182,7 +1202,7 @@ DungeonTickOutput DungeonSystem::step(const DungeonTickInput& input) {
           e.position = patrol;
         }
       }
-    } else if (!e.is_boss && dist <= 2.6) {
+    } else if (!e.is_boss && dist <= 2.6 && !player_in_safe_staging) {
       e.attack_timer_s -= dt;
       e.attack_telegraph = std::clamp(1.0 - (e.attack_timer_s / 1.0), 0.0, 1.0);
       if (e.attack_timer_s <= 0.0) {

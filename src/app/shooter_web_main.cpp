@@ -5148,7 +5148,7 @@ struct WebShooterApp {
       hv.position = en.position;
       hv.yaw_rad = en.yaw_rad;
       hv.scale = (en.hero_kind == shooter::render::HeroEntityKind::RiftLeviathan)
-                     ? 1.35
+                     ? 1.22
                      : (en.is_boss ? 1.15 : 0.96);
       hv.anim_phase_rad = en.anim_phase_rad;
       hv.attack_telegraph = en.attack_telegraph;
@@ -12858,7 +12858,7 @@ struct WebShooterApp {
     g.fillRect(0.0, 0.0, sw, sh);
 
     const double bw = 420.0;
-    const double bh = 188.0;
+    const double bh = 214.0;
     const double bx = (sw - bw) * 0.5;
     const double by = (sh - bh) * 0.5;
     g.fillStyle("rgba(20, 16, 16, 0.96)");
