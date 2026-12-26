@@ -25,6 +25,8 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -35,6 +37,7 @@
 #if SH_HAS_PROGRESSIVE_ENGINE
 #include "engine/engine.h"
 #include "engine/geometries.h"
+#include "engine/gltf.h"
 #endif
 
 namespace shooter::render {
@@ -1099,6 +1102,89 @@ void animateQuadLegs(const AnimalRig& rig, double phase, double amplitude) {
 // Rig construction
 // ---------------------------------------------------------------------------
 
+bool Wildlife3DRenderer::registerWildlifeGlbBytes(gameplay::WildlifeKind kind,
+                                                  const fs::Bytes& glb_bytes,
+                                                  std::string* why) {
+  if (glb_bytes.empty()) {
+    if (why != nullptr) {
+      *why = "empty wildlife GLB payload";
+    }
+    return false;
+  }
+  fs::gltf::HierarchyModel model;
+  if (!fs::gltf::parseGlbHierarchy(glb_bytes, model, why)) {
+    return false;
+  }
+  auto maker = [](const fs::MaterialParams& plain,
+                  const fs::gltf::Material& gm) -> fs::MaterialPtr {
+    fs::MaterialParams p = plain;
+    p.shininess = std::clamp((1.0 - gm.roughness) * 90.0, 8.0, 110.0);
+    return fs::phong(p);
+  };
+  fs::gltf::BuiltHierarchy built = fs::gltf::buildHierarchy(model, maker);
+  if (!built.root) {
+    if (why != nullptr) {
+      *why = "buildHierarchy returned null root for wildlife GLB";
+    }
+    return false;
+  }
+  glb_templates_[static_cast<std::uint8_t>(kind)] = std::move(built);
+  return true;
+}
+
+std::size_t Wildlife3DRenderer::loadWildlifeModelsFromDir(const std::string& wildlife_dir) {
+  if (wildlife_dir.empty()) {
+    return 0u;
+  }
+  namespace fs_path = std::filesystem;
+  std::error_code ec;
+  if (!fs_path::exists(wildlife_dir, ec)) {
+    return 0u;
+  }
+  struct WildlifeFileSpec {
+    gameplay::WildlifeKind kind;
+    const char* filename;
+  };
+  static constexpr WildlifeFileSpec kWildlifeFiles[] = {
+      {gameplay::WildlifeKind::RoeDeer, "roe_deer.glb"},
+      {gameplay::WildlifeKind::WildRam, "mountain_ram.glb"},
+      {gameplay::WildlifeKind::Capercaillie, "capercaillie.glb"},
+      {gameplay::WildlifeKind::FeralDog, "feral_dog.glb"},
+      {gameplay::WildlifeKind::Wolf, "wolf.glb"},
+      {gameplay::WildlifeKind::WildBoar, "wild_boar.glb"},
+      {gameplay::WildlifeKind::BrownBear, "brown_bear.glb"},
+      {gameplay::WildlifeKind::ForestSpider, "forest_spider.glb"},
+  };
+  std::size_t loaded = 0u;
+  for (const auto& spec : kWildlifeFiles) {
+    const fs_path::path p = fs_path::path(wildlife_dir) / spec.filename;
+    if (!fs_path::is_regular_file(p, ec)) {
+      continue;
+    }
+    std::ifstream in(p, std::ios::binary | std::ios::ate);
+    if (!in) {
+      continue;
+    }
+    const auto sz = in.tellg();
+    if (sz <= 0) {
+      continue;
+    }
+    fs::Bytes bytes(static_cast<std::size_t>(sz));
+    in.seekg(0, std::ios::beg);
+    if (!in.read(reinterpret_cast<char*>(bytes.data()), sz)) {
+      continue;
+    }
+    if (registerWildlifeGlbBytes(spec.kind, bytes, nullptr)) {
+      ++loaded;
+    }
+  }
+  return loaded;
+}
+
+bool Wildlife3DRenderer::hasWildlifeGlb(gameplay::WildlifeKind kind) const noexcept {
+  return glb_templates_.find(static_cast<std::uint8_t>(kind)) != glb_templates_.end();
+}
+
 Wildlife3DRenderer::AnimalRig Wildlife3DRenderer::buildAnimalRig(
     gameplay::WildlifeKind kind, std::uint32_t animal_id) {
   AnimalRig rig{};
@@ -1118,6 +1204,115 @@ Wildlife3DRenderer::AnimalRig Wildlife3DRenderer::buildAnimalRig(
   rig.tag_marker->visible = false;
 
   GeoBank bank{&geometry_cache_};
+
+  const auto glb_it = glb_templates_.find(static_cast<std::uint8_t>(kind));
+  if (glb_it != glb_templates_.end() && glb_it->second.root) {
+    fs::gltf::BuiltHierarchy cloned = fs::gltf::cloneHierarchy(
+        glb_it->second, [](const std::string&) { return true; });
+    if (cloned.root) {
+      rig.uses_glb = true;
+      rig.root->userData["uses_glb"] = 1.0;
+      // BrownBear rear-up expects `body->rotation.x = -0.95 * rear` to lift the
+      // chest upward while facing world -Z, matching the procedural bear rig.
+      if (kind == gameplay::WildlifeKind::BrownBear) {
+        rig.model->rotation.y = kPi;
+        cloned.root->rotation.y = kPi;
+      }
+      rig.body->add(cloned.root);
+
+      auto bind_node = [&](const char* name) -> GroupPtr {
+        const auto it = cloned.nodes.find(name);
+        return (it != cloned.nodes.end()) ? it->second : nullptr;
+      };
+      rig.neck = bind_node("animal_neck");
+      rig.head = bind_node("animal_head");
+      rig.tail = bind_node("animal_tail");
+      if (rig.tail) {
+        rig.tail->name = "wildlife_tail";
+      }
+      rig.mane = bind_node("animal_mane");
+      rig.tusks = bind_node("animal_tusks");
+      rig.horns = bind_node("animal_horns");
+      rig.leg_fl = bind_node("leg_fl");
+      rig.leg_fr = bind_node("leg_fr");
+      rig.leg_rl = bind_node("leg_rl");
+      rig.leg_rr = bind_node("leg_rr");
+      rig.wing_l = bind_node("wing_l");
+      rig.wing_r = bind_node("wing_r");
+
+      if (kind == gameplay::WildlifeKind::ForestSpider) {
+        for (int idx = 0; idx < 8; ++idx) {
+          GroupPtr sleg = bind_node(("spider_leg_" + std::to_string(idx)).c_str());
+          if (sleg) {
+            const char side_ch = (idx < 4) ? 'l' : 'r';
+            sleg->name = std::string("spider_leg_") + side_ch + std::to_string(idx % 4);
+            rig.spider_legs.push_back(std::move(sleg));
+          }
+        }
+      }
+
+      // Iterative stack walk to register all cloned GLB materials for FLIR & hit-flash.
+      std::vector<const fs::Object3D*> stack;
+      stack.push_back(cloned.root.get());
+      while (!stack.empty()) {
+        const fs::Object3D* cur = stack.back();
+        stack.pop_back();
+        if (cur == nullptr) {
+          continue;
+        }
+        if (cur->isMesh()) {
+          if (const auto* mesh = dynamic_cast<const fs::Mesh*>(cur);
+              mesh != nullptr && mesh->material) {
+            const fs::Material* raw = mesh->material.get();
+            bool seen = false;
+            for (const auto& existing : rig.tints) {
+              if (existing.material.get() == raw) {
+                seen = true;
+                break;
+              }
+            }
+            if (!seen) {
+              const std::string& mn = mesh->material->name;
+              const bool is_eye = (mn.find("_eye") != std::string::npos) ||
+                                  (mn == "wildlife_spider_venom");
+              const bool is_non_flesh =
+                  (mn.find("_bone") != std::string::npos) ||
+                  (mn.find("_horn") != std::string::npos) ||
+                  (mn.find("_tusk") != std::string::npos) ||
+                  (mn.find("_antler") != std::string::npos) ||
+                  (mn.find("_claw") != std::string::npos) ||
+                  (mn.find("_hoof") != std::string::npos) ||
+                  (mn.find("_beak") != std::string::npos);
+              MaterialTint tint{};
+              tint.material = mesh->material;
+              tint.base_color.copy(mesh->material->color);
+              tint.base_emissive.copy(mesh->material->emissive);
+              tint.base_emissive_intensity = mesh->material->emissiveIntensity;
+              tint.base_opacity = mesh->material->opacity;
+              tint.flesh = !is_non_flesh;
+              tint.eye = is_eye;
+              rig.tints.push_back(std::move(tint));
+            }
+          }
+        }
+        for (const auto& child : cur->children) {
+          if (child) {
+            stack.push_back(child.get());
+          }
+        }
+      }
+
+      rig.body_base_y = 0.0;
+      rig.body_drop = (kind == gameplay::WildlifeKind::ForestSpider) ? 0.08 : 0.22;
+      rig.head_base_pitch = 0.0;
+      rig.tail_base_pitch = 0.0;
+      rig.tag_base_y = authoredHeight(kind) + 0.35;
+      buildTagMarker(bank, rig);
+      rig.tag_marker->position.y = rig.tag_base_y;
+      return rig;
+    }
+  }
+
   switch (kind) {
     case gameplay::WildlifeKind::RoeDeer:
       buildRoeDeerRig(bank, rig);
@@ -1345,8 +1540,8 @@ void Wildlife3DRenderer::syncAnimal(AnimalRig& rig,
     if (rig.leg_rr) {
       rig.leg_rr->rotation.set(0.18, 0.0, 0.0);
     }
-    if (rig.kind == gameplay::WildlifeKind::BrownBear) {
-      // Reset the authored bear pivot heights a rear-up may have displaced.
+    if (rig.kind == gameplay::WildlifeKind::BrownBear && !rig.uses_glb) {
+      // Reset the authored procedural bear pivot heights a rear-up may have displaced.
       if (rig.leg_fl) {
         rig.leg_fl->position.y = kBearFrontLegPivotY;
       }
@@ -1551,12 +1746,16 @@ void Wildlife3DRenderer::syncAnimal(AnimalRig& rig,
       animateQuadLegs(rig, phase * 0.85, gait_amp * 0.92);
       // The forepaws leave the floor and paw the air as the chest rises.
       if (rig.leg_fl) {
-        rig.leg_fl->position.y = kBearFrontLegPivotY + 1.05 * rear;
+        if (!rig.uses_glb) {
+          rig.leg_fl->position.y = kBearFrontLegPivotY + 1.05 * rear;
+        }
         rig.leg_fl->rotation.set(std::sin(phase) * gait_amp * 0.92 + 1.15 * rear, 0.0,
                                  0.12 * rear);
       }
       if (rig.leg_fr) {
-        rig.leg_fr->position.y = kBearFrontLegPivotY + 1.05 * rear;
+        if (!rig.uses_glb) {
+          rig.leg_fr->position.y = kBearFrontLegPivotY + 1.05 * rear;
+        }
         rig.leg_fr->rotation.set(std::sin(phase + kPi) * gait_amp * 0.92 + 1.02 * rear, 0.0,
                                  -0.12 * rear);
       }
@@ -1568,11 +1767,13 @@ void Wildlife3DRenderer::syncAnimal(AnimalRig& rig,
       }
       // The root lift carries the whole rig up; counter it on the planted hind
       // legs so the rear paws never leave the forest floor.
-      if (rig.leg_rl) {
-        rig.leg_rl->position.y = kBearRearLegPivotY - 0.42 * rear;
-      }
-      if (rig.leg_rr) {
-        rig.leg_rr->position.y = kBearRearLegPivotY - 0.42 * rear;
+      if (!rig.uses_glb) {
+        if (rig.leg_rl) {
+          rig.leg_rl->position.y = kBearRearLegPivotY - 0.42 * rear;
+        }
+        if (rig.leg_rr) {
+          rig.leg_rr->position.y = kBearRearLegPivotY - 0.42 * rear;
+        }
       }
       break;
     }
@@ -1754,8 +1955,9 @@ void Wildlife3DRenderer::sync(const gameplay::WildlifeAndHuntingSystem& sys,
       }
       root_->add(fresh.root);
       it = animal_rigs_.emplace(animal.animal_id, std::move(fresh)).first;
-    } else if (it->second.kind != animal.kind) {
-      // Never draw the wrong silhouette if an id is reused for another species.
+    } else if (it->second.kind != animal.kind ||
+               it->second.uses_glb != hasWildlifeGlb(animal.kind)) {
+      // Never draw the wrong silhouette or stale procedural rig once a sculpted GLB arrives.
       const double keep_scale = it->second.base_scale;
       if (it->second.root) {
         it->second.root->removeFromParent();

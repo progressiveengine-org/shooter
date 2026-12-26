@@ -1179,8 +1179,31 @@ Mob3DRenderer::MobVisualRig Mob3DRenderer::buildMobRig(gameplay::MobKind kind) {
         }
       }
 
-      // Keep subtle toxic mist ring beneath GLB AcidHusk for crisp ground readability.
-      if (kind == gameplay::MobKind::AcidHusk) {
+      // Register Phantom GLB shroud/skeleton materials into cloak_materials so
+      // optical cloak alpha and F9 FLIR thermal reveal behave identically to
+      // procedural rigs while keeping glowing cyan eyes/core bright.
+      if (kind == gameplay::MobKind::Phantom) {
+        for (const auto& slot : rig.glb_materials) {
+          if (!slot.material || slot.is_weakpoint) {
+            continue;
+          }
+          const std::string& mn = slot.material->name;
+          if (mn.find("glow") != std::string::npos || mn.find("aura") != std::string::npos) {
+            continue;
+          }
+          if (mn.rfind("phantom_", 0) != 0) {
+            slot.material->name = "phantom_" + mn;
+          }
+          slot.material->transparent = true;
+          rig.cloak_materials.push_back(slot.material);
+        }
+        auto aura_mat = glowMat(0x22d3eeu, "phantom_phase_aura_mat", 0.20, 1.1);
+        rig.shield_or_aura = fs::make<fs::Mesh>(
+            torusG(0.48, 0.025, 0.0, 0.0, 0.0, true, 6, 26), aura_mat);
+        rig.shield_or_aura->name = "phantom_phase_aura";
+        rig.shield_or_aura->frustumCulled = false;
+        rig.body->add(rig.shield_or_aura);
+      } else if (kind == gameplay::MobKind::AcidHusk) {
         auto aura_mat = glowMat(0x4ade80u, "acid_husk_toxic_aura_mat", 0.24, 1.0);
         rig.shield_or_aura = fs::make<fs::Mesh>(
             torusG(0.76, 0.045, 0.0, 0.0, 0.0, true, 8, 22), aura_mat);
@@ -1361,13 +1384,29 @@ void Mob3DRenderer::sync(const gameplay::MobsAndLairsSystem& sys,
     switch (mob.kind) {
       case gameplay::MobKind::Phantom: {
         const double sway = std::sin(phase);
-        rig.body->position.set(0.0, 0.035 + 0.030 * std::sin(now * 2.1 + phase * 0.35), 0.0);
-        rig.body->rotation.set(0.22 + 0.04 * std::sin(now * 1.1), 0.02 * std::sin(now * 0.7),
-                               0.035 * std::sin(now * 1.3));
-        rig.limb_l->rotation.set(-0.55 + sway * 0.42, 0.14, 0.10);
-        rig.limb_r->rotation.set(-0.55 - sway * 0.42, -0.14, -0.10);
-        rig.limb_l->position.set(0.31 + 0.03 * sway, 1.34, 0.02);
-        rig.limb_r->position.set(-0.31 - 0.03 * sway, 1.34, 0.02);
+        if (rig.uses_glb) {
+          rig.body->position.set(0.0, 0.028 + 0.024 * std::sin(now * 2.1 + phase * 0.35), 0.0);
+          rig.body->rotation.set(0.06 + 0.035 * std::sin(now * 1.1), 0.025 * std::sin(now * 0.7),
+                                 0.03 * std::sin(now * 1.3));
+          // Preserve glTF shoulder & hip pivots on sculpted Phantom rig.
+          const double lunge = attacking ? -0.48 : 0.0;
+          rig.limb_l->rotation.set(lunge + sway * 0.34, 0.08, 0.06);
+          rig.limb_r->rotation.set(lunge - sway * 0.34, -0.08, -0.06);
+          if (rig.glb_leg_rl) {
+            rig.glb_leg_rl->rotation.set(-sway * 0.32, 0.0, 0.0);
+          }
+          if (rig.glb_leg_rr) {
+            rig.glb_leg_rr->rotation.set(sway * 0.32, 0.0, 0.0);
+          }
+        } else {
+          rig.body->position.set(0.0, 0.035 + 0.030 * std::sin(now * 2.1 + phase * 0.35), 0.0);
+          rig.body->rotation.set(0.22 + 0.04 * std::sin(now * 1.1), 0.02 * std::sin(now * 0.7),
+                                 0.035 * std::sin(now * 1.3));
+          rig.limb_l->rotation.set(-0.55 + sway * 0.42, 0.14, 0.10);
+          rig.limb_r->rotation.set(-0.55 - sway * 0.42, -0.14, -0.10);
+          rig.limb_l->position.set(0.31 + 0.03 * sway, 1.34, 0.02);
+          rig.limb_r->position.set(-0.31 - 0.03 * sway, 1.34, 0.02);
+        }
 
         // Cloak opacity tracks `cloak_alpha`; Thermal forces a hot, near-solid FLIR body.
         for (const auto& material : rig.cloak_materials) {
@@ -1384,13 +1423,32 @@ void Mob3DRenderer::sync(const gameplay::MobsAndLairsSystem& sys,
           if (thermal_active) {
             material->emissive.setHex(0xffaa22u);
             material->emissiveIntensity = 1.9;
-          } else {
+          } else if (!rig.uses_glb) {
             material->emissive.setRGB(flash_r, flash_g, flash_b);
             material->emissiveIntensity = 1.0;
           }
         }
 
         const double eye_pulse = 0.85 + 0.35 * pulseWave(now, 4.4, phase);
+        if (rig.uses_glb && rig.glb_weakpoint_group) {
+          const double cs = 0.94 + 0.12 * eye_pulse;
+          rig.glb_weakpoint_group->scale.set(cs, cs, cs);
+          for (const auto& slot : rig.glb_materials) {
+            if (slot.material && slot.is_weakpoint) {
+              if (thermal_active) {
+                slot.material->emissive.setHex(0xffaa22u);
+                slot.material->emissiveIntensity = 2.4 + 1.2 * eye_pulse;
+              } else {
+                slot.material->emissive.setRGB(
+                    std::max(0.18, slot.base_r),
+                    std::max(0.85, slot.base_g),
+                    std::max(0.98, slot.base_b));
+                slot.material->emissiveIntensity =
+                    std::max(1.8, slot.base_intensity) * (0.90 + 0.55 * eye_pulse) + flash * 0.7;
+              }
+            }
+          }
+        }
         if (rig.weakpoint_glow && rig.weakpoint_glow->material) {
           rig.weakpoint_glow->material->color.setHex(thermal_active ? 0xffd9a0u : 0xd8fbffu);
           rig.weakpoint_glow->material->emissive.setHex(thermal_active ? 0xffaa22u : 0xd8fbffu);

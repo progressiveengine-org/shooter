@@ -16,6 +16,7 @@
 
 #if SH_HAS_PROGRESSIVE_ENGINE
 #include "engine/engine.h"
+#include "engine/gltf.h"
 #endif
 
 namespace shooter::render {
@@ -61,6 +62,7 @@ class Wildlife3DRenderer {
    */
   struct AnimalRig {
     gameplay::WildlifeKind kind = gameplay::WildlifeKind::RoeDeer;
+    bool uses_glb = false;
     std::shared_ptr<fs::Group> root;
     /// Presentation frame below `root`: the BrownBear authors its parts facing
     /// local +Z and carries the half turn here, so `root.rotation.y = yaw` keeps
@@ -96,6 +98,23 @@ class Wildlife3DRenderer {
 
   void init(const std::shared_ptr<fs::Scene>& scene);
   void clear();
+
+  /**
+   * Registers an articulated sculpted `.glb` 3D model for a specific
+   * `WildlifeKind` (preserving `animal_body`, `animal_head`, `animal_tail`,
+   * `leg_fl`/`fr`/`rl`/`rr`, `wing_l`/`wing_r`, or `spider_leg_0..7` pivots).
+   * Instances share GPU buffers via `fs::gltf::cloneHierarchy`.
+   */
+  bool registerWildlifeGlbBytes(gameplay::WildlifeKind kind,
+                                const fs::Bytes& glb_bytes,
+                                std::string* why = nullptr);
+
+  /** Native helper loading any present wildlife GLBs from `assets/models/wildlife/`. */
+  std::size_t loadWildlifeModelsFromDir(const std::string& wildlife_dir);
+
+  [[nodiscard]] bool hasWildlifeGlb(gameplay::WildlifeKind kind) const noexcept;
+  [[nodiscard]] std::size_t loadedWildlifeGlbCount() const noexcept { return glb_templates_.size(); }
+
   void sync(const gameplay::WildlifeAndHuntingSystem& sys,
             bool thermal_active,
             double elapsed_s,
@@ -118,6 +137,7 @@ class Wildlife3DRenderer {
  private:
   std::shared_ptr<fs::Scene> scene_;
   std::shared_ptr<fs::Group> root_;
+  std::unordered_map<std::uint8_t, fs::gltf::BuiltHierarchy> glb_templates_;
   std::unordered_map<std::string, std::shared_ptr<fs::BufferGeometry>> geometry_cache_;
   std::unordered_map<std::uint32_t, AnimalRig> animal_rigs_;
   std::vector<std::shared_ptr<fs::Mesh>> track_meshes_;

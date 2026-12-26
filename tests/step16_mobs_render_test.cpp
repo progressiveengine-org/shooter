@@ -19,7 +19,9 @@
 
 #include "core/shooter_types.hpp"
 #include "gameplay/mobs_and_lairs.hpp"
+#include "gameplay/wildlife_and_hunting.hpp"
 #include "render/pe_shooter_scene.hpp"
+#include "render/wildlife_3d_renderer.hpp"
 #include "spatial/bvh3d.hpp"
 
 namespace {
@@ -513,7 +515,8 @@ void testSculptedMobGlbHotSwap() {
   fx.build();
   const std::string mobs_dir = std::string(SH_SOURCE_DIR) + "/assets/models/mobs";
   const std::size_t loaded = fx.pe_scene.loadMobModelsFromDir(mobs_dir);
-  assert(loaded >= 7u);
+  assert(loaded >= 8u);
+  assert(fx.pe_scene.mob_renderer.hasMobGlb(MobKind::Phantom));
   assert(fx.pe_scene.mob_renderer.hasMobGlb(MobKind::AcidHusk));
   assert(fx.pe_scene.mob_renderer.hasMobGlb(MobKind::GravBehemoth));
   assert(fx.pe_scene.mob_renderer.hasMobGlb(MobKind::Kinetic));
@@ -525,6 +528,7 @@ void testSculptedMobGlbHotSwap() {
   const auto lights_before = collectLights(*fx.pe_scene.scene);
   MobsAndLairsSystem mobs;
   mobs.clear();
+  mobs.spawnMob(MobKind::Phantom, {-3.5, 0.0, -7.0}, 0u);
   mobs.spawnMob(MobKind::AcidHusk, {4.0, 0.0, -8.0}, 0u);
   mobs.spawnMob(MobKind::GravBehemoth, {-4.0, 0.0, -12.0}, 0u);
   mobs.spawnMob(MobKind::Kinetic, {0.0, 0.0, -10.0}, 0u);
@@ -535,7 +539,7 @@ void testSculptedMobGlbHotSwap() {
   fx.pe_scene.syncMobsAndLairs(mobs, false, 1.0, kFixedDt);
   fx.pe_scene.syncMobsAndLairs(mobs, true, 1.25, kFixedDt);
 
-  assert(fx.pe_scene.mob_renderer.activeMobRigCount() == 6u);
+  assert(fx.pe_scene.mob_renderer.activeMobRigCount() == 7u);
   assert(fx.pe_scene.mob_renderer.lairMeshCount() >= 1u);
   assert(collectLights(*fx.pe_scene.scene) == lights_before);
   const fs::Object3D* mob_root = fx.mobRoot();
@@ -629,6 +633,20 @@ void testSculptedMobGlbHotSwap() {
   });
   assert(aegis_live_glow);
 
+  // Verify sculpted Phantom GLB hot-swaps cleanly with optical cloak FLIR reveal + cyan core.
+  const fs::Object3D* phantom_rig = findChildNamed(*mob_root, "mob_rig_phantom");
+  assert(phantom_rig != nullptr);
+  const auto phantom_glb_flag = phantom_rig->userData.find("uses_glb");
+  assert(phantom_glb_flag != phantom_rig->userData.end() && phantom_glb_flag->second > 0.5);
+  assert(countMeshes(*phantom_rig) >= 7u);
+  assert(finiteTransforms(*phantom_rig));
+  const std::vector<double> phantom_thermal_ops = phantomCloakOpacities(*phantom_rig);
+  assert(!phantom_thermal_ops.empty());
+  for (double op : phantom_thermal_ops) {
+    assert(op > 0.90);
+  }
+  assert(phantomCloakEmissiveRed(*phantom_rig) > 0.80);
+
   // Verify sculpted Anomaly Lair GLB hot-swaps cleanly with dynamic per-lair tinting.
   const fs::Object3D* lair_node = findChildNamed(*mob_root, "mob_lair_nest_0");
   assert(lair_node != nullptr);
@@ -645,7 +663,42 @@ void testSculptedMobGlbHotSwap() {
   });
   assert(lair_live_glow);
 
-  std::printf("[PASS] Test 6: sculpted acid_husk + grav_behemoth + kinetic + psy_weaver + volt_pack + aegis_breacher + anomaly_lair GLBs loaded and hot-swapped cleanly (0 lights added)\n");
+  // Verify ALL 8/8 sculpted Natural Biome wildlife GLBs load and render cleanly with 0 lights.
+  render::Wildlife3DRenderer w_renderer;
+  w_renderer.init(fx.pe_scene.scene);
+  const std::string wildlife_dir = std::string(SH_SOURCE_DIR) + "/assets/models/wildlife";
+  const std::size_t w_loaded = w_renderer.loadWildlifeModelsFromDir(wildlife_dir);
+  assert(w_loaded == kWildlifeKindCount);
+  WildlifeAndHuntingSystem w_sys;
+  w_sys.clear();
+  w_sys.setSafeZoneGuard(Vec3{-9000.0, 0.0, -9000.0}, 1.0);
+  const WildlifeKind w_kinds[kWildlifeKindCount] = {
+      WildlifeKind::RoeDeer,  WildlifeKind::WildRam,   WildlifeKind::Capercaillie,
+      WildlifeKind::FeralDog, WildlifeKind::Wolf,      WildlifeKind::WildBoar,
+      WildlifeKind::BrownBear, WildlifeKind::ForestSpider};
+  std::vector<std::uint32_t> w_ids;
+  for (std::size_t i = 0; i < kWildlifeKindCount; ++i) {
+    assert(w_renderer.hasWildlifeGlb(w_kinds[i]));
+    const std::uint32_t wid =
+        w_sys.spawnAnimal(w_kinds[i], Vec3{-10.0 + static_cast<double>(i) * 3.0, 0.0, -22.0}, 0u,
+                          w_kinds[i] == WildlifeKind::FeralDog);
+    assert(wid != 0u);
+    w_ids.push_back(wid);
+  }
+  w_renderer.sync(w_sys, false, 1.0, kFixedDt);
+  w_renderer.sync(w_sys, true, 1.25, kFixedDt);
+  assert(w_renderer.activeAnimalRigCount() == kWildlifeKindCount);
+  assert(collectLights(*fx.pe_scene.scene) == lights_before);
+  for (std::uint32_t wid : w_ids) {
+    const fs::Object3D* wrig = w_renderer.animalRigNode(wid);
+    assert(wrig != nullptr);
+    const auto wflag = wrig->userData.find("uses_glb");
+    assert(wflag != wrig->userData.end() && wflag->second > 0.5);
+    assert(countMeshes(*wrig) >= 10u);
+    assert(finiteTransforms(*wrig));
+  }
+
+  std::printf("[PASS] Test 6: 8/8 sculpted Step-16 mob GLBs + 8/8 sculpted wildlife GLBs loaded and hot-swapped cleanly (0 lights added)\n");
 }
 
 #else

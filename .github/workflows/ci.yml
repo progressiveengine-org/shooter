@@ -66,7 +66,16 @@ jobs:
           test -s build-web/site/assets/models/mobs/psy_weaver.glb
           test -s build-web/site/assets/models/mobs/volt_pack.glb
           test -s build-web/site/assets/models/mobs/aegis_breacher.glb
+          test -s build-web/site/assets/models/mobs/phantom.glb
           test -s build-web/site/assets/models/mobs/anomaly_lair.glb
+          test -s build-web/site/assets/models/wildlife/wolf.glb
+          test -s build-web/site/assets/models/wildlife/wild_boar.glb
+          test -s build-web/site/assets/models/wildlife/brown_bear.glb
+          test -s build-web/site/assets/models/wildlife/roe_deer.glb
+          test -s build-web/site/assets/models/wildlife/forest_spider.glb
+          test -s build-web/site/assets/models/wildlife/feral_dog.glb
+          test -s build-web/site/assets/models/wildlife/mountain_ram.glb
+          test -s build-web/site/assets/models/wildlife/capercaillie.glb
           test -s build-web/site/assets/textures/concrete_floor.jpg
           test -s build-web/site/assets/icons/bolt_action_rifle_7_62.png
 

@@ -1722,6 +1722,30 @@ struct WebShooterApp {
           fs::plat::warn("[shooter_web] mob GLB parse failed (" + key + "): " + why);
         }
       }
+    } else if (target_kind == 3) {
+      std::string why;
+      shooter::gameplay::WildlifeKind wkind = shooter::gameplay::WildlifeKind::RoeDeer;
+      if (key == "mountain_ram" || key == "wild_ram") {
+        wkind = shooter::gameplay::WildlifeKind::WildRam;
+      } else if (key == "capercaillie") {
+        wkind = shooter::gameplay::WildlifeKind::Capercaillie;
+      } else if (key == "feral_dog") {
+        wkind = shooter::gameplay::WildlifeKind::FeralDog;
+      } else if (key == "wolf") {
+        wkind = shooter::gameplay::WildlifeKind::Wolf;
+      } else if (key == "wild_boar") {
+        wkind = shooter::gameplay::WildlifeKind::WildBoar;
+      } else if (key == "brown_bear") {
+        wkind = shooter::gameplay::WildlifeKind::BrownBear;
+      } else if (key == "forest_spider") {
+        wkind = shooter::gameplay::WildlifeKind::ForestSpider;
+      }
+      if (wildlife_renderer.registerWildlifeGlbBytes(wkind, resp.body, &why)) {
+        fs::plat::log("[shooter_web] loaded sculpted wildlife GLB " + key +
+                      " bytes=" + std::to_string(resp.body.size()));
+      } else {
+        fs::plat::warn("[shooter_web] wildlife GLB parse failed (" + key + "): " + why);
+      }
     } else {
       if (pe_scene.registerPropGlbBytes(key, resp.body)) {
         fs::plat::log("[shooter_web] loaded prop GLB " + key +
@@ -2462,7 +2486,18 @@ struct WebShooterApp {
     loadGlbAssetCoroutine("assets/models/mobs/psy_weaver.glb", 2, "psy_weaver").detach();
     loadGlbAssetCoroutine("assets/models/mobs/volt_pack.glb", 2, "volt_pack").detach();
     loadGlbAssetCoroutine("assets/models/mobs/aegis_breacher.glb", 2, "aegis_breacher").detach();
+    loadGlbAssetCoroutine("assets/models/mobs/phantom.glb", 2, "phantom").detach();
     loadGlbAssetCoroutine("assets/models/mobs/anomaly_lair.glb", 2, "anomaly_lair").detach();
+
+    // 2b. Sculpted Step-18 Natural Biome wildlife GLB models (8/8 species).
+    loadGlbAssetCoroutine("assets/models/wildlife/wolf.glb", 3, "wolf").detach();
+    loadGlbAssetCoroutine("assets/models/wildlife/wild_boar.glb", 3, "wild_boar").detach();
+    loadGlbAssetCoroutine("assets/models/wildlife/brown_bear.glb", 3, "brown_bear").detach();
+    loadGlbAssetCoroutine("assets/models/wildlife/roe_deer.glb", 3, "roe_deer").detach();
+    loadGlbAssetCoroutine("assets/models/wildlife/forest_spider.glb", 3, "forest_spider").detach();
+    loadGlbAssetCoroutine("assets/models/wildlife/feral_dog.glb", 3, "feral_dog").detach();
+    loadGlbAssetCoroutine("assets/models/wildlife/mountain_ram.glb", 3, "mountain_ram").detach();
+    loadGlbAssetCoroutine("assets/models/wildlife/capercaillie.glb", 3, "capercaillie").detach();
 
     // 3. Poly Haven CC0 world surface textures.
     loadTextureAssetCoroutine("assets/textures/concrete_floor.jpg", "concrete_floor", 6.0, 6.0).detach();

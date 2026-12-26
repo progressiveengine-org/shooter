@@ -1359,6 +1359,7 @@ struct SandboxApp {
   void setupStep18Wildlife(const shooter::Vec3& spawn_pos) {
     if (pe_scene.scene && !wildlife_renderer.isInitialized()) {
       wildlife_renderer.init(pe_scene.scene);
+      wildlife_renderer.loadWildlifeModelsFromDir("assets/models/wildlife");
     }
     if (is_biome_world_map) {
       wildlife_sys.initForBiomeWorld(biome_world);
