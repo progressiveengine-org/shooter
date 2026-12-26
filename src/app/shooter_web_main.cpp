@@ -5297,6 +5297,11 @@ struct WebShooterApp {
                           shooter::gameplay::formatActiveMutatorsLabel(dungeon_sys.activeMutators()));
       hud_el.setAttribute("data-dungeon-codex-runs",
                           std::to_string(dungeon_codex.totalRunsCompleted()));
+      const auto* codex_rec = dungeon_codex.findRecord(dungeon_sys.definition().dungeon_id);
+      hud_el.setAttribute(
+          "data-dungeon-best-time",
+          codex_rec != nullptr ? std::to_string(static_cast<int>(std::lround(codex_rec->best_clear_time_s)))
+                               : "0");
       hud_el.setAttribute("data-dungeon-artifacts",
                           std::to_string(dungeon_sys.collectedBlueprints().size()));
     }
@@ -11859,7 +11864,14 @@ struct WebShooterApp {
     char bld_buf[72];
     const std::size_t trophies = dungeon_sys.raidTrophies().size();
     const std::size_t blueprints = dungeon_sys.collectedBlueprints().size();
-    if (trophies > 0u || blueprints > 0u) {
+    const std::uint32_t codex_runs = dungeon_codex.totalRunsCompleted();
+    if (codex_runs > 0u) {
+      std::snprintf(bld_buf, sizeof(bld_buf), "S:%u E:%u B:%u CDX:%u",
+                    static_cast<unsigned>(hud_state.dungeon_scrap_parts),
+                    static_cast<unsigned>(hud_state.dungeon_electronics_parts),
+                    static_cast<unsigned>(hud_state.dungeon_built_count),
+                    static_cast<unsigned>(codex_runs));
+    } else if (trophies > 0u || blueprints > 0u) {
       std::snprintf(bld_buf, sizeof(bld_buf), "S:%u E:%u B:%u T:%zu BP:%zu",
                     static_cast<unsigned>(hud_state.dungeon_scrap_parts),
                     static_cast<unsigned>(hud_state.dungeon_electronics_parts),

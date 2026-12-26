@@ -1209,7 +1209,8 @@ void ShooterPeScene::registerWorldTexture(const std::string& key,
     }
     if (mesh->name.rfind("loot_", 0) == 0 ||
         mesh->name.rfind("capture_zone_", 0) == 0 ||
-        mesh->name.rfind("extraction_zone_", 0) == 0) {
+        mesh->name.rfind("extraction_zone_", 0) == 0 ||
+        mesh->material->name.rfind("cryo_", 0) == 0) {
       return;
     }
     if (!meshMatchesKey(*mesh, key)) {
@@ -1228,7 +1229,10 @@ void ShooterPeScene::registerWorldTexture(const std::string& key,
       }
     }
     mesh->material->map = tex;
-    mesh->material->color.setHex(0xffffffu);
+    // Preserve custom room palette tints on subterranean dungeon architecture!
+    if (mesh->material->name.rfind("room_", 0) != 0) {
+      mesh->material->color.setHex(0xffffffu);
+    }
     mesh->material->needsUpdate();
   });
 }

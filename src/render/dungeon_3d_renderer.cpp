@@ -228,7 +228,7 @@ struct ThemePalette {
     case gameplay::DungeonRoomTheme::PipeMaze:
       return {0x424b52u, 0x313a41u, 0x665445u, 0x1e252bu, 0x34d399u, 34.0};
     case gameplay::DungeonRoomTheme::CryoVault:
-      return {0x88adc6u, 0x587c96u, 0xc2e4f8u, 0x2f4b63u, 0x38bdf8u, 88.0};
+      return {0x2c4860u, 0x3c6482u, 0x9bd2f2u, 0x192f42u, 0x38bdf8u, 92.0};
     case gameplay::DungeonRoomTheme::SafeRoom:
       return {0x575950u, 0x434840u, 0x827354u, 0x282c26u, 0x4ade80u, 24.0};
   }
@@ -1030,24 +1030,25 @@ void Dungeon3DRenderer::rebuildFloor(
     const ThemePalette pal = paletteForTheme(room.theme);
     const bool is_cryo_theme = (room.theme == gameplay::DungeonRoomTheme::CryoVault ||
                                 room.theme == gameplay::DungeonRoomTheme::CryoPocket);
-    auto floor_mat = makeSurfaceMat(pal.floor_hex, is_cryo_theme ? 68.0 : 22.0,
-                                    "room_floor_" + std::to_string(room.room_id),
+    const std::string mat_pfx = is_cryo_theme ? "cryo_" : "room_";
+    auto floor_mat = makeSurfaceMat(pal.floor_hex, is_cryo_theme ? 74.0 : 22.0,
+                                    mat_pfx + "floor_" + std::to_string(room.room_id),
                                     is_cryo_theme ? nullptr : tex_floor);
     auto wall_mat = makeSurfaceMat(pal.wall_hex, pal.wall_shininess,
-                                   "room_wall_" + std::to_string(room.room_id),
+                                   mat_pfx + "wall_" + std::to_string(room.room_id),
                                    is_cryo_theme ? nullptr : tex_wall);
-    auto trim_mat = makeSurfaceMat(pal.trim_hex, is_cryo_theme ? 96.0 : 48.0,
-                                   "room_trim_" + std::to_string(room.room_id),
+    auto trim_mat = makeSurfaceMat(pal.trim_hex, is_cryo_theme ? 98.0 : 48.0,
+                                   mat_pfx + "trim_" + std::to_string(room.room_id),
                                    is_cryo_theme ? nullptr : tex_metal);
-    auto ceil_mat = makeSurfaceMat(pal.ceiling_hex, is_cryo_theme ? 36.0 : 12.0,
-                                   "room_ceil_" + std::to_string(room.room_id));
+    auto ceil_mat = makeSurfaceMat(pal.ceiling_hex, is_cryo_theme ? 40.0 : 12.0,
+                                   mat_pfx + "ceil_" + std::to_string(room.room_id));
     auto strip_mat = makeEmissiveMat(pal.strip_glow_hex, 1.35,
-                                     "room_strip_glow_" + std::to_string(room.room_id));
+                                     mat_pfx + "strip_glow_" + std::to_string(room.room_id));
 
     // Walkable floor deck slabs + bolted center walkway & floor expansion joints.
     const auto slabs = computeWalkableFloorSlabs(room, floor);
-    auto runner_mat = makeSurfaceMat(pal.trim_hex, is_cryo_theme ? 88.0 : 36.0,
-                                     "room_runner_" + std::to_string(room.room_id),
+    auto runner_mat = makeSurfaceMat(pal.trim_hex, is_cryo_theme ? 90.0 : 36.0,
+                                     mat_pfx + "runner_" + std::to_string(room.room_id),
                                      is_cryo_theme ? nullptr : tex_metal);
     for (std::size_t si = 0; si < slabs.size(); ++si) {
       const Rect2D& s = slabs[si];
@@ -1320,10 +1321,13 @@ void Dungeon3DRenderer::rebuildFloor(
                      "substation_xfmr_" + std::to_string(bi));
           addBoxMesh(arch_group_, 1.32, 0.16, 1.92, {bx, fy + 0.35, bz}, amber_bus_mat,
                      "substation_hazard_band_" + std::to_string(bi));
+          addBoxMesh(arch_group_, 0.10, 0.36, 0.16,
+                     {bx - static_cast<double>(sx) * 0.66, fy + 1.68, bz}, amber_bus_mat,
+                     "substation_led_" + std::to_string(bi));
           auto ins = fs::make<fs::Mesh>(fs::cylinderGeometry(0.14, 0.20, 0.95, 10), ceramic_mat);
           ins->position.set(bx, fy + 2.62, bz);
           arch_group_->add(ins);
-          stats_.static_arch_mesh_count += 3u;
+          stats_.static_arch_mesh_count += 4u;
         }
       }
       // Twin overhead copper high-voltage busbar rails + cross-trusses & insulator drops.
@@ -1460,7 +1464,7 @@ void Dungeon3DRenderer::rebuildFloor(
           }
         }
       }
-      // Translucent ceiling frost spears framing the sub-zero vault rafters.
+      // Translucent ceiling frost spears framing the sub-zero vault rafters + low frost mist ribbon.
       for (int fi = -2; fi <= 2; ++fi) {
         const double fx = room.center.x + static_cast<double>(fi) * (room.half_extents.x * 0.34);
         const double fh = 0.65 + 0.22 * static_cast<double>(std::abs(fi % 2));
@@ -1469,6 +1473,17 @@ void Dungeon3DRenderer::rebuildFloor(
         spear->position.set(fx, fy + ch - 0.55 - fh * 0.5, room.center.z + room.half_extents.z - 0.9);
         arch_group_->add(spear);
         ++stats_.static_arch_mesh_count;
+      }
+      if (room.half_extents.z >= 9.0) {
+        // Subtle glacier frost vapor blanket + glowing vault crest over the North Airlock!
+        auto mist_mat = makeEmissiveMat(0xbae6fdu, 0.65, "cryo_floor_mist", true, 0.08);
+        addBoxMesh(arch_group_, room.half_extents.x * 1.75, 0.22, room.half_extents.z * 1.50,
+                   {room.center.x, fy + 0.14, room.center.z}, mist_mat, "cryo_specimen_vapor");
+        auto crest_geo = fs::torusGeometry(1.85, 0.07, 8, 28);
+        auto crest = fs::make<fs::Mesh>(crest_geo, pod_core_mat);
+        crest->position.set(room.center.x, fy + 4.45, room.center.z - room.half_extents.z + 0.38);
+        arch_group_->add(crest);
+        stats_.static_arch_mesh_count += 2u;
       }
     }
 
