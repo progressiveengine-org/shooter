@@ -84,6 +84,7 @@ struct ArenaBuilder {
       pe_scene->optiwand_marker_meshes.clear();
       pe_scene->radio_ping_groups.clear();
       pe_scene->mob_renderer.clear();
+      pe_scene->hero_renderer.clear();
       pe_scene->biome_visuals.clear();
       pe_scene->biome_atmosphere_initialized = false;
       pe_scene->recent_tracers_.clear();
@@ -146,6 +147,7 @@ struct ArenaBuilder {
 
       // Step 16: dedicated mob / lair / projectile / beam / shockwave renderer.
       pe_scene->mob_renderer.init(pe_scene->scene);
+      pe_scene->hero_renderer.init(pe_scene->scene);
     }
   }
 #else
@@ -4876,6 +4878,37 @@ void ShooterPeScene::syncMobsAndLairs(const gameplay::MobsAndLairsSystem& mobs,
   }
 }
 
+bool ShooterPeScene::registerHeroGlbBytes(render::HeroEntityKind kind,
+                                          const fs::Bytes& glb_bytes,
+                                          std::string* why) {
+  return hero_renderer.registerHeroGlbBytes(kind, glb_bytes, why);
+}
+
+std::size_t ShooterPeScene::loadHeroModelsFromModelsDir(
+    const std::string& assets_models_dir) {
+  return hero_renderer.loadHeroModelsFromModelsDir(assets_models_dir);
+}
+
+void ShooterPeScene::syncHeroEntities(
+    const std::vector<render::HeroEntityVisualState>& entities,
+    bool thermal_active,
+    double elapsed_s,
+    double dt_s) {
+  if (!scene) {
+    return;
+  }
+  if (!hero_renderer.isInitialized()) {
+    hero_renderer.init(scene);
+  }
+  hero_renderer.sync(entities, thermal_active, elapsed_s, dt_s);
+  if (auto hr = hero_renderer.root()) {
+    hr->updateMatrixWorld(true);
+  }
+  if (dynamic_group) {
+    dynamic_group->updateMatrixWorld(true);
+  }
+}
+
 namespace {
 
 [[nodiscard]] fs::env::Season toPeBiomeSeason(gameplay::SeasonKind season) noexcept {
@@ -5929,6 +5962,7 @@ ArenaGeometrySpec buildMultiStoryRangeArena(spatial::Bvh3D& out_bvh,
             // scene so mobs, lairs, beams and shockwaves also draw over props.
             if (out_scene != nullptr) {
               out_scene->mob_renderer.init(out_scene->scene);
+              out_scene->hero_renderer.init(out_scene->scene);
             }
           }
         }
@@ -5943,6 +5977,7 @@ ArenaGeometrySpec buildMultiStoryRangeArena(spatial::Bvh3D& out_bvh,
   if (out_scene != nullptr && out_scene->scene) {
     // Step 16: guarantees the mob / lair renderer exists on the synthetic path too.
     out_scene->mob_renderer.init(out_scene->scene);
+    out_scene->hero_renderer.init(out_scene->scene);
     out_scene->scene->updateMatrixWorld(true);
   }
   return builder.spec;

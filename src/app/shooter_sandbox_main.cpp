@@ -2556,6 +2556,55 @@ struct SandboxApp {
     pe_scene.syncMobsAndLairs(mobs_sys, hud_state.thermal_active, sim_time_s,
                               scaled_dt);
 
+    // Phase 2: Sync sculpted Union Mech, FPV Fiber Drone & Expedition Hero showcase.
+    if (pe_scene.hero_renderer.loadedHeroGlbCount() > 0u) {
+      std::vector<shooter::render::HeroEntityVisualState> hero_preview;
+      hero_preview.reserve(7u);
+      const auto add_hero = [&](std::uint32_t id,
+                                shooter::render::HeroEntityKind kind,
+                                const shooter::Vec3& pos,
+                                double yaw,
+                                double scale,
+                                double telegraph,
+                                std::uint8_t boss_phase) {
+        shooter::render::HeroEntityVisualState h{};
+        h.entity_id = id;
+        h.kind = kind;
+        h.position = pos;
+        h.yaw_rad = yaw;
+        h.scale = scale;
+        h.anim_phase_rad = sim_time_s * 1.8 + static_cast<double>(id) * 0.7;
+        h.attack_telegraph = telegraph;
+        h.boss_phase = boss_phase;
+        h.alive = true;
+        hero_preview.push_back(h);
+      };
+      add_hero(9001u, shooter::render::HeroEntityKind::UnionMech,
+               {spawn_safe_pos.x + 6.5, spawn_safe_pos.y, spawn_safe_pos.z - 8.5},
+               -0.55, 1.0, 0.12, 1u);
+      add_hero(9002u, shooter::render::HeroEntityKind::FpvFiberDrone,
+               {spawn_safe_pos.x + 3.2 + std::cos(sim_time_s * 0.9) * 1.4,
+                spawn_safe_pos.y + 2.55,
+                spawn_safe_pos.z - 6.8 + std::sin(sim_time_s * 0.9) * 1.1},
+               sim_time_s * 0.7, 1.25, 0.0, 1u);
+      add_hero(9003u, shooter::render::HeroEntityKind::CorruptedFactoryBot,
+               {spawn_safe_pos.x - 14.0, spawn_safe_pos.y, spawn_safe_pos.z - 22.0},
+               0.42, 1.0, 0.25, 1u);
+      add_hero(9004u, shooter::render::HeroEntityKind::SlagGolem,
+               {spawn_safe_pos.x + 18.0, spawn_safe_pos.y, spawn_safe_pos.z - 34.0},
+               -0.35, 1.0, 0.30, 1u);
+      add_hero(9005u, shooter::render::HeroEntityKind::PolarBear,
+               {spawn_safe_pos.x - 24.0, spawn_safe_pos.y, spawn_safe_pos.z - 28.0},
+               0.85, 1.0, 0.10, 1u);
+      add_hero(9006u, shooter::render::HeroEntityKind::Yeti,
+               {spawn_safe_pos.x - 29.0, spawn_safe_pos.y, spawn_safe_pos.z - 34.0},
+               0.50, 1.0, 0.20, 1u);
+      add_hero(9007u, shooter::render::HeroEntityKind::RiftLeviathan,
+               {spawn_safe_pos.x + 2.0, spawn_safe_pos.y, spawn_safe_pos.z - 52.0},
+               0.0, 1.0, 0.35 + 0.25 * std::sin(sim_time_s * 1.2), 2u);
+      pe_scene.syncHeroEntities(hero_preview, hud_state.thermal_active, sim_time_s, scaled_dt);
+    }
+
     syncStep16Hud();
   }
 
@@ -5670,6 +5719,11 @@ struct SandboxApp {
           std::printf("[sh_sandbox] loaded %zu sculpted mob GLB model(s) from %s\n",
                       mob_glbs, mobs_dir.string().c_str());
         }
+      }
+      const std::size_t hero_glbs = pe_scene.loadHeroModelsFromModelsDir(mod_dir.string());
+      if (hero_glbs > 0u) {
+        std::printf("[sh_sandbox] loaded %zu sculpted hero/robot GLB model(s) from %s\n",
+                    hero_glbs, mod_dir.string().c_str());
       }
     }
     const fs_path::path icon_dir = fs_path::path(assets_dir) / "icons";

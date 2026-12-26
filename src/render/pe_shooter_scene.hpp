@@ -42,6 +42,7 @@
 #include "gameplay/mobs_and_lairs.hpp"
 #include "ai/tactical_ai_alife.hpp"
 #include "render/mob_3d_renderer.hpp"
+#include "render/hero_entity_renderer.hpp"
 #include "net/net_protocol.hpp"
 #include "platform/audio.h"
 #include "render/third_person_rig.hpp"
@@ -169,6 +170,8 @@ struct ShooterPeScene {
   std::vector<GroupPtr> radio_ping_groups;
   // Step 16: Dedicated 3D Mob Rigs, Lairs, Ability Projectiles, Beams & Shockwaves.
   render::Mob3DRenderer mob_renderer;
+  // Phase 2: Dedicated 3D Hero Boss, Cryo Elite & Union/Factory Robot Renderer.
+  render::HeroEntity3DRenderer hero_renderer;
   render::ThirdPersonCharacterRig allied_squadmate_rig;
   fs::env::SurfaceWetnessSystem wetness_system;
   fs::spatial::LodChunkStreamer lod_streamer;
@@ -320,6 +323,20 @@ struct ShooterPeScene {
 
   /** Step 16: Synchronizes all 7 3D mob rigs, lairs, projectiles, acid pools, beams & shockwaves. */
   void syncMobsAndLairs(const gameplay::MobsAndLairsSystem& mobs,
+                        bool thermal_active,
+                        double elapsed_s,
+                        double dt_s = kFixedDt);
+
+  /** Phase 2: Registers an articulated `.glb` model for a hero dungeon boss/elite/robot. */
+  bool registerHeroGlbBytes(render::HeroEntityKind kind,
+                            const fs::Bytes& glb_bytes,
+                            std::string* why = nullptr);
+
+  /** Phase 2: Native helper loading all 7 boss/elite/robot GLBs from `assets/models/`. */
+  std::size_t loadHeroModelsFromModelsDir(const std::string& assets_models_dir);
+
+  /** Phase 2: Synchronizes articulated hero bosses, Cryo elites, and Union/Factory robots. */
+  void syncHeroEntities(const std::vector<render::HeroEntityVisualState>& entities,
                         bool thermal_active,
                         double elapsed_s,
                         double dt_s = kFixedDt);

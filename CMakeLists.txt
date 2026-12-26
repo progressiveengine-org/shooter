@@ -82,6 +82,7 @@ if(SH_WASM)
     src/render/weapon_viewmodel.cpp
     src/render/third_person_rig.cpp
     src/render/mob_3d_renderer.cpp
+    src/render/hero_entity_renderer.cpp
     src/render/biome_world_builder.cpp
     src/render/wildlife_3d_renderer.cpp
     src/render/pe_shooter_scene.cpp
@@ -212,6 +213,7 @@ add_library(shooter_core STATIC
   src/render/weapon_viewmodel.cpp
   src/render/third_person_rig.cpp
   src/render/mob_3d_renderer.cpp
+  src/render/hero_entity_renderer.cpp
   src/render/biome_world_builder.cpp
   src/render/wildlife_3d_renderer.cpp
   src/render/pe_shooter_scene.cpp
@@ -323,6 +325,7 @@ if(SH_TESTS)
       step15_online_raid_test
       mobs_and_lairs_test
       step16_mobs_render_test
+      phase2_hero_models_render_test
       step17_biomes_world_test
       step18_wildlife_hunting_test
       step18_wildlife_render_test

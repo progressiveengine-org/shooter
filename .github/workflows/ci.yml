@@ -67,7 +67,14 @@ jobs:
           test -s build-web/site/assets/models/mobs/volt_pack.glb
           test -s build-web/site/assets/models/mobs/aegis_breacher.glb
           test -s build-web/site/assets/models/mobs/phantom.glb
+          test -s build-web/site/assets/models/mobs/rift_leviathan.glb
+          test -s build-web/site/assets/models/mobs/slag_golem.glb
+          test -s build-web/site/assets/models/mobs/polar_bear.glb
+          test -s build-web/site/assets/models/mobs/yeti.glb
           test -s build-web/site/assets/models/mobs/anomaly_lair.glb
+          test -s build-web/site/assets/models/robots/corrupted_factory_bot.glb
+          test -s build-web/site/assets/models/robots/fpv_fiber_drone.glb
+          test -s build-web/site/assets/models/robots/union_mech.glb
           test -s build-web/site/assets/models/wildlife/wolf.glb
           test -s build-web/site/assets/models/wildlife/wild_boar.glb
           test -s build-web/site/assets/models/wildlife/brown_bear.glb

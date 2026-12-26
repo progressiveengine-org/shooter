@@ -1746,6 +1746,28 @@ struct WebShooterApp {
       } else {
         fs::plat::warn("[shooter_web] wildlife GLB parse failed (" + key + "): " + why);
       }
+    } else if (target_kind == 4) {
+      std::string why;
+      shooter::render::HeroEntityKind hkind = shooter::render::HeroEntityKind::RiftLeviathan;
+      if (key == "slag_golem") {
+        hkind = shooter::render::HeroEntityKind::SlagGolem;
+      } else if (key == "polar_bear") {
+        hkind = shooter::render::HeroEntityKind::PolarBear;
+      } else if (key == "yeti") {
+        hkind = shooter::render::HeroEntityKind::Yeti;
+      } else if (key == "corrupted_factory_bot") {
+        hkind = shooter::render::HeroEntityKind::CorruptedFactoryBot;
+      } else if (key == "fpv_fiber_drone") {
+        hkind = shooter::render::HeroEntityKind::FpvFiberDrone;
+      } else if (key == "union_mech") {
+        hkind = shooter::render::HeroEntityKind::UnionMech;
+      }
+      if (pe_scene.registerHeroGlbBytes(hkind, resp.body, &why)) {
+        fs::plat::log("[shooter_web] loaded sculpted hero/robot GLB " + key +
+                      " bytes=" + std::to_string(resp.body.size()));
+      } else {
+        fs::plat::warn("[shooter_web] hero/robot GLB parse failed (" + key + "): " + why);
+      }
     } else {
       if (pe_scene.registerPropGlbBytes(key, resp.body)) {
         fs::plat::log("[shooter_web] loaded prop GLB " + key +
@@ -2498,6 +2520,15 @@ struct WebShooterApp {
     loadGlbAssetCoroutine("assets/models/wildlife/feral_dog.glb", 3, "feral_dog").detach();
     loadGlbAssetCoroutine("assets/models/wildlife/mountain_ram.glb", 3, "mountain_ram").detach();
     loadGlbAssetCoroutine("assets/models/wildlife/capercaillie.glb", 3, "capercaillie").detach();
+
+    // 2c. Phase-2 sculpted Dungeon Bosses, Cryo Elites & Union/Factory Robots (7/7).
+    loadGlbAssetCoroutine("assets/models/mobs/rift_leviathan.glb", 4, "rift_leviathan").detach();
+    loadGlbAssetCoroutine("assets/models/mobs/slag_golem.glb", 4, "slag_golem").detach();
+    loadGlbAssetCoroutine("assets/models/mobs/polar_bear.glb", 4, "polar_bear").detach();
+    loadGlbAssetCoroutine("assets/models/mobs/yeti.glb", 4, "yeti").detach();
+    loadGlbAssetCoroutine("assets/models/robots/corrupted_factory_bot.glb", 4, "corrupted_factory_bot").detach();
+    loadGlbAssetCoroutine("assets/models/robots/fpv_fiber_drone.glb", 4, "fpv_fiber_drone").detach();
+    loadGlbAssetCoroutine("assets/models/robots/union_mech.glb", 4, "union_mech").detach();
 
     // 3. Poly Haven CC0 world surface textures.
     loadTextureAssetCoroutine("assets/textures/concrete_floor.jpg", "concrete_floor", 6.0, 6.0).detach();
@@ -5115,6 +5146,57 @@ struct WebShooterApp {
     // 3D rig / lair / projectile / beam synchronization.
     pe_scene.syncMobsAndLairs(
         mobs_sys, hud_state.thermal_active, sim_time_s, dt_s);
+
+    // Phase 2: Render Union Mech sentinel, hovering FPV fiber drone & Expedition hero staging.
+    if (pe_scene.hero_renderer.loadedHeroGlbCount() > 0u) {
+      std::vector<shooter::render::HeroEntityVisualState> hero_preview;
+      hero_preview.reserve(7u);
+      const auto add_hero = [&](std::uint32_t id,
+                                shooter::render::HeroEntityKind kind,
+                                const shooter::Vec3& pos,
+                                double yaw,
+                                double scale,
+                                double telegraph,
+                                std::uint8_t boss_phase) {
+        shooter::render::HeroEntityVisualState h{};
+        h.entity_id = id;
+        h.kind = kind;
+        h.position = pos;
+        h.yaw_rad = yaw;
+        h.scale = scale;
+        h.anim_phase_rad = sim_time_s * 1.8 + static_cast<double>(id) * 0.7;
+        h.attack_telegraph = telegraph;
+        h.boss_phase = boss_phase;
+        h.alive = true;
+        hero_preview.push_back(h);
+      };
+      // Baunatal Safe-Zone gate Union Mech sentinel & hovering scout FPV fiber drone.
+      add_hero(9001u, shooter::render::HeroEntityKind::UnionMech,
+               {player_spawn_pos.x + 5.4, player_spawn_pos.y, player_spawn_pos.z - 9.2},
+               -0.45, 1.0, 0.12, 1u);
+      add_hero(9002u, shooter::render::HeroEntityKind::FpvFiberDrone,
+               {player_spawn_pos.x + 2.6 + std::cos(sim_time_s * 0.9) * 1.2,
+                player_spawn_pos.y + 2.45,
+                player_spawn_pos.z - 6.6 + std::sin(sim_time_s * 0.9) * 0.9},
+               sim_time_s * 0.7, 1.25, 0.0, 1u);
+      // Expedition zone bosses, Cryo elites & corrupted industrial bot in outer sectors.
+      add_hero(9003u, shooter::render::HeroEntityKind::CorruptedFactoryBot,
+               {player_spawn_pos.x - 14.0, player_spawn_pos.y, player_spawn_pos.z - 22.0},
+               0.42, 1.0, 0.25, 1u);
+      add_hero(9004u, shooter::render::HeroEntityKind::SlagGolem,
+               {player_spawn_pos.x + 18.0, player_spawn_pos.y, player_spawn_pos.z - 34.0},
+               -0.35, 1.0, 0.30, 1u);
+      add_hero(9005u, shooter::render::HeroEntityKind::PolarBear,
+               {player_spawn_pos.x - 24.0, player_spawn_pos.y, player_spawn_pos.z - 28.0},
+               0.85, 1.0, 0.10, 1u);
+      add_hero(9006u, shooter::render::HeroEntityKind::Yeti,
+               {player_spawn_pos.x - 29.0, player_spawn_pos.y, player_spawn_pos.z - 34.0},
+               0.50, 1.0, 0.20, 1u);
+      add_hero(9007u, shooter::render::HeroEntityKind::RiftLeviathan,
+               {player_spawn_pos.x + 2.0, player_spawn_pos.y, player_spawn_pos.z - 52.0},
+               0.0, 1.0, 0.35 + 0.25 * std::sin(sim_time_s * 1.2), 2u);
+      pe_scene.syncHeroEntities(hero_preview, hud_state.thermal_active, sim_time_s, dt_s);
+    }
 
     // Live Step-16 HUD telemetry.
     hud_state.psy_lock_progress = std::clamp(out.psy_lock_progress, 0.0, 1.0);
