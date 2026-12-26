@@ -4945,7 +4945,19 @@ struct WebShooterApp {
     const shooter::ArenaGeometrySpec spec =
         shooter::render::buildDungeonFloorArena(dungeon_sys, bvh, &pe_scene);
     server.setWorldBvh(&bvh);
+    for (const auto& kv : cached_world_textures) {
+      if (kv.second.img) {
+        pe_scene.registerWorldTexture(
+            kv.first, kv.second.img, kv.second.repeat_u, kv.second.repeat_v);
+      }
+    }
     weapon_viewmodel.init(pe_scene.scene);
+    if (!cached_bolt_glb_bytes.empty()) {
+      std::string why;
+      if (!weapon_viewmodel.loadBoltRifleGlbBytes(cached_bolt_glb_bytes, &why)) {
+        fs::plat::warn("[shooter_web] dungeon rebuild bolt reload failed: " + why);
+      }
+    }
     flashlight.attachToScene(pe_scene.scene);
     flashlight.setEnabled(flashlight_on);
     player_spawn_pos = spec.player_spawn_pos;
@@ -4954,7 +4966,7 @@ struct WebShooterApp {
       server.setGravityScale(fl->gravity_scale);
       client.setGravityScale(fl->gravity_scale);
     }
-    teleportLocalPlayer(spec.player_spawn_pos);
+    teleportLocalPlayer(spec.player_spawn_pos, true);
     dungeon_last_floor_num = dungeon_sys.currentFloorNumber();
     dungeon_last_built_count = dungeon_sys.builtStructures().size();
     dungeon_bvh_dirty = false;
@@ -5006,8 +5018,8 @@ struct WebShooterApp {
     (void)setupDungeonMap(id, fl, next);
     rebuildActiveDungeonSceneAndTeleport();
     hud_state.pushKillFeed(
-        "[MUTATORS] TIER: " + std::string(shooter::gameplay::dungeonDifficultyName(next)) +
-        " | " + shooter::gameplay::formatActiveMutatorsLabel(dungeon_sys.activeMutators()));
+        "[TIER] " + std::string(shooter::gameplay::dungeonDifficultyName(next)) +
+        ": " + shooter::gameplay::formatActiveMutatorsLabel(dungeon_sys.activeMutators()));
     playSfxTone("ui_click");
   }
 
@@ -9496,7 +9508,7 @@ struct WebShooterApp {
   }
 
   /** Teleports the local operator cleanly, zeroing velocity on every proxy. */
-  void teleportLocalPlayer(const shooter::Vec3& dest) {
+  void teleportLocalPlayer(const shooter::Vec3& dest, bool silent = false) {
     if (auto* slot = findLocalServerSlotMut()) {
       slot->character.position = dest;
       slot->character.velocity = {};
@@ -9513,7 +9525,9 @@ struct WebShooterApp {
       ws_consumable_state.position = dest;
       ws_consumable_state.velocity = {};
     }
-    hud_state.pushKillFeed("[ALL] ARCANE PORTAL TRANSFER COMPLETE");
+    if (!silent) {
+      hud_state.pushKillFeed("[ALL] ARCANE PORTAL TRANSFER COMPLETE");
+    }
   }
 
   /**
@@ -11901,7 +11915,7 @@ struct WebShooterApp {
                     static_cast<unsigned>(hud_state.dungeon_built_count),
                     trophies, blueprints);
     } else {
-      std::snprintf(bld_buf, sizeof(bld_buf), "S:%u E:%u BUILT:%u [INS]",
+      std::snprintf(bld_buf, sizeof(bld_buf), "S:%u E:%u B:%u | [HOME] TIER",
                     static_cast<unsigned>(hud_state.dungeon_scrap_parts),
                     static_cast<unsigned>(hud_state.dungeon_electronics_parts),
                     static_cast<unsigned>(hud_state.dungeon_built_count));

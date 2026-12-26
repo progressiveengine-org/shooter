@@ -1391,6 +1391,13 @@ void Dungeon3DRenderer::rebuildFloor(
                      pipe_flange_mat, "pipemaze_wall_clamp_" + std::to_string(ci));
           ++stats_.static_arch_mesh_count;
         }
+        // Grounded steel sump-grate floor runners flanking the intake catwalk.
+        if (room.half_extents.z <= 8.0) {
+          addBoxMesh(arch_group_, 1.25, 0.04, room.half_extents.z * 1.40,
+                     {room.center.x + static_cast<double>(sx) * 3.1, fy + 0.02, room.center.z},
+                     pipe_flange_mat, "pipemaze_sump_grate_" + std::to_string(sx > 0 ? 1 : 0));
+          ++stats_.static_arch_mesh_count;
+        }
       }
       for (int pi = 0; pi < 3; ++pi) {
         const double px = room.center.x + (static_cast<double>(pi) - 1.0) * (room.half_extents.x * 0.56);

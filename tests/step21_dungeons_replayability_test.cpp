@@ -306,6 +306,20 @@ void testDifficultyMutatorsAndCodexStats() {
   const std::string hud_sum = codex.formatHudSummary("underground_cryo_vault");
   expect(hud_sum.find("CODEX: 2 CLEARS") != std::string::npos,
          "Codex formats concise HUD summary string");
+
+  // 5) Custom mutator bitmask override on Normal tier (DeepFreeze + HighYieldLoot only).
+  DungeonSystem custom_sys;
+  const std::uint32_t custom_mask =
+      shooter::gameplay::kMutatorDeepFreeze | shooter::gameplay::kMutatorHighYieldLoot;
+  custom_sys.loadDungeon(shooter::gameplay::makeCryoVaultDungeon(),
+                         DungeonDifficultyTier::Normal, 1u, custom_mask, true);
+  expect(custom_sys.activeMutators() == custom_mask, "Custom mutator bitmask override applies cleanly");
+  expect(custom_sys.extraPackSpawnsPerWave() == 0u,
+         "Custom mutator without ReinforcedPacks keeps baseline enemy pack count");
+  expect(custom_sys.effectiveTemperatureC({0.0, 0.0, 14.5}) < 0.0,
+         "Custom DeepFreeze mutator drops Floor 1 temperature below 0 C");
+  expect(custom_sys.effectiveRewardScale() > 1.10,
+         "Custom HighYieldLoot mutator boosts reward multiplier above 1.0");
 }
 
 void testCryoVaultAllThreeFloorsRenderZeroDynamicLights() {
