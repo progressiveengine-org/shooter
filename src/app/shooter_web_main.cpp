@@ -5162,17 +5162,18 @@ struct WebShooterApp {
           "F" + std::to_string(fl->floor_number) + " " + fl->name;
     }
     if (hud_canvas) {
-      hud_canvas.setAttribute("data-dungeon-floor",
-                              std::to_string(dungeon_sys.currentFloorNumber()));
-      hud_canvas.setAttribute("data-dungeon-radar",
-                              last_dungeon_tick.radar_online ? "1" : "0");
-      hud_canvas.setAttribute("data-dungeon-built",
-                              std::to_string(dungeon_sys.structuresBuiltCount()));
-      hud_canvas.setAttribute(
+      const auto hud_el = hud_canvas.el();
+      hud_el.setAttribute("data-dungeon-floor",
+                          std::to_string(dungeon_sys.currentFloorNumber()));
+      hud_el.setAttribute("data-dungeon-radar",
+                          last_dungeon_tick.radar_online ? "1" : "0");
+      hud_el.setAttribute("data-dungeon-built",
+                          std::to_string(dungeon_sys.structuresBuiltCount()));
+      hud_el.setAttribute(
           "data-dungeon-temp",
           std::to_string(static_cast<int>(std::lround(last_dungeon_tick.local_temp_c))));
-      hud_canvas.setAttribute("data-dungeon-build-mode",
-                              dungeon_sys.buildModeActive() ? "1" : "0");
+      hud_el.setAttribute("data-dungeon-build-mode",
+                          dungeon_sys.buildModeActive() ? "1" : "0");
     }
     hud_state.dungeon_difficulty_label =
         shooter::gameplay::dungeonDifficultyName(dungeon_sys.difficultyTier());

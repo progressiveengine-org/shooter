@@ -104,7 +104,7 @@ struct DungeonPropMeta {
 
 /**
  * Loads, caches, and clones all 48 Poly Haven CC0 subterranean dungeon props
- * (`assets/models/dungeon_props/*.glb`) with ZERO dynamic `fs::Light` objects.
+ * (in `assets/models/dungeon_props/`) with ZERO dynamic `fs::Light` objects.
  */
 class DungeonPropLibrary {
  public:
