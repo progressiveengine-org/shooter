@@ -317,7 +317,7 @@ void testCryoVaultAllThreeFloorsRenderZeroDynamicLights() {
     expect(sys.transitionToFloor(floor_num), "Cryo Vault floor transition succeeds for render audit");
     shooter::spatial::Bvh3D bvh;
 #if SH_HAS_PROGRESSIVE_ENGINE
-    shooter::render::ShooterPeScene pe_scene;
+    shooter::ShooterPeScene pe_scene;
     const shooter::ArenaGeometrySpec spec =
         shooter::render::buildDungeonFloorArena(sys, bvh, &pe_scene);
     expect(spec.bvh_triangle_count >= 40u, "Cryo Vault floor generates walkable BVH geometry");
