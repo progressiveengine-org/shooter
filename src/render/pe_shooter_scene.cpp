@@ -85,6 +85,12 @@ struct ArenaBuilder {
       pe_scene->radio_ping_groups.clear();
       pe_scene->mob_renderer.clear();
       pe_scene->hero_renderer.clear();
+      if (pe_scene->expedition_staging_group) {
+        pe_scene->expedition_staging_group->removeFromParent();
+        pe_scene->expedition_staging_group.reset();
+      }
+      pe_scene->expedition_staging_scene_ptr = nullptr;
+      pe_scene->expedition_staging_prop_count = 0u;
       pe_scene->biome_visuals.clear();
       pe_scene->biome_atmosphere_initialized = false;
       pe_scene->recent_tracers_.clear();
@@ -4897,7 +4903,7 @@ void ShooterPeScene::syncHeroEntities(
   if (!scene) {
     return;
   }
-  if (!hero_renderer.isInitialized()) {
+  if (!hero_renderer.isInitialized() || hero_renderer.attachedScene() != scene.get()) {
     hero_renderer.init(scene);
   }
   hero_renderer.sync(entities, thermal_active, elapsed_s, dt_s);
@@ -4907,6 +4913,70 @@ void ShooterPeScene::syncHeroEntities(
   if (dynamic_group) {
     dynamic_group->updateMatrixWorld(true);
   }
+}
+
+bool ShooterPeScene::registerDungeonPropGlbBytes(const std::string& key,
+                                                 const fs::Bytes& glb_bytes,
+                                                 std::string* why) {
+  return dungeon_props.registerPropGlbBytesByKey(key, glb_bytes, why);
+}
+
+std::size_t ShooterPeScene::loadDungeonPropsFromModelsDir(
+    const std::string& assets_models_dir) {
+  if (assets_models_dir.empty()) {
+    return 0u;
+  }
+  return dungeon_props.loadAllFromDungeonPropsDir(
+      assets_models_dir + "/dungeon_props");
+}
+
+void ShooterPeScene::syncExpeditionStagingProps(const Vec3& anchor_pos) {
+  if (!scene) {
+    return;
+  }
+  const std::size_t avail = dungeon_props.loadedPropCount();
+  const bool scene_changed = (expedition_staging_scene_ptr != scene.get());
+  if (avail == 0u || (!scene_changed && avail == expedition_staging_prop_count)) {
+    return;
+  }
+  if (!expedition_staging_group || scene_changed) {
+    if (expedition_staging_group) {
+      expedition_staging_group->removeFromParent();
+    }
+    expedition_staging_group = fs::make<fs::Group>();
+    expedition_staging_group->name = "phase3_expedition_staging_props";
+    scene->add(expedition_staging_group);
+    expedition_staging_scene_ptr = scene.get();
+  } else {
+    expedition_staging_group->clear();
+  }
+  struct StagingPlacement {
+    render::DungeonPropKind kind;
+    Vec3 offset;
+    double yaw;
+    double scale;
+  };
+  const StagingPlacement placements[] = {
+      {render::DungeonPropKind::FloodLights, {3.6, 0.0, -7.4}, -0.65, 1.0},
+      {render::DungeonPropKind::BarrelStove, {2.3, 0.0, -7.0}, 0.35, 1.0},
+      {render::DungeonPropKind::OldMilitaryCrate, {3.1, 0.0, -5.8}, -0.25, 1.0},
+      {render::DungeonPropKind::PortableGenerator, {4.4, 0.0, -6.8}, 0.50, 1.0},
+      {render::DungeonPropKind::ConcreteRoadBarrier, {-3.4, 0.0, -7.8}, 0.25, 1.0},
+      {render::DungeonPropKind::ModularChainlinkFence, {7.6, 0.0, -10.5}, -0.40, 1.0},
+      {render::DungeonPropKind::RockFace01, {-9.5, 0.0, -16.5}, 0.45, 1.0},
+      {render::DungeonPropKind::Boulder01, {-6.2, 0.0, -13.0}, 0.80, 1.0},
+  };
+  for (const auto& sp : placements) {
+    if (!dungeon_props.hasProp(sp.kind)) {
+      continue;
+    }
+    if (auto node = dungeon_props.instantiateProp(
+            sp.kind, anchor_pos + sp.offset, sp.yaw, sp.scale)) {
+      expedition_staging_group->add(node);
+    }
+  }
+  expedition_staging_prop_count = avail;
+  expedition_staging_group->updateMatrixWorld(true);
 }
 
 namespace {

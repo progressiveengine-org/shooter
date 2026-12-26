@@ -81,6 +81,7 @@ class HeroEntity3DRenderer {
             double dt_s);
 
   [[nodiscard]] bool isInitialized() const noexcept { return root_ != nullptr; }
+  [[nodiscard]] const fs::Scene* attachedScene() const noexcept { return scene_.get(); }
   [[nodiscard]] std::size_t activeRigCount() const noexcept { return rigs_.size(); }
   [[nodiscard]] std::shared_ptr<fs::Group> root() const noexcept { return root_; }
   [[nodiscard]] const fs::Object3D* entityRigNode(std::uint32_t entity_id) const noexcept;

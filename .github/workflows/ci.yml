@@ -83,6 +83,8 @@ jobs:
           test -s build-web/site/assets/models/wildlife/feral_dog.glb
           test -s build-web/site/assets/models/wildlife/mountain_ram.glb
           test -s build-web/site/assets/models/wildlife/capercaillie.glb
+          python3 tools/verify_dungeon_props_pack.py
+          test "$(ls -1 build-web/site/assets/models/dungeon_props/*.glb | wc -l)" -eq 48
           test -s build-web/site/assets/textures/concrete_floor.jpg
           test -s build-web/site/assets/icons/bolt_action_rifle_7_62.png
 

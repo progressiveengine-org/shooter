@@ -2604,6 +2604,7 @@ struct SandboxApp {
                0.0, 1.0, 0.35 + 0.25 * std::sin(sim_time_s * 1.2), 2u);
       pe_scene.syncHeroEntities(hero_preview, hud_state.thermal_active, sim_time_s, scaled_dt);
     }
+    pe_scene.syncExpeditionStagingProps(spawn_safe_pos);
 
     syncStep16Hud();
   }
@@ -5724,6 +5725,11 @@ struct SandboxApp {
       if (hero_glbs > 0u) {
         std::printf("[sh_sandbox] loaded %zu sculpted hero/robot GLB model(s) from %s\n",
                     hero_glbs, mod_dir.string().c_str());
+      }
+      const std::size_t dprop_glbs = pe_scene.loadDungeonPropsFromModelsDir(mod_dir.string());
+      if (dprop_glbs > 0u) {
+        std::printf("[sh_sandbox] loaded %zu Poly Haven CC0 dungeon prop GLB(s) from %s/dungeon_props\n",
+                    dprop_glbs, mod_dir.string().c_str());
       }
     }
     const fs_path::path icon_dir = fs_path::path(assets_dir) / "icons";

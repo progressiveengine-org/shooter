@@ -202,6 +202,13 @@ struct BiomeArenaBuilder {
       pe_scene->optiwand_marker_meshes.clear();
       pe_scene->radio_ping_groups.clear();
       pe_scene->mob_renderer.clear();
+      pe_scene->hero_renderer.clear();
+      if (pe_scene->expedition_staging_group) {
+        pe_scene->expedition_staging_group->removeFromParent();
+        pe_scene->expedition_staging_group.reset();
+      }
+      pe_scene->expedition_staging_scene_ptr = nullptr;
+      pe_scene->expedition_staging_prop_count = 0u;
       pe_scene->recent_tracers_.clear();
       pe_scene->last_synced_tick_ = 0xFFFFFFFFu;
       pe_scene->target_geometry = nullptr;
@@ -1989,6 +1996,7 @@ ArenaGeometrySpec buildBiomeWorldArena(spatial::Bvh3D& bvh,
 #if SH_HAS_PROGRESSIVE_ENGINE
   if (out_scene != nullptr && out_scene->scene) {
     out_scene->mob_renderer.init(out_scene->scene);
+    out_scene->hero_renderer.init(out_scene->scene);
     out_scene->scene->updateMatrixWorld(true);
   }
 #endif

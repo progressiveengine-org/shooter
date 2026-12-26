@@ -43,6 +43,7 @@
 #include "ai/tactical_ai_alife.hpp"
 #include "render/mob_3d_renderer.hpp"
 #include "render/hero_entity_renderer.hpp"
+#include "render/dungeon_prop_catalog.hpp"
 #include "net/net_protocol.hpp"
 #include "platform/audio.h"
 #include "render/third_person_rig.hpp"
@@ -172,6 +173,11 @@ struct ShooterPeScene {
   render::Mob3DRenderer mob_renderer;
   // Phase 2: Dedicated 3D Hero Boss, Cryo Elite & Union/Factory Robot Renderer.
   render::HeroEntity3DRenderer hero_renderer;
+  // Phase 3: Poly Haven CC0 Subterranean / Industrial / Cave Dungeon-Only Prop Library (48 GLBs).
+  render::DungeonPropLibrary dungeon_props;
+  GroupPtr expedition_staging_group;
+  const fs::Scene* expedition_staging_scene_ptr = nullptr;
+  std::size_t expedition_staging_prop_count = 0u;
   render::ThirdPersonCharacterRig allied_squadmate_rig;
   fs::env::SurfaceWetnessSystem wetness_system;
   fs::spatial::LodChunkStreamer lod_streamer;
@@ -340,6 +346,17 @@ struct ShooterPeScene {
                         bool thermal_active,
                         double elapsed_s,
                         double dt_s = kFixedDt);
+
+  /** Phase 3: Registers a Poly Haven CC0 dungeon prop `.glb` into `dungeon_props`. */
+  bool registerDungeonPropGlbBytes(const std::string& key,
+                                   const fs::Bytes& glb_bytes,
+                                   std::string* why = nullptr);
+
+  /** Phase 3: Native helper loading all 48 CC0 dungeon props from `assets/models/dungeon_props/`. */
+  std::size_t loadDungeonPropsFromModelsDir(const std::string& assets_models_dir);
+
+  /** Phase 3: Places a grounded CC0 Expedition Staging Depot (crate, stove, floodlight, generator). */
+  void syncExpeditionStagingProps(const Vec3& anchor_pos);
 
   /** Step 17: Registers 7 biome atmosphere profiles + zone volumes and attaches zero-light particle mesh. */
   void initBiomeAtmosphere(const gameplay::BiomeWorldSystem& biomes);

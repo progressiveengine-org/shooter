@@ -1768,6 +1768,14 @@ struct WebShooterApp {
       } else {
         fs::plat::warn("[shooter_web] hero/robot GLB parse failed (" + key + "): " + why);
       }
+    } else if (target_kind == 5) {
+      std::string why;
+      if (pe_scene.registerDungeonPropGlbBytes(key, resp.body, &why)) {
+        fs::plat::log("[shooter_web] loaded CC0 dungeon prop GLB " + key +
+                      " bytes=" + std::to_string(resp.body.size()));
+      } else {
+        fs::plat::warn("[shooter_web] dungeon prop GLB parse failed (" + key + "): " + why);
+      }
     } else {
       if (pe_scene.registerPropGlbBytes(key, resp.body)) {
         fs::plat::log("[shooter_web] loaded prop GLB " + key +
@@ -2529,6 +2537,18 @@ struct WebShooterApp {
     loadGlbAssetCoroutine("assets/models/robots/corrupted_factory_bot.glb", 4, "corrupted_factory_bot").detach();
     loadGlbAssetCoroutine("assets/models/robots/fpv_fiber_drone.glb", 4, "fpv_fiber_drone").detach();
     loadGlbAssetCoroutine("assets/models/robots/union_mech.glb", 4, "union_mech").detach();
+
+    // 2d. Phase-3 core Poly Haven CC0 dungeon prop kit preload (streamed cleanly under 350 KiB each).
+    loadGlbAssetCoroutine("assets/models/dungeon_props/rock_face_01.glb", 5, "rock_face_01").detach();
+    loadGlbAssetCoroutine("assets/models/dungeon_props/boulder_01.glb", 5, "boulder_01").detach();
+    loadGlbAssetCoroutine("assets/models/dungeon_props/barrel_stove.glb", 5, "barrel_stove").detach();
+    loadGlbAssetCoroutine("assets/models/dungeon_props/flood_lights.glb", 5, "flood_lights").detach();
+    loadGlbAssetCoroutine("assets/models/dungeon_props/old_military_crate.glb", 5, "old_military_crate").detach();
+    loadGlbAssetCoroutine("assets/models/dungeon_props/concrete_road_barrier.glb", 5, "concrete_road_barrier").detach();
+    loadGlbAssetCoroutine("assets/models/dungeon_props/portable_generator.glb", 5, "portable_generator").detach();
+    loadGlbAssetCoroutine("assets/models/dungeon_props/modular_pipes.glb", 5, "modular_pipes").detach();
+    loadGlbAssetCoroutine("assets/models/dungeon_props/modular_chainlink_fence.glb", 5, "modular_chainlink_fence").detach();
+    loadGlbAssetCoroutine("assets/models/dungeon_props/power_box_01.glb", 5, "power_box_01").detach();
 
     // 3. Poly Haven CC0 world surface textures.
     loadTextureAssetCoroutine("assets/textures/concrete_floor.jpg", "concrete_floor", 6.0, 6.0).detach();
@@ -5197,6 +5217,7 @@ struct WebShooterApp {
                0.0, 1.0, 0.35 + 0.25 * std::sin(sim_time_s * 1.2), 2u);
       pe_scene.syncHeroEntities(hero_preview, hud_state.thermal_active, sim_time_s, dt_s);
     }
+    pe_scene.syncExpeditionStagingProps(player_spawn_pos);
 
     // Live Step-16 HUD telemetry.
     hud_state.psy_lock_progress = std::clamp(out.psy_lock_progress, 0.0, 1.0);
