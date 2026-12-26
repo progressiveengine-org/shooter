@@ -55,6 +55,7 @@
 #include "gameplay/vertical_and_breach.hpp"
 #include "gameplay/wildlife_and_hunting.hpp"
 #include "gameplay/dungeon_system.hpp"
+#include "gameplay/cryo_vault_dungeon.hpp"
 #include "gameplay/deep_rift_raid.hpp"
 #include "render/dungeon_3d_renderer.hpp"
 #include "input/actionmap.h"
@@ -2657,14 +2658,17 @@ struct SandboxApp {
    * later, once the SDL renderer is live.
    */
   void setupDungeonMap(std::uint32_t start_floor = 1u,
-                       const std::string& dungeon_key = "deep_rift") {
+                       const std::string& dungeon_key = "deep_rift",
+                       shooter::gameplay::DungeonDifficultyTier tier =
+                           shooter::gameplay::DungeonDifficultyTier::Normal) {
     shooter::gameplay::DungeonDefinition def =
         (dungeon_key == "proving" || dungeon_key == "step19")
             ? shooter::gameplay::makeStep19ProvingDungeon()
-            : shooter::gameplay::makeWaldauDeepRiftRaidDungeon();
-    dungeon_sys.loadDungeon(std::move(def),
-                            shooter::gameplay::DungeonDifficultyTier::Normal,
-                            start_floor);
+            : ((dungeon_key == "cryo_vault" || dungeon_key == "cryo" ||
+                dungeon_key == "step21" || dungeon_key == "underground_cryo_vault")
+                   ? shooter::gameplay::makeCryoVaultDungeon()
+                   : shooter::gameplay::makeWaldauDeepRiftRaidDungeon());
+    dungeon_sys.loadDungeon(std::move(def), tier, start_floor);
     dungeon_sys.setResources(28u, 14u);
     (void)shooter::render::buildDungeonFloorArena(dungeon_sys, bvh, &pe_scene);
     if (const auto* fl = dungeon_sys.currentFloor()) {
@@ -10355,6 +10359,7 @@ int main(int argc, char** argv) {
   bool use_dungeon = false;
   std::uint32_t dungeon_floor_arg = 1u;
   std::string dungeon_key_arg = "deep_rift";
+  std::string dungeon_tier_arg = "normal";
   std::string season_arg = "spring";
   std::string mode_arg = "domination";
   std::string mod_path;
@@ -10387,6 +10392,8 @@ int main(int argc, char** argv) {
     } else if (arg == "--dungeon" && i + 1 < argc) {
       dungeon_key_arg = argv[++i];
       use_dungeon = true;
+    } else if (arg == "--tier" && i + 1 < argc) {
+      dungeon_tier_arg = argv[++i];
     } else if (arg == "--season" && i + 1 < argc) {
       season_arg = argv[++i];
     } else if (arg == "--parkhaus") {
@@ -10464,7 +10471,13 @@ int main(int argc, char** argv) {
   };
 
   if (use_dungeon) {
-    app->setupDungeonMap(dungeon_floor_arg, dungeon_key_arg);
+    auto tier = shooter::gameplay::DungeonDifficultyTier::Normal;
+    if (dungeon_tier_arg == "hard") {
+      tier = shooter::gameplay::DungeonDifficultyTier::Hard;
+    } else if (dungeon_tier_arg == "surge" || dungeon_tier_arg == "anomaly_surge") {
+      tier = shooter::gameplay::DungeonDifficultyTier::AnomalySurge;
+    }
+    app->setupDungeonMap(dungeon_floor_arg, dungeon_key_arg, tier);
     if (const auto* fl = app->dungeon_sys.currentFloor()) {
       spec.player_spawn_pos = fl->spawn_pos;
     }

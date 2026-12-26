@@ -62,6 +62,17 @@ enum class DungeonDifficultyTier : std::uint8_t {
   AnomalySurge = 2,
 };
 
+enum DungeonMutatorFlags : std::uint32_t {
+  kMutatorNone = 0u,
+  kMutatorReinforcedPacks = 1u << 0,
+  kMutatorOverchargedHazards = 1u << 1,
+  kMutatorDeepFreeze = 1u << 2,
+  kMutatorHighYieldLoot = 1u << 3,
+};
+
+[[nodiscard]] std::uint32_t defaultMutatorsForTier(DungeonDifficultyTier tier) noexcept;
+[[nodiscard]] std::string formatActiveMutatorsLabel(std::uint32_t mutator_mask);
+
 struct BuildableSpec {
   BuildableKind kind = BuildableKind::TimberBridge;
   const char* key = "";
@@ -374,12 +385,18 @@ class DungeonSystem {
  public:
   void loadDungeon(DungeonDefinition def,
                    DungeonDifficultyTier tier = DungeonDifficultyTier::Normal,
-                   std::uint32_t start_floor = 1);
+                   std::uint32_t start_floor = 1,
+                   std::uint32_t custom_mutators_override = 0u,
+                   bool use_custom_mutators = false);
   void clear();
 
   [[nodiscard]] bool isActive() const noexcept { return active_; }
   [[nodiscard]] const DungeonDefinition& definition() const noexcept { return def_; }
   [[nodiscard]] DungeonDifficultyTier difficultyTier() const noexcept { return tier_; }
+  [[nodiscard]] std::uint32_t activeMutators() const noexcept { return active_mutators_; }
+  [[nodiscard]] std::uint32_t extraPackSpawnsPerWave() const noexcept;
+  [[nodiscard]] double effectiveHazardScale() const noexcept;
+  [[nodiscard]] double effectiveRewardScale() const noexcept;
   [[nodiscard]] std::uint32_t currentFloorNumber() const noexcept { return current_floor_; }
   [[nodiscard]] const FloorLayout* currentFloor() const noexcept;
   [[nodiscard]] FloorLayout* currentFloorMut() noexcept;
@@ -462,6 +479,9 @@ class DungeonSystem {
   [[nodiscard]] double coreBodyTempC() const noexcept { return core_body_temp_c_; }
   [[nodiscard]] double suitBatteryRatio() const noexcept { return suit_battery_ratio_; }
   [[nodiscard]] std::uint32_t enemiesKilled() const noexcept { return enemies_killed_; }
+  [[nodiscard]] std::uint32_t bossesDefeatedCount() const noexcept { return bosses_defeated_; }
+  [[nodiscard]] std::uint32_t lootCachesOpenedCount() const noexcept { return loot_caches_opened_; }
+  [[nodiscard]] bool runCompleted() const noexcept { return run_completed_; }
   [[nodiscard]] std::uint32_t structuresBuiltCount() const noexcept { return structures_built_; }
   [[nodiscard]] const std::vector<std::string>& raidTrophies() const noexcept {
     return raid_trophies_;
@@ -491,6 +511,7 @@ class DungeonSystem {
   bool active_ = false;
   DungeonDefinition def_{};
   DungeonDifficultyTier tier_ = DungeonDifficultyTier::Normal;
+  std::uint32_t active_mutators_ = kMutatorNone;
   std::uint32_t current_floor_ = 1;
   std::uint32_t next_structure_id_ = 1;
   std::uint32_t next_enemy_id_ = 1;
@@ -498,6 +519,9 @@ class DungeonSystem {
   std::uint32_t electronics_parts_ = 12;
   std::uint32_t total_credits_earned_ = 0;
   std::uint32_t enemies_killed_ = 0;
+  std::uint32_t bosses_defeated_ = 0;
+  std::uint32_t loot_caches_opened_ = 0;
+  bool run_completed_ = false;
   std::uint32_t structures_built_ = 0;
   double run_elapsed_s_ = 0.0;
   double core_body_temp_c_ = 37.0;
@@ -520,6 +544,34 @@ class DungeonSystem {
  * electric arcs, -75 C cryo pocket, thin ice), vertical lift transition, and all
  * 5 anomalous-physics tactical buildables dressed with Phase-3 Poly Haven props.
  */
+struct DungeonCodexRecord {
+  std::string dungeon_id;
+  std::string title;
+  std::uint32_t runs_completed = 0;
+  double best_clear_time_s = 0.0;
+  DungeonDifficultyTier highest_tier_cleared = DungeonDifficultyTier::Normal;
+  std::uint32_t total_enemies_killed = 0;
+  std::uint32_t total_bosses_defeated = 0;
+  std::uint32_t total_loot_opened = 0;
+  std::uint32_t total_credits_earned = 0;
+  std::vector<std::string> extracted_artifacts;
+};
+
+class DungeonCodexTracker {
+ public:
+  void recordCompletedRun(const DungeonSystem& sys);
+  void clear() { records_.clear(); }
+  [[nodiscard]] const DungeonCodexRecord* findRecord(const std::string& dungeon_id) const noexcept;
+  [[nodiscard]] const std::vector<DungeonCodexRecord>& records() const noexcept {
+    return records_;
+  }
+  [[nodiscard]] std::uint32_t totalRunsCompleted() const noexcept;
+  [[nodiscard]] std::string formatHudSummary(const std::string& dungeon_id) const;
+
+ private:
+  std::vector<DungeonCodexRecord> records_;
+};
+
 [[nodiscard]] DungeonDefinition makeStep19ProvingDungeon();
 
 }  // namespace shooter::gameplay

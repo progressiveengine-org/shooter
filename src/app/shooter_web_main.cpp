@@ -60,6 +60,7 @@
 #include "gameplay/vertical_and_breach.hpp"
 #include "gameplay/wildlife_and_hunting.hpp"
 #include "gameplay/dungeon_system.hpp"
+#include "gameplay/cryo_vault_dungeon.hpp"
 #include "gameplay/deep_rift_raid.hpp"
 #include "render/dungeon_3d_renderer.hpp"
 #include "input/actionmap.h"
@@ -817,6 +818,7 @@ struct WebShooterApp {
 
   // Step 19: Multi-Level Subterranean Dungeon Framework & Tactical Building.
   shooter::gameplay::DungeonSystem dungeon_sys;
+  shooter::gameplay::DungeonCodexTracker dungeon_codex;
   shooter::gameplay::DungeonTickOutput last_dungeon_tick{};
   bool is_dungeon_map = false;
   bool dungeon_interact_latch = false;
@@ -4902,7 +4904,10 @@ struct WebShooterApp {
     shooter::gameplay::DungeonDefinition def =
         (key == "proving" || key == "step19" || key == "step19_proving_shaft")
             ? shooter::gameplay::makeStep19ProvingDungeon()
-            : shooter::gameplay::makeWaldauDeepRiftRaidDungeon();
+            : ((key == "cryo_vault" || key == "cryo" || key == "step21" ||
+                key == "underground_cryo_vault")
+                   ? shooter::gameplay::makeCryoVaultDungeon()
+                   : shooter::gameplay::makeWaldauDeepRiftRaidDungeon());
     dungeon_sys.loadDungeon(std::move(def), tier, start_floor);
     dungeon_sys.setResources(28u, 14u);
 
@@ -5115,6 +5120,12 @@ struct WebShooterApp {
       hud_state.pushKillFeed(msg);
     }
 
+    if (last_dungeon_tick.extracted_success) {
+      dungeon_codex.recordCompletedRun(dungeon_sys);
+      hud_state.pushKillFeed("[CODEX] " +
+                             dungeon_codex.formatHudSummary(dungeon_sys.definition().dungeon_id));
+    }
+
     if (last_dungeon_tick.floor_changed) {
       rebuildActiveDungeonSceneAndTeleport();
     } else if (last_dungeon_tick.teleport_player) {
@@ -5278,6 +5289,14 @@ struct WebShooterApp {
       hud_el.setAttribute("data-dungeon-allies", std::to_string(ally_cnt));
       hud_el.setAttribute("data-dungeon-trophies",
                           std::to_string(dungeon_sys.raidTrophies().size()));
+      hud_el.setAttribute("data-dungeon-tier",
+                          shooter::gameplay::dungeonDifficultyName(dungeon_sys.difficultyTier()));
+      hud_el.setAttribute("data-dungeon-mutators",
+                          shooter::gameplay::formatActiveMutatorsLabel(dungeon_sys.activeMutators()));
+      hud_el.setAttribute("data-dungeon-codex-runs",
+                          std::to_string(dungeon_codex.totalRunsCompleted()));
+      hud_el.setAttribute("data-dungeon-artifacts",
+                          std::to_string(dungeon_sys.collectedBlueprints().size()));
     }
     hud_state.dungeon_difficulty_label =
         shooter::gameplay::dungeonDifficultyName(dungeon_sys.difficultyTier());
@@ -13698,13 +13717,23 @@ struct WebShooterApp {
         const auto* fl = dungeon_sys.currentFloor();
         const int depth_m =
             fl != nullptr ? static_cast<int>(std::lround(std::abs(fl->floor_y_m) + 12.0)) : 12;
+        const std::string mut_lbl =
+            shooter::gameplay::formatActiveMutatorsLabel(dungeon_sys.activeMutators());
         if (gas_mask.equipped) {
           std::snprintf(line_buf,
                         sizeof(line_buf),
-                        "DEPTH -%dM | MASK %d%% | %s",
+                        "DEPTH -%dM | MASK %d%% | %s | %s",
                         depth_m,
                         mask_pct,
-                        shooter::gameplay::dungeonDifficultyName(dungeon_sys.difficultyTier()));
+                        shooter::gameplay::dungeonDifficultyName(dungeon_sys.difficultyTier()),
+                        mut_lbl.c_str());
+        } else if (dungeon_sys.activeMutators() != shooter::gameplay::kMutatorNone) {
+          std::snprintf(line_buf,
+                        sizeof(line_buf),
+                        "DEPTH -%dM | %s | %s",
+                        depth_m,
+                        shooter::gameplay::dungeonDifficultyName(dungeon_sys.difficultyTier()),
+                        mut_lbl.c_str());
         } else {
           std::snprintf(line_buf,
                         sizeof(line_buf),
@@ -13732,15 +13761,25 @@ struct WebShooterApp {
       }
       const double bx = 12.0;
       const double by = narrow ? 182.0 : 96.0;
-      const double bw = narrow ? 232.0 : 262.0;
+      g.font("700 8.5px ui-monospace, monospace");
+      const double measured_w = g.measureText(line_buf).width + 16.0;
+      const double bw = dungeon_telemetry
+                            ? std::min(narrow ? 280.0 : 418.0, std::max(262.0, measured_w))
+                            : (narrow ? 232.0 : 262.0);
       const double bh = 18.0;
       const bool storm = (weather.preset() != fs::env::WeatherPreset::Clear);
+      const char* dungeon_border =
+          (dungeon_sys.difficultyTier() == shooter::gameplay::DungeonDifficultyTier::AnomalySurge)
+              ? "rgba(232, 121, 249, 0.85)"
+              : ((dungeon_sys.difficultyTier() == shooter::gameplay::DungeonDifficultyTier::Hard)
+                     ? "rgba(251, 191, 36, 0.82)"
+                     : "rgba(56, 189, 248, 0.65)");
       g.fillStyle(dungeon_telemetry ? "rgba(11, 20, 28, 0.86)" : "rgba(15, 20, 18, 0.82)");
       g.beginPath();
       g.roundRect(bx, by, bw, bh, 4.0);
       g.fill();
       g.strokeStyle(dungeon_telemetry
-                        ? "rgba(56, 189, 248, 0.65)"
+                        ? dungeon_border
                         : (storm ? "rgba(112, 186, 245, 0.78)" : "rgba(116, 134, 102, 0.52)"));
       g.lineWidth(1.0);
       g.beginPath();
@@ -13752,7 +13791,8 @@ struct WebShooterApp {
       g.fillStyle(dungeon_telemetry
                       ? "rgba(186, 230, 253, 0.96)"
                       : (storm ? "rgba(176, 226, 255, 0.98)" : "rgba(206, 222, 202, 0.94)"));
-      g.fillText(fitTextLabel(line_buf, narrow ? 26u : 30u), bx + 7.0, by + bh * 0.5 + 0.5);
+      g.fillText(fitTextLabel(line_buf, dungeon_telemetry ? (narrow ? 38u : 66u) : (narrow ? 26u : 30u)),
+                 bx + 7.0, by + bh * 0.5 + 0.5);
     }
 
     // 2) Pulsing hazard warning pill above the reticle.

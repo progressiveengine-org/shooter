@@ -78,6 +78,7 @@ if(SH_WASM)
     src/gameplay/wildlife_and_hunting.cpp
     src/gameplay/dungeon_system.cpp
     src/gameplay/deep_rift_raid.cpp
+    src/gameplay/cryo_vault_dungeon.cpp
     src/adapters/ecosystem_bridges.cpp
     src/render/combat_vfx.cpp
     src/render/combat_hud.cpp
@@ -213,6 +214,7 @@ add_library(shooter_core STATIC
   src/gameplay/wildlife_and_hunting.cpp
   src/gameplay/dungeon_system.cpp
   src/gameplay/deep_rift_raid.cpp
+  src/gameplay/cryo_vault_dungeon.cpp
   src/adapters/ecosystem_bridges.cpp
   src/render/combat_vfx.cpp
   src/render/combat_hud.cpp
@@ -337,6 +339,7 @@ if(SH_TESTS)
       phase3_dungeon_props_test
       step19_dungeon_building_test
       step20_deep_rift_raid_test
+      step21_dungeons_replayability_test
       step17_biomes_world_test
       step18_wildlife_hunting_test
       step18_wildlife_render_test

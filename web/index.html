@@ -781,7 +781,7 @@
       <span><strong>Map Editor</strong> Wildlife Prey Zone / Predator Den Brushes Spawn Native Herds</span>
       <span><strong>Rift Ladders / Zips</strong> [E] Climb 14m Cliff Ladder / Ride Abyss Zipline</span>
       <span><strong>EMP / Spore</strong> Shoot Power Station Transformer (15m Blue Ring) / Rupture Spore Pod</span>
-      <span><strong>Dungeon (Step 20)</strong> ?map=dungeon&amp;dungeon=deep_rift&amp;floor=1..5 | [End] Descend | [E] Switches/Lifts</span>
+      <span><strong>Dungeons (Step 21)</strong> ?map=dungeon&amp;dungeon=deep_rift|cryo_vault&amp;floor=1..5&amp;tier=normal|hard|surge | [End] Descend | [E] Switches/Lifts</span>
       <span><strong>Tactical Build</strong> [Ins] Build Ghost (Green/Red) | [PgUp/PgDn] 5 Buildables | [Enter] Place</span>
     </div>
   </details>
@@ -801,6 +801,7 @@
           <option value="parkhaus">Parkhaus Tactical</option>
           <option value="world">World Biomes &amp; Rift</option>
           <option value="dungeon">Waldau Deep Rift (5F Co-op Raid)</option>
+          <option value="cryo_vault">Underground Cryo Vault (3F Dungeon)</option>
         </select>
       </div>
       <div class="stage-row">
@@ -811,6 +812,15 @@
           <option value="baunatal">Baunatal ZOB (Real GLB)</option>
           <option value="world">World Biomes + Deep Rift (240m)</option>
           <option value="dungeon">Waldau Deep Rift (5-Floor Raid)</option>
+          <option value="cryo_vault">Underground Cryo Vault (3-Floor)</option>
+        </select>
+      </div>
+      <div class="stage-row">
+        <label class="stage-label" for="tier-select">Tier</label>
+        <select id="tier-select" class="stage-select" aria-label="Dungeon difficulty and mutator tier">
+          <option value="normal">Normal (Standard)</option>
+          <option value="hard">Hard (Packs+ / Arcs+ / Loot+)</option>
+          <option value="surge">Anomaly Surge (All Mutators + Cryo-10C)</option>
         </select>
       </div>
       <div class="stage-row">
@@ -866,6 +876,7 @@
       const panel = document.getElementById('conn-panel');
       const urlInput = document.getElementById('ws-url');
       const mapSelect = document.getElementById('map-select');
+      const tierSelect = document.getElementById('tier-select');
       const modeSelect = document.getElementById('mode-select');
       const connectBtn = document.getElementById('ws-connect');
       const localBtn = document.getElementById('ws-local');
@@ -878,19 +889,37 @@
       const params = new URLSearchParams(window.location.search);
       const existingConnect = params.get('connect') || '';
       const initialMap = (params.get('map') || 'range').toLowerCase();
+      const initialDungeon = (params.get('dungeon') || '').toLowerCase();
+      const initialTier = (params.get('tier') || 'normal').toLowerCase();
       const initialMode = (params.get('mode') || 'domination').toLowerCase();
       const defaultUrl = 'ws://127.0.0.1:27016';
 
       mapSelect.value = (initialMap === 'baunatal' || initialMap === 'parkhaus' ||
                          initialMap === 'world' || initialMap === 'biomes' ||
                          initialMap === 'dungeon')
-        ? ((initialMap === 'biomes') ? 'world' : initialMap)
+        ? ((initialMap === 'biomes')
+            ? 'world'
+            : ((initialMap === 'dungeon' &&
+                (initialDungeon === 'cryo_vault' || initialDungeon === 'cryo' ||
+                 initialDungeon === 'step21' || initialDungeon === 'underground_cryo_vault'))
+                ? 'cryo_vault'
+                : initialMap))
         : 'range';
+      if (tierSelect) {
+        tierSelect.value = (initialTier === 'hard' || initialTier === 'surge' || initialTier === 'anomaly_surge')
+          ? ((initialTier === 'anomaly_surge') ? 'surge' : initialTier)
+          : 'normal';
+      }
       modeSelect.value = (initialMode === 'extraction') ? 'extraction' : 'domination';
 
       function buildUrl(connectTarget) {
         const nextParams = new URLSearchParams();
-        nextParams.set('map', mapSelect.value);
+        if (mapSelect.value === 'cryo_vault') {
+          nextParams.set('map', 'dungeon');
+          nextParams.set('dungeon', 'cryo_vault');
+        } else {
+          nextParams.set('map', mapSelect.value);
+        }
         nextParams.set('mode', modeSelect.value);
         // Step 17: carry the chosen season across a stage / room switch so the
         // open-world biome map reopens in the same season.
@@ -900,8 +929,11 @@
           nextParams.set('season', season);
         }
         const dungeonId = (params.get('dungeon') || '').toLowerCase();
-        if (mapSelect.value === 'dungeon' && dungeonId) {
+        if (mapSelect.value === 'dungeon' && dungeonId && dungeonId !== 'cryo_vault') {
           nextParams.set('dungeon', dungeonId);
+        }
+        if ((mapSelect.value === 'dungeon' || mapSelect.value === 'cryo_vault') && tierSelect) {
+          nextParams.set('tier', tierSelect.value);
         }
         if (connectTarget) {
           nextParams.set('connect', connectTarget);
@@ -916,7 +948,9 @@
               ? 'Parkhaus 4F'
               : ((mapSelect.value === 'world')
                   ? 'World Biomes & Rift'
-                  : ((mapSelect.value === 'dungeon') ? 'Waldau Deep Rift 5F' : 'Range')));
+                  : ((mapSelect.value === 'cryo_vault')
+                      ? 'Cryo Vault 3F'
+                      : ((mapSelect.value === 'dungeon') ? 'Waldau Deep Rift 5F' : 'Range'))));
         const modeLabel = (modeSelect.value === 'extraction') ? 'Extraction' : 'Domination';
         if (existingConnect) {
           meta.textContent = 'Live: ' + existingConnect + ' | ' + mapLabel + ' / ' + modeLabel;
@@ -973,7 +1007,8 @@
         'baunatal': { map: 'baunatal', mode: 'extraction', url: 'ws://eu-west.baunatal-ext.local:27016', connect: null },
         'parkhaus': { map: 'parkhaus', mode: 'domination', url: 'ws://parkhaus-arena.local:27016', connect: null },
         'world': { map: 'world', mode: 'extraction', url: 'ws://127.0.0.1:27016', connect: null },
-        'dungeon': { map: 'dungeon', mode: 'extraction', url: 'ws://127.0.0.1:27016', connect: null }
+        'dungeon': { map: 'dungeon', mode: 'extraction', url: 'ws://127.0.0.1:27016', connect: null },
+        'cryo_vault': { map: 'cryo_vault', mode: 'extraction', url: 'ws://127.0.0.1:27016', connect: null }
       };
 
       function applyRoom(roomId, navigate) {
@@ -996,7 +1031,10 @@
               : ((initialMap === 'world' || initialMap === 'biomes')
                   ? 'world'
                   : ((initialMap === 'dungeon')
-                      ? 'dungeon'
+                      ? ((initialDungeon === 'cryo_vault' || initialDungeon === 'cryo' ||
+                          initialDungeon === 'step21' || initialDungeon === 'underground_cryo_vault')
+                          ? 'cryo_vault'
+                          : 'dungeon')
                       : (existingConnect ? 'local-ws' : 'solo'))));
         roomSelect.value = guessedRoom;
         roomSelect.addEventListener('change', function () {

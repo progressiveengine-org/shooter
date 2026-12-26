@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <sstream>
 
 namespace shooter::gameplay {
@@ -259,11 +260,71 @@ const char* dungeonDifficultyName(DungeonDifficultyTier tier) noexcept {
   return "NORMAL";
 }
 
+std::uint32_t defaultMutatorsForTier(DungeonDifficultyTier tier) noexcept {
+  switch (tier) {
+    case DungeonDifficultyTier::Normal:
+      return kMutatorNone;
+    case DungeonDifficultyTier::Hard:
+      return kMutatorReinforcedPacks | kMutatorOverchargedHazards | kMutatorHighYieldLoot;
+    case DungeonDifficultyTier::AnomalySurge:
+      return kMutatorReinforcedPacks | kMutatorOverchargedHazards | kMutatorDeepFreeze |
+             kMutatorHighYieldLoot;
+  }
+  return kMutatorNone;
+}
+
+std::string formatActiveMutatorsLabel(std::uint32_t mutator_mask) {
+  if (mutator_mask == kMutatorNone) {
+    return "STANDARD";
+  }
+  std::string out;
+  auto append_tok = [&](const char* tok) {
+    if (!out.empty()) {
+      out += " | ";
+    }
+    out += tok;
+  };
+  if ((mutator_mask & kMutatorReinforcedPacks) != 0u) {
+    append_tok("PACKS+");
+  }
+  if ((mutator_mask & kMutatorOverchargedHazards) != 0u) {
+    append_tok("ARCS+");
+  }
+  if ((mutator_mask & kMutatorDeepFreeze) != 0u) {
+    append_tok("CRYO-10C");
+  }
+  if ((mutator_mask & kMutatorHighYieldLoot) != 0u) {
+    append_tok("LOOT+");
+  }
+  return out;
+}
+
+std::uint32_t DungeonSystem::extraPackSpawnsPerWave() const noexcept {
+  if ((active_mutators_ & kMutatorReinforcedPacks) == 0u) {
+    return 0u;
+  }
+  return (tier_ == DungeonDifficultyTier::AnomalySurge) ? 2u : 1u;
+}
+
+double DungeonSystem::effectiveHazardScale() const noexcept {
+  const double base = difficultyHazardMult(tier_);
+  return ((active_mutators_ & kMutatorOverchargedHazards) != 0u) ? (base * 1.15) : base;
+}
+
+double DungeonSystem::effectiveRewardScale() const noexcept {
+  const double base = difficultyRewardMult(tier_);
+  return ((active_mutators_ & kMutatorHighYieldLoot) != 0u) ? (base * 1.15) : base;
+}
+
 void DungeonSystem::loadDungeon(DungeonDefinition def,
                                 DungeonDifficultyTier tier,
-                                std::uint32_t start_floor) {
+                                std::uint32_t start_floor,
+                                std::uint32_t custom_mutators_override,
+                                bool use_custom_mutators) {
   def_ = std::move(def);
   tier_ = tier;
+  active_mutators_ =
+      use_custom_mutators ? custom_mutators_override : defaultMutatorsForTier(tier);
   active_ = !def_.floors.empty();
   next_structure_id_ = 1u;
   next_enemy_id_ = 1u;
@@ -271,6 +332,9 @@ void DungeonSystem::loadDungeon(DungeonDefinition def,
   electronics_parts_ = 14u;
   total_credits_earned_ = 0u;
   enemies_killed_ = 0u;
+  bosses_defeated_ = 0u;
+  loot_caches_opened_ = 0u;
+  run_completed_ = false;
   structures_built_ = 0u;
   run_elapsed_s_ = 0.0;
   core_body_temp_c_ = 37.0;
@@ -358,7 +422,8 @@ void DungeonSystem::spawnFloorInitialState() {
 }
 
 void DungeonSystem::spawnWaveEnemies(EncounterWave& wave) {
-  const double hp_mult = difficultyHpMult(tier_);
+  const double hp_mult =
+      difficultyHpMult(tier_) * (((active_mutators_ & kMutatorReinforcedPacks) != 0u) ? 1.10 : 1.0);
   for (const auto& sp : wave.spawns) {
     DungeonActiveEnemy e{};
     e.enemy_id = next_enemy_id_++;
@@ -381,6 +446,45 @@ void DungeonSystem::spawnWaveEnemies(EncounterWave& wave) {
     e.boss_phase = 1u;
     e.attack_timer_s = 1.6;
     enemies_.push_back(std::move(e));
+  }
+
+  // Step 21 Reinforced Packs mutator: scale enemy pack count on Hard (+1) and Anomaly Surge (+2)!
+  const std::uint32_t extra = extraPackSpawnsPerWave();
+  if (extra > 0u && !wave.spawns.empty()) {
+    const FloorLayout* fl = currentFloor();
+    const DungeonEnemySpawnSpec& anchor = wave.spawns.front();
+    for (std::uint32_t ri = 0u; ri < extra; ++ri) {
+      const double side = (ri % 2u == 0u) ? -1.0 : 1.0;
+      const double step_m = 2.0 + 0.6 * static_cast<double>(ri / 2u);
+      Vec3 cand{anchor.position.x + side * step_m, anchor.position.y,
+                anchor.position.z - 0.6 * static_cast<double>(ri + 1u)};
+      if (fl != nullptr && (!isPointInsideAnyRoom(*fl, cand) || isPointOverVoidHazard(*fl, cand))) {
+        cand = Vec3{anchor.position.x + side * 1.1, anchor.position.y, anchor.position.z};
+      }
+      DungeonActiveEnemy rein{};
+      rein.enemy_id = next_enemy_id_++;
+      rein.wave_id = wave.wave_id;
+      rein.is_hero_entity = (ri % 2u == 0u) ? true : anchor.is_hero_entity;
+      rein.mob_kind = anchor.is_hero_entity ? MobKind::VoltPack : anchor.mob_kind;
+      rein.hero_kind =
+          (fl != nullptr && fl->ambient_temp_c <= -20.0)
+              ? render::HeroEntityKind::Yeti
+              : render::HeroEntityKind::CorruptedFactoryBot;
+      rein.callsign =
+          std::string(tier_ == DungeonDifficultyTier::AnomalySurge ? "SURGE ESCORT #"
+                                                                   : "HARD ESCORT #") +
+          std::to_string(ri + 1u);
+      rein.position = cand;
+      rein.home_pos = cand;
+      rein.yaw_rad = anchor.yaw_rad;
+      rein.max_hp = static_cast<float>(165.0 * hp_mult);
+      rein.hp = rein.max_hp;
+      rein.alive = true;
+      rein.is_boss = false;
+      rein.boss_phase = 1u;
+      rein.attack_timer_s = 1.6;
+      enemies_.push_back(std::move(rein));
+    }
   }
 }
 
@@ -764,6 +868,9 @@ double DungeonSystem::effectiveTemperatureC(const Vec3& pos,
       }
     }
   }
+  if ((active_mutators_ & kMutatorDeepFreeze) != 0u) {
+    temp_c -= 10.0;
+  }
   bool warmed = false;
   // Built-in Safe Room stoves also provide warmth.
   if (fl != nullptr) {
@@ -850,7 +957,8 @@ DungeonTickOutput DungeonSystem::step(const DungeonTickInput& input) {
     return out;
   }
   const double dt = std::clamp(input.dt_s, 0.0, 0.25);
-  const double hz_mult = difficultyHazardMult(tier_);
+  const double hz_mult = effectiveHazardScale();
+  const bool overcharged = ((active_mutators_ & kMutatorOverchargedHazards) != 0u);
   run_elapsed_s_ += dt;
   out.active_floor_number = current_floor_;
   out.gravity_scale = fl->gravity_scale;
@@ -947,7 +1055,9 @@ DungeonTickOutput DungeonSystem::step(const DungeonTickInput& input) {
       case DungeonHazardKind::ThinIce: {
         if (inside && !out.supported_by_bridge) {
           if (!hz.ice_broken) {
-            hz.ice_integrity = std::max(0.0, hz.ice_integrity - 0.55 * hz_mult * dt);
+            const double crack_mult = overcharged ? 1.25 : 1.0;
+            hz.ice_integrity =
+                std::max(0.0, hz.ice_integrity - 0.55 * hz_mult * crack_mult * dt);
             if (hz.ice_integrity <= 0.0) {
               hz.ice_broken = true;
               out.log_messages.push_back("[HAZARD] THIN ICE CRACKED BENEATH YOU!");
@@ -972,7 +1082,9 @@ DungeonTickOutput DungeonSystem::step(const DungeonTickInput& input) {
         if (eff_sup >= 0.5) {
           out.shielded_by_pylon = true;
         }
-        if (hz.arc_timer_s >= hz.arc_period_s) {
+        const double eff_arc_period =
+            overcharged ? std::max(0.85, hz.arc_period_s * 0.78) : hz.arc_period_s;
+        if (hz.arc_timer_s >= eff_arc_period) {
           hz.arc_timer_s = 0.0;
           DungeonElectricArcVfx arc{};
           arc.start = Vec3{hz.center.x, fl->floor_y_m + fl->ceiling_height_m - 0.4, hz.center.z};
@@ -1005,7 +1117,9 @@ DungeonTickOutput DungeonSystem::step(const DungeonTickInput& input) {
       }
       case DungeonHazardKind::SeismicVent: {
         hz.arc_timer_s += dt;
-        if (hz.arc_timer_s >= hz.arc_period_s) {
+        const double eff_arc_period =
+            overcharged ? std::max(0.85, hz.arc_period_s * 0.78) : hz.arc_period_s;
+        if (hz.arc_timer_s >= eff_arc_period) {
           hz.arc_timer_s = 0.0;
           out.seismic_wave_origins.push_back(hz.center);
           applySeismicWaveDamage(hz.center, hz.half_extents.x + 4.0, 38.0f);
@@ -1092,17 +1206,25 @@ DungeonTickOutput DungeonSystem::step(const DungeonTickInput& input) {
       }
       if (input.interact_pressed) {
         lc.opened = true;
+        ++loot_caches_opened_;
         const std::uint32_t cr =
-            static_cast<std::uint32_t>(lc.reward_credits * difficultyRewardMult(tier_));
+            static_cast<std::uint32_t>(lc.reward_credits * effectiveRewardScale());
+        const bool high_yield = ((active_mutators_ & kMutatorHighYieldLoot) != 0u);
+        const std::uint32_t bonus_scrap =
+            high_yield ? ((tier_ == DungeonDifficultyTier::AnomalySurge) ? 4u : 2u) : 0u;
+        const std::uint32_t bonus_elec =
+            high_yield ? ((tier_ == DungeonDifficultyTier::AnomalySurge) ? 2u : 1u) : 0u;
+        const std::uint32_t total_scrap = lc.scrap_parts + bonus_scrap;
+        const std::uint32_t total_elec = lc.electronics_parts + bonus_elec;
         total_credits_earned_ += cr;
-        scrap_parts_ += lc.scrap_parts;
-        electronics_parts_ += lc.electronics_parts;
+        scrap_parts_ += total_scrap;
+        electronics_parts_ += total_elec;
         std::ostringstream oss;
-        oss << "[LOOT] " << lc.label << " +" << cr << " CR +" << lc.scrap_parts
-            << " SCRAP +" << lc.electronics_parts << " ELEC";
+        oss << "[LOOT] " << lc.label << " +" << cr << " CR +" << total_scrap
+            << " SCRAP +" << total_elec << " ELEC";
         if (!lc.blueprint_name.empty()) {
           collected_blueprints_.push_back(lc.blueprint_name);
-          oss << " [BLUEPRINT: " << lc.blueprint_name << "]";
+          oss << " [ARTIFACT: " << lc.blueprint_name << "]";
         }
         out.log_messages.push_back(oss.str());
       }
@@ -1358,8 +1480,9 @@ DungeonTickOutput DungeonSystem::step(const DungeonTickInput& input) {
         if (input.interact_pressed) {
           if (tr.kind == DungeonTransitionKind::ExtractionLift) {
             out.extracted_success = true;
+            run_completed_ = true;
             const std::uint32_t bonus =
-                static_cast<std::uint32_t>(1800.0 * difficultyRewardMult(tier_));
+                static_cast<std::uint32_t>(1800.0 * effectiveRewardScale());
             total_credits_earned_ += bonus;
             out.log_messages.push_back("[EXTRACTION] RAID COMPLETE! +" + std::to_string(bonus) + " CR");
           } else {
@@ -1472,10 +1595,11 @@ DungeonShotResult DungeonSystem::fireShot(const Vec3& ray_origin,
           (hit_enemy->is_boss && hit_enemy->hero_kind == render::HeroEntityKind::RiftLeviathan);
       const std::uint32_t bounty = static_cast<std::uint32_t>(
           (is_raid_apex ? 2400.0 : (hit_enemy->is_boss ? 1200.0 : 180.0)) *
-          difficultyRewardMult(tier_));
+          effectiveRewardScale());
       total_credits_earned_ += bounty;
       res.credits_awarded = bounty;
       if (hit_enemy->is_boss) {
+        ++bosses_defeated_;
         const std::string trophy = is_raid_apex
                                        ? std::string("LEVIATHAN EQUATORIAL CORE")
                                        : (hit_enemy->callsign + " CORE TROPHY");
@@ -1719,6 +1843,90 @@ DungeonDefinition makeStep19ProvingDungeon() {
   def.floors.push_back(std::move(f2));
 
   return def;
+}
+
+void DungeonCodexTracker::recordCompletedRun(const DungeonSystem& sys) {
+  if (!sys.isActive()) {
+    return;
+  }
+  const std::string& id = sys.definition().dungeon_id;
+  DungeonCodexRecord* rec = nullptr;
+  for (auto& r : records_) {
+    if (r.dungeon_id == id) {
+      rec = &r;
+      break;
+    }
+  }
+  if (rec == nullptr) {
+    DungeonCodexRecord fresh{};
+    fresh.dungeon_id = id;
+    fresh.title = sys.definition().title;
+    records_.push_back(std::move(fresh));
+    rec = &records_.back();
+  }
+  ++rec->runs_completed;
+  const double elapsed = std::max(0.1, sys.runElapsedSec());
+  if (rec->best_clear_time_s <= 0.0 || elapsed < rec->best_clear_time_s) {
+    rec->best_clear_time_s = elapsed;
+  }
+  if (static_cast<std::uint8_t>(sys.difficultyTier()) >
+      static_cast<std::uint8_t>(rec->highest_tier_cleared)) {
+    rec->highest_tier_cleared = sys.difficultyTier();
+  }
+  rec->total_enemies_killed += sys.enemiesKilled();
+  rec->total_bosses_defeated += sys.bossesDefeatedCount();
+  rec->total_loot_opened += sys.lootCachesOpenedCount();
+  rec->total_credits_earned += sys.totalCreditsEarned();
+
+  auto add_unique = [&](const std::string& item) {
+    if (item.empty()) {
+      return;
+    }
+    if (std::find(rec->extracted_artifacts.begin(), rec->extracted_artifacts.end(), item) ==
+        rec->extracted_artifacts.end()) {
+      rec->extracted_artifacts.push_back(item);
+    }
+  };
+  for (const auto& bp : sys.collectedBlueprints()) {
+    add_unique(bp);
+  }
+  for (const auto& tr : sys.raidTrophies()) {
+    add_unique(tr);
+  }
+}
+
+const DungeonCodexRecord* DungeonCodexTracker::findRecord(
+    const std::string& dungeon_id) const noexcept {
+  for (const auto& r : records_) {
+    if (r.dungeon_id == dungeon_id) {
+      return &r;
+    }
+  }
+  return nullptr;
+}
+
+std::uint32_t DungeonCodexTracker::totalRunsCompleted() const noexcept {
+  std::uint32_t sum = 0u;
+  for (const auto& r : records_) {
+    sum += r.runs_completed;
+  }
+  return sum;
+}
+
+std::string DungeonCodexTracker::formatHudSummary(const std::string& dungeon_id) const {
+  const DungeonCodexRecord* rec = findRecord(dungeon_id);
+  if (rec == nullptr || rec->runs_completed == 0u) {
+    return "CODEX: 0 CLEARS";
+  }
+  const int sec_total = static_cast<int>(std::lround(rec->best_clear_time_s));
+  const int mm = sec_total / 60;
+  const int ss = sec_total % 60;
+  char buf[128];
+  std::snprintf(buf, sizeof(buf), "CODEX: %u CLEAR%s | BEST %02d:%02d | %s | ART %zu",
+                rec->runs_completed, (rec->runs_completed == 1u ? "" : "S"), mm, ss,
+                dungeonDifficultyName(rec->highest_tier_cleared),
+                rec->extracted_artifacts.size());
+  return std::string(buf);
 }
 
 }  // namespace shooter::gameplay

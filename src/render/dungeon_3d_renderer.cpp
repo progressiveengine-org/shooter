@@ -1292,6 +1292,113 @@ void Dungeon3DRenderer::rebuildFloor(
           stats_.static_arch_mesh_count += 5u;
         }
       }
+    } else if (room.theme == gameplay::DungeonRoomTheme::IndustrialSubstation) {
+      // High-voltage transformer banks, ceramic insulator stacks & overhead copper busbar rails.
+      auto xfmr_mat = makeSurfaceMat(0x374151u, 44.0, "substation_xfmr_body");
+      auto copper_bus_mat = makeSurfaceMat(0xc87533u, 88.0, "substation_copper_bus");
+      auto ceramic_mat = makeSurfaceMat(0x9ca3afu, 72.0, "substation_insulator");
+      auto amber_bus_mat = makeEmissiveMat(0xfbbf24u, 1.35, "substation_amber_bus");
+      const int bays = std::max(2, static_cast<int>(std::floor((room.half_extents.z * 2.0) / 7.5)));
+      for (int bi = 1; bi <= bays; ++bi) {
+        const double bz = (room.center.z - room.half_extents.z) +
+                          (room.half_extents.z * 2.0) * (static_cast<double>(bi) / static_cast<double>(bays + 1));
+        for (int sx : {-1, 1}) {
+          const double bx = room.center.x + static_cast<double>(sx) * (room.half_extents.x - 1.15);
+          addBoxMesh(arch_group_, 1.25, 2.15, 1.85, {bx, fy + 1.075, bz}, xfmr_mat,
+                     "substation_xfmr_" + std::to_string(bi));
+          addBoxMesh(arch_group_, 1.32, 0.16, 1.92, {bx, fy + 0.35, bz}, amber_bus_mat,
+                     "substation_hazard_band_" + std::to_string(bi));
+          auto ins = fs::make<fs::Mesh>(fs::cylinderGeometry(0.14, 0.20, 0.95, 10), ceramic_mat);
+          ins->position.set(bx, fy + 2.62, bz);
+          arch_group_->add(ins);
+          stats_.static_arch_mesh_count += 3u;
+        }
+      }
+      // Twin overhead copper high-voltage busbar rails spanning the chamber ceiling.
+      for (int sx : {-1, 1}) {
+        auto bus = fs::make<fs::Mesh>(
+            fs::cylinderGeometry(0.10, 0.10, room.half_extents.z * 1.85, 10), copper_bus_mat);
+        bus->rotation.x = kHalfPi;
+        bus->position.set(room.center.x + static_cast<double>(sx) * (room.half_extents.x * 0.46),
+                          fy + ch - 0.95, room.center.z);
+        arch_group_->add(bus);
+        ++stats_.static_arch_mesh_count;
+      }
+    } else if (room.theme == gameplay::DungeonRoomTheme::PipeMaze) {
+      // Multi-tier subterranean overhead coolant pipe mains, flange collars & vertical wall risers.
+      auto pipe_steel_mat = makeSurfaceMat(0x3f545cu, 56.0, "pipemaze_coolant_main");
+      auto pipe_copper_mat = makeSurfaceMat(0x9a5b38u, 74.0, "pipemaze_copper_pipe");
+      auto valve_glow_mat = makeEmissiveMat(0x34d399u, 1.35, "pipemaze_pressure_gauge");
+      for (int pi = 0; pi < 3; ++pi) {
+        const double px = room.center.x + (static_cast<double>(pi) - 1.0) * (room.half_extents.x * 0.56);
+        const double py = fy + ch - (0.72 + static_cast<double>(pi % 2) * 0.34);
+        const double rad = (pi == 1) ? 0.24 : 0.17;
+        auto main_p = fs::make<fs::Mesh>(
+            fs::cylinderGeometry(rad, rad, room.half_extents.z * 1.92, 12),
+            (pi == 1) ? pipe_steel_mat : pipe_copper_mat);
+        main_p->rotation.x = kHalfPi;
+        main_p->position.set(px, py, room.center.z);
+        arch_group_->add(main_p);
+        ++stats_.static_arch_mesh_count;
+      }
+      const int risers = std::max(2, static_cast<int>(std::floor((room.half_extents.z * 2.0) / 8.0)));
+      for (int ri = 1; ri <= risers; ++ri) {
+        const double rz = (room.center.z - room.half_extents.z) +
+                          (room.half_extents.z * 2.0) * (static_cast<double>(ri) / static_cast<double>(risers + 1));
+        for (int sx : {-1, 1}) {
+          const double rx = room.center.x + static_cast<double>(sx) * (room.half_extents.x - 0.72);
+          auto riser = fs::make<fs::Mesh>(fs::cylinderGeometry(0.16, 0.16, ch - 0.6, 10), pipe_steel_mat);
+          riser->position.set(rx, fy + (ch - 0.6) * 0.5, rz);
+          arch_group_->add(riser);
+          auto gauge = fs::make<fs::Mesh>(fs::cylinderGeometry(0.22, 0.22, 0.14, 10), valve_glow_mat);
+          gauge->position.set(rx - static_cast<double>(sx) * 0.16, fy + 1.85, rz);
+          gauge->rotation.z = kHalfPi;
+          arch_group_->add(gauge);
+          stats_.static_arch_mesh_count += 2u;
+        }
+      }
+    } else if (room.theme == gameplay::DungeonRoomTheme::CryoVault) {
+      // Frosted steel cryo ribs & illuminated cylindrical bio-specimen containment pods (ZERO fs::Light).
+      auto pod_cap_mat = makeSurfaceMat(0x384d60u, 76.0, "cryo_pod_steel_cap");
+      auto pod_glass_mat = makeSurfaceMat(0x7dd3fcu, 110.0, "cryo_pod_glass", nullptr, true, 0.34);
+      auto pod_core_mat = makeEmissiveMat(0x38bdf8u, 1.55, "cryo_pod_stasis_core", true, 0.82);
+      auto cryo_frost_mat = makeSurfaceMat(0xc8ecffu, 92.0, "cryo_vault_frost_rib", nullptr, true, 0.80);
+      if (room.half_extents.z >= 9.0) {
+        for (int pz_i : {-1, 1}) {
+          for (int sx : {-1, 1}) {
+            const double px = room.center.x + static_cast<double>(sx) * (room.half_extents.x - 2.35);
+            const double pz = room.center.z + static_cast<double>(pz_i) * 4.4;
+            auto base = fs::make<fs::Mesh>(fs::cylinderGeometry(0.92, 1.05, 0.55, 14), pod_cap_mat);
+            base->position.set(px, fy + 0.275, pz);
+            arch_group_->add(base);
+            auto top = fs::make<fs::Mesh>(fs::cylinderGeometry(1.00, 0.92, 0.45, 14), pod_cap_mat);
+            top->position.set(px, fy + 3.55, pz);
+            arch_group_->add(top);
+            auto glass = fs::make<fs::Mesh>(fs::cylinderGeometry(0.76, 0.76, 2.85, 16), pod_glass_mat);
+            glass->position.set(px, fy + 1.95, pz);
+            arch_group_->add(glass);
+            auto core = fs::make<fs::Mesh>(fs::cylinderGeometry(0.24, 0.24, 2.55, 12), pod_core_mat);
+            core->position.set(px, fy + 1.95, pz);
+            arch_group_->add(core);
+            auto collar_geo = fs::torusGeometry(0.84, 0.06, 8, 20);
+            collar_geo->rotateX(kHalfPi);
+            auto collar = fs::make<fs::Mesh>(collar_geo, pod_core_mat);
+            collar->position.set(px, fy + 0.60, pz);
+            arch_group_->add(collar);
+            stats_.static_arch_mesh_count += 5u;
+          }
+        }
+      }
+      // Subtle translucent ceiling frost spears framing the sub-zero vault rafters.
+      for (int fi = -2; fi <= 2; ++fi) {
+        const double fx = room.center.x + static_cast<double>(fi) * (room.half_extents.x * 0.34);
+        const double fh = 0.65 + 0.22 * static_cast<double>(std::abs(fi % 2));
+        auto spear = fs::make<fs::Mesh>(fs::cylinderGeometry(0.02, 0.13, fh, 6), cryo_frost_mat);
+        spear->rotation.x = kPi;
+        spear->position.set(fx, fy + ch - 0.55 - fh * 0.5, room.center.z + room.half_extents.z - 0.9);
+        arch_group_->add(spear);
+        ++stats_.static_arch_mesh_count;
+      }
     }
 
     // Render elevated walkable platforming ledges (Granite shelves & 0.62g Low-G jump pads).
@@ -1346,6 +1453,30 @@ void Dungeon3DRenderer::rebuildFloor(
                  {room.center.x - room.half_extents.x + 0.12, fy + 3.45, room.center.z},
                  vault_beacon, "secret_vault_west_arch_glow");
       ++stats_.static_arch_mesh_count;
+      if (room.theme == gameplay::DungeonRoomTheme::CryoVault) {
+        auto ped_base_mat = makeSurfaceMat(0x334155u, 82.0, "cryo_artifact_pedestal_base");
+        auto ped_gold_mat = makeEmissiveMat(0xfbbf24u, 1.60, "cryo_artifact_ring_gold");
+        auto ped_core_mat = makeEmissiveMat(0x38bdf8u, 1.85, "cryo_artifact_magnetic_core");
+        for (const auto& lc : floor.loot_caches) {
+          if (!lc.is_secret_blueprint ||
+              std::abs(lc.position.x - room.center.x) > room.half_extents.x ||
+              std::abs(lc.position.z - room.center.z) > room.half_extents.z) {
+            continue;
+          }
+          auto plinth = fs::make<fs::Mesh>(fs::cylinderGeometry(1.15, 1.45, 0.55, 12), ped_base_mat);
+          plinth->position.set(lc.position.x, fy + 0.275, lc.position.z);
+          arch_group_->add(plinth);
+          auto ring_geo = fs::torusGeometry(1.25, 0.07, 8, 28);
+          ring_geo->rotateX(kHalfPi);
+          auto ring = fs::make<fs::Mesh>(ring_geo, ped_gold_mat);
+          ring->position.set(lc.position.x, fy + 0.62, lc.position.z);
+          arch_group_->add(ring);
+          auto orb = fs::make<fs::Mesh>(fs::sphereGeometry(0.34, 14, 12), ped_core_mat);
+          orb->position.set(lc.position.x, fy + 1.55, lc.position.z);
+          arch_group_->add(orb);
+          stats_.static_arch_mesh_count += 3u;
+        }
+      }
     }
 
     // Dress room with Phase-3 Poly Haven CC0 dungeon props (deferring unloaded GLBs for hot-swap).
