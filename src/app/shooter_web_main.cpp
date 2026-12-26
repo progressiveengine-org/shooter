@@ -60,6 +60,7 @@
 #include "gameplay/vertical_and_breach.hpp"
 #include "gameplay/wildlife_and_hunting.hpp"
 #include "gameplay/dungeon_system.hpp"
+#include "gameplay/deep_rift_raid.hpp"
 #include "render/dungeon_3d_renderer.hpp"
 #include "input/actionmap.h"
 #include "net/bitstream.hpp"
@@ -4853,21 +4854,37 @@ struct WebShooterApp {
         "ammo_box",
         "barrel_01",
         "barrel_02",
+        "barrel_03",
         "caged_hanging_light",
         "concrete_road_barrier_02",
         "hanging_industrial_lamp",
         "industrial_caged_sconce",
         "medical_box",
+        "metal_detector",
+        "metal_jerrycan",
         "modular_airduct_circular_01",
         "modular_airduct_rectangular_01",
         "modular_electric_cables",
         "modular_industrial_pipes_01",
+        "moon_rock_01",
+        "moon_rock_02",
+        "moon_rock_03",
+        "moon_rock_04",
+        "moon_rock_05",
+        "moon_rock_06",
+        "moon_rock_07",
         "mountainside",
         "old_gas_mask",
         "overhead_crane",
         "propane_tank",
+        "rock_07",
+        "rock_09",
         "rock_face_02",
         "utility_box_01",
+        "utility_box_02",
+        "vintage_pocket_watch",
+        "vintage_radio_transceiver",
+        "wooden_ladder",
         "worn_metal_rack",
     };
     for (const char* key : kExtraProps) {
@@ -4881,9 +4898,11 @@ struct WebShooterApp {
       const std::string& dungeon_id_param,
       std::uint32_t start_floor,
       shooter::gameplay::DungeonDifficultyTier tier) {
-    (void)dungeon_id_param;
+    const std::string key = toLowerAscii(dungeon_id_param);
     shooter::gameplay::DungeonDefinition def =
-        shooter::gameplay::makeStep19ProvingDungeon();
+        (key == "proving" || key == "step19" || key == "step19_proving_shaft")
+            ? shooter::gameplay::makeStep19ProvingDungeon()
+            : shooter::gameplay::makeWaldauDeepRiftRaidDungeon();
     dungeon_sys.loadDungeon(std::move(def), tier, start_floor);
     dungeon_sys.setResources(28u, 14u);
 
@@ -4934,7 +4953,7 @@ struct WebShooterApp {
     if (!is_dungeon_map) {
       const std::uint32_t target =
           (requested_floor >= 1) ? static_cast<std::uint32_t>(requested_floor) : 1u;
-      (void)setupDungeonMap("proving", target, shooter::gameplay::DungeonDifficultyTier::Normal);
+      (void)setupDungeonMap("deep_rift", target, shooter::gameplay::DungeonDifficultyTier::Normal);
       rebuildActiveDungeonSceneAndTeleport();
       hud_state.pushKillFeed("[DUNGEON] ENTERED " + dungeon_sys.definition().title +
                              " - FLOOR " + std::to_string(dungeon_sys.currentFloorNumber()));
@@ -5117,7 +5136,7 @@ struct WebShooterApp {
     // Sync 3D subterranean architecture, Poly Haven CC0 props, ghost & 5 buildables.
     pe_scene.syncDungeon(dungeon_sys, sim_time_s);
 
-    // Sync active dungeon hero enemies & bosses into HeroEntity3DRenderer.
+    // Sync active dungeon hero enemies, bosses, and allied Union Mechs into HeroEntity3DRenderer.
     std::vector<shooter::render::HeroEntityVisualState> d_heroes;
     for (const auto& en : dungeon_sys.activeEnemies()) {
       if (!en.alive || !en.is_hero_entity) {
@@ -5128,13 +5147,32 @@ struct WebShooterApp {
       hv.kind = en.hero_kind;
       hv.position = en.position;
       hv.yaw_rad = en.yaw_rad;
-      hv.scale = en.is_boss ? 1.0 : 0.96;
+      hv.scale = (en.hero_kind == shooter::render::HeroEntityKind::RiftLeviathan)
+                     ? 1.35
+                     : (en.is_boss ? 1.15 : 0.96);
       hv.anim_phase_rad = en.anim_phase_rad;
       hv.attack_telegraph = en.attack_telegraph;
       hv.boss_phase = en.boss_phase;
       hv.alive = en.alive;
       hv.hit_flash = (en.hit_flash_s > 0.01);
       d_heroes.push_back(hv);
+    }
+    if (const auto* fl = dungeon_sys.currentFloor()) {
+      for (std::size_t ai = 0; ai < fl->allies.size(); ++ai) {
+        const auto& ally = fl->allies[ai];
+        shooter::render::HeroEntityVisualState hv{};
+        hv.entity_id = 25000u + static_cast<std::uint32_t>(ai);
+        hv.kind = ally.kind;
+        hv.position = ally.position;
+        hv.yaw_rad = ally.yaw_rad;
+        hv.scale = ally.scale;
+        hv.anim_phase_rad = sim_time_s * 1.4 + static_cast<double>(ai) * 1.2;
+        hv.attack_telegraph = 0.12;
+        hv.boss_phase = 1u;
+        hv.alive = true;
+        hv.hit_flash = false;
+        d_heroes.push_back(hv);
+      }
     }
     pe_scene.syncHeroEntities(d_heroes, hud_state.thermal_active, sim_time_s, dt_s);
 
@@ -5204,6 +5242,7 @@ struct WebShooterApp {
     }
     if (hud_canvas) {
       const auto hud_el = hud_canvas.el();
+      hud_el.setAttribute("data-dungeon-id", dungeon_sys.definition().dungeon_id);
       hud_el.setAttribute("data-dungeon-floor",
                           std::to_string(dungeon_sys.currentFloorNumber()));
       hud_el.setAttribute("data-dungeon-radar",
@@ -5215,6 +5254,9 @@ struct WebShooterApp {
           std::to_string(static_cast<int>(std::lround(last_dungeon_tick.local_temp_c))));
       hud_el.setAttribute("data-dungeon-build-mode",
                           dungeon_sys.buildModeActive() ? "1" : "0");
+      hud_el.setAttribute(
+          "data-dungeon-boss-phase",
+          last_dungeon_tick.boss_active ? std::to_string(last_dungeon_tick.boss_phase) : "0");
     }
     hud_state.dungeon_difficulty_label =
         shooter::gameplay::dungeonDifficultyName(dungeon_sys.difficultyTier());
@@ -5245,6 +5287,8 @@ struct WebShooterApp {
       hud_state.mob_boss_name = last_dungeon_tick.boss_name;
       hud_state.mob_boss_hp_ratio = last_dungeon_tick.boss_hp_ratio;
       hud_state.mob_boss_phase = last_dungeon_tick.boss_phase;
+    } else {
+      hud_state.mob_boss_active = false;
     }
     if (!last_dungeon_tick.warning_banner.empty()) {
       hud_state.mob_warning_banner = last_dungeon_tick.warning_banner;

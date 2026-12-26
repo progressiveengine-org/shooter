@@ -278,6 +278,11 @@ void DungeonSystem::loadDungeon(DungeonDefinition def,
   structures_.clear();
   enemies_.clear();
   recent_arcs_.clear();
+  raid_trophies_.clear();
+  collected_blueprints_.clear();
+  phase1_minions_summoned_ = false;
+  phase2_arcs_activated_ = false;
+  phase3_enraged_announced_ = false;
   ghost_ = BuildGhostPreview{};
   if (!active_) {
     return;
@@ -298,6 +303,11 @@ void DungeonSystem::clear() {
   structures_.clear();
   enemies_.clear();
   recent_arcs_.clear();
+  raid_trophies_.clear();
+  collected_blueprints_.clear();
+  phase1_minions_summoned_ = false;
+  phase2_arcs_activated_ = false;
+  phase3_enraged_announced_ = false;
   ghost_ = BuildGhostPreview{};
 }
 
@@ -328,6 +338,9 @@ FloorLayout* DungeonSystem::currentFloorMut() noexcept {
 void DungeonSystem::spawnFloorInitialState() {
   enemies_.clear();
   recent_arcs_.clear();
+  phase1_minions_summoned_ = false;
+  phase2_arcs_activated_ = false;
+  phase3_enraged_announced_ = false;
   const FloorLayout* fl = currentFloor();
   if (fl == nullptr) {
     return;
@@ -1050,6 +1063,14 @@ DungeonTickOutput DungeonSystem::step(const DungeonTickInput& input) {
         d.breach_progress_s = std::min(d.breach_duration_s, d.breach_progress_s + dt);
         const int pct = static_cast<int>((d.breach_progress_s / std::max(0.1, d.breach_duration_s)) * 100.0);
         out.interact_prompt = "HOLD AIRLOCK BREACH: " + std::to_string(pct) + "%";
+        // Trigger any hold-the-line ambush waves tied to this blast airlock!
+        for (auto& w : fl->waves) {
+          if (!w.triggered && w.trigger_on_breach_door_id == d.door_id) {
+            w.triggered = true;
+            spawnWaveEnemies(w);
+            out.log_messages.push_back("[BREACH AMBUSH] " + w.title + " - HOLD THE AIRLOCK!");
+          }
+        }
         if (d.breach_progress_s >= d.breach_duration_s) {
           d.is_open = true;
           out.log_messages.push_back("[AIRLOCK] " + d.label + " BREACHED OPEN!");
@@ -1080,6 +1101,7 @@ DungeonTickOutput DungeonSystem::step(const DungeonTickInput& input) {
         oss << "[LOOT] " << lc.label << " +" << cr << " CR +" << lc.scrap_parts
             << " SCRAP +" << lc.electronics_parts << " ELEC";
         if (!lc.blueprint_name.empty()) {
+          collected_blueprints_.push_back(lc.blueprint_name);
           oss << " [BLUEPRINT: " << lc.blueprint_name << "]";
         }
         out.log_messages.push_back(oss.str());
@@ -1087,9 +1109,10 @@ DungeonTickOutput DungeonSystem::step(const DungeonTickInput& input) {
     }
   }
 
-  // Trigger encounter waves when player enters trigger zone.
+  // Trigger proximity encounter waves when player enters trigger zone.
   for (auto& w : fl->waves) {
-    if (!w.triggered && distXZ(input.player_pos, w.trigger_center) <= w.trigger_radius_m) {
+    if (!w.triggered && w.trigger_on_breach_door_id == 0u &&
+        distXZ(input.player_pos, w.trigger_center) <= w.trigger_radius_m) {
       w.triggered = true;
       spawnWaveEnemies(w);
       out.log_messages.push_back("[ENCOUNTER] " + w.title + " ENGAGED!");
@@ -1110,6 +1133,7 @@ DungeonTickOutput DungeonSystem::step(const DungeonTickInput& input) {
   }
 
   // Update active dungeon enemies (movement, barricade blocking, boss phases, attacks).
+  std::vector<DungeonActiveEnemy> spawned_reinforcements;
   for (auto& e : enemies_) {
     if (!e.alive) {
       continue;
@@ -1185,37 +1209,120 @@ DungeonTickOutput DungeonSystem::step(const DungeonTickInput& input) {
           (out.boss_hp_ratio <= 0.35f) ? 3u : ((out.boss_hp_ratio <= 0.70f) ? 2u : 1u);
       if (target_phase > e.boss_phase) {
         e.boss_phase = target_phase;
-        out.log_messages.push_back("[BOSS] " + e.callsign + " ENTERED PHASE " +
-                                   std::to_string(e.boss_phase) + "!");
-        if (e.boss_phase == 2u) {
-          // Phase 2 cover-shattering seismic wave!
-          out.seismic_wave_origins.push_back(e.position);
-          applySeismicWaveDamage(e.position, 18.0, 95.0f);
-        }
       }
+
+      // Phase 1 Raid Boss escort summon when carapace first takes damage.
+      if (e.boss_phase == 1u && !phase1_minions_summoned_ &&
+          e.hero_kind == render::HeroEntityKind::RiftLeviathan &&
+          out.boss_hp_ratio < 0.94f) {
+        phase1_minions_summoned_ = true;
+        const double hp_mult = difficultyHpMult(tier_);
+        DungeonActiveEnemy m1{};
+        m1.enemy_id = next_enemy_id_++;
+        m1.wave_id = e.wave_id;
+        m1.is_hero_entity = true;
+        m1.hero_kind = render::HeroEntityKind::CorruptedFactoryBot;
+        m1.callsign = "RIFT ESCORT BOT";
+        m1.position = Vec3{e.position.x - 5.2, e.position.y, e.position.z + 3.2};
+        m1.home_pos = m1.position;
+        m1.yaw_rad = e.yaw_rad;
+        m1.max_hp = static_cast<float>(175.0 * hp_mult);
+        m1.hp = m1.max_hp;
+        m1.alive = true;
+        spawned_reinforcements.push_back(std::move(m1));
+
+        DungeonActiveEnemy m2{};
+        m2.enemy_id = next_enemy_id_++;
+        m2.wave_id = e.wave_id;
+        m2.is_hero_entity = false;
+        m2.mob_kind = MobKind::VoltPack;
+        m2.callsign = "RIFT ESCORT HOUND";
+        m2.position = Vec3{e.position.x + 5.2, e.position.y, e.position.z + 3.2};
+        m2.home_pos = m2.position;
+        m2.yaw_rad = e.yaw_rad;
+        m2.max_hp = static_cast<float>(135.0 * hp_mult);
+        m2.hp = m2.max_hp;
+        m2.alive = true;
+        spawned_reinforcements.push_back(std::move(m2));
+        out.log_messages.push_back("[BOSS] " + e.callsign + " SUMMONED PHASE-1 ESCORTS!");
+      }
+
+      // Phase 2 transition: cover-shattering seismic wave + ignite dormant ElectricArc conduits!
+      if (e.boss_phase >= 2u && !phase2_arcs_activated_) {
+        phase2_arcs_activated_ = true;
+        out.seismic_wave_origins.push_back(e.position);
+        applySeismicWaveDamage(e.position, 24.0, 120.0f);
+        for (auto& hz : fl->hazards) {
+          if (hz.kind == DungeonHazardKind::ElectricArc && !hz.active) {
+            hz.active = true;
+            hz.arc_timer_s = hz.arc_period_s * 0.85;
+          }
+        }
+        out.log_messages.push_back("[BOSS] " + e.callsign +
+                                   " PHASE 2: SEISMIC SHATTER & PLASMA ARCS! BUILD PYLONS!");
+      }
+
+      // Phase 3 transition: enraged exposed-core vulnerability!
+      if (e.boss_phase >= 3u && !phase3_enraged_announced_) {
+        phase3_enraged_announced_ = true;
+        out.seismic_wave_origins.push_back(e.position);
+        applySeismicWaveDamage(e.position, 20.0, 95.0f);
+        out.log_messages.push_back("[BOSS] " + e.callsign +
+                                   " PHASE 3: EXPOSED CORE ENRAGE! FOCUS FIRE!");
+      }
+
       out.boss_phase = e.boss_phase;
       e.attack_timer_s -= dt;
       e.attack_telegraph = std::clamp(1.0 - (e.attack_timer_s / 1.4), 0.0, 1.0);
       if (e.attack_timer_s <= 0.0) {
-        e.attack_timer_s = (e.boss_phase == 3u) ? 2.4 : 3.4;
+        e.attack_timer_s = (e.boss_phase == 3u) ? 2.1 : ((e.boss_phase == 2u) ? 2.8 : 3.4);
         if (e.boss_phase >= 2u) {
           out.seismic_wave_origins.push_back(e.position);
-          applySeismicWaveDamage(e.position, 15.0, (e.boss_phase == 3u) ? 70.0f : 55.0f);
+          applySeismicWaveDamage(e.position, 18.0, (e.boss_phase == 3u) ? 80.0f : 60.0f);
+
+          // Mid-fight plasma-electric arc strike from Rift Leviathan (countered by GroundingPylon!).
+          if (e.hero_kind == render::HeroEntityKind::RiftLeviathan) {
+            Vec3 pylon_tip{};
+            const double sup = electricArcSuppressionFactor(input.player_pos, &pylon_tip);
+            DungeonElectricArcVfx boss_arc{};
+            boss_arc.start = Vec3{e.position.x, e.position.y + 3.2, e.position.z};
+            if (sup >= 0.5) {
+              boss_arc.end = pylon_tip;
+              boss_arc.grounded_to_pylon = true;
+              boss_arc.color_hex = 0x22d3eeu;
+              out.shielded_by_pylon = true;
+            } else {
+              boss_arc.end = Vec3{input.player_pos.x, input.player_pos.y + 1.2, input.player_pos.z};
+              boss_arc.grounded_to_pylon = false;
+              boss_arc.color_hex = 0xe879f9u;
+              if (dist <= 26.0) {
+                const double rem = std::clamp(1.0 - sup, 0.0, 1.0);
+                out.electric_damage += 12.0 * rem * hz_mult;
+                out.player_damage += 12.0 * rem * hz_mult;
+                out.emp_disrupt_alpha = std::max(out.emp_disrupt_alpha, 0.55 * rem);
+              }
+            }
+            out.arcs.push_back(boss_arc);
+            recent_arcs_.push_back(boss_arc);
+          }
         }
-        if (dist <= 6.5) {
+        if (dist <= 7.0) {
           Vec3 bar_hit{};
           std::uint32_t bar_id = 0u;
           if (rayBlockedByBarricade(
                   Vec3{e.position.x, e.position.y + 0.8, e.position.z},
                   Vec3{input.player_pos.x, input.player_pos.y + 0.8, input.player_pos.z},
                   &bar_hit, &bar_id)) {
-            damageStructure(bar_id, 45.0f);
+            damageStructure(bar_id, 48.0f);
           } else {
             out.player_damage += 14.0 * hz_mult;
           }
         }
       }
     }
+  }
+  for (auto& spawned : spawned_reinforcements) {
+    enemies_.push_back(std::move(spawned));
   }
 
   // Vertical transitions (floor lifts, ladders, extraction lift).
@@ -1310,9 +1417,18 @@ DungeonShotResult DungeonSystem::fireShot(const Vec3& ray_origin,
     res.hit_point = Vec3{ray_origin.x + dir.x * best_t,
                          ray_origin.y + dir.y * best_t,
                          ray_origin.z + dir.z * best_t};
-    const double mult = (hit_enemy->is_boss && !armor_piercing && hit_enemy->boss_phase == 1u)
-                            ? 0.72
-                            : (armor_piercing ? 1.25 : 1.0);
+    // Phase-aware boss damage scaling: Phase 1 armored carapace (AP/weakpoint bypasses),
+    // Phase 2 fractured armor, Phase 3 enraged exposed core (high vulnerability!).
+    double mult = armor_piercing ? 1.25 : 1.0;
+    if (hit_enemy->is_boss) {
+      if (hit_enemy->boss_phase == 1u) {
+        mult = armor_piercing ? 1.30 : 0.70;
+      } else if (hit_enemy->boss_phase == 2u) {
+        mult = armor_piercing ? 1.35 : 1.00;
+      } else {
+        mult = armor_piercing ? 1.55 : 1.35;
+      }
+    }
     const float dmg = static_cast<float>(base_damage * mult);
     const std::uint8_t old_phase = hit_enemy->boss_phase;
     hit_enemy->hp = std::max(0.0f, hit_enemy->hp - dmg);
@@ -1332,12 +1448,34 @@ DungeonShotResult DungeonSystem::fireShot(const Vec3& ray_origin,
       hit_enemy->alive = false;
       res.killed = true;
       ++enemies_killed_;
+      const bool is_raid_apex =
+          (hit_enemy->is_boss && hit_enemy->hero_kind == render::HeroEntityKind::RiftLeviathan);
       const std::uint32_t bounty = static_cast<std::uint32_t>(
-          (hit_enemy->is_boss ? 1200.0 : 180.0) * difficultyRewardMult(tier_));
+          (is_raid_apex ? 2400.0 : (hit_enemy->is_boss ? 1200.0 : 180.0)) *
+          difficultyRewardMult(tier_));
       total_credits_earned_ += bounty;
       res.credits_awarded = bounty;
-      res.message = "[DUNGEON] ELIMINATED " + hit_enemy->callsign + " +" +
-                    std::to_string(bounty) + " CR";
+      if (hit_enemy->is_boss) {
+        const std::string trophy = is_raid_apex
+                                       ? std::string("LEVIATHAN EQUATORIAL CORE")
+                                       : (hit_enemy->callsign + " CORE TROPHY");
+        raid_trophies_.push_back(trophy);
+        res.trophy_dropped = trophy;
+        // Unlock boss-gated extraction lifts immediately upon boss defeat.
+        if (FloorLayout* flm = currentFloorMut()) {
+          for (auto& tr : flm->transitions) {
+            if (tr.requires_boss_defeated &&
+                tr.kind == DungeonTransitionKind::ExtractionLift) {
+              tr.unlocked = true;
+            }
+          }
+        }
+        res.message = "[RAID TROPHY] " + hit_enemy->callsign + " DEFEATED! DROPPED " +
+                      trophy + " (+" + std::to_string(bounty) + " CR)";
+      } else {
+        res.message = "[DUNGEON] ELIMINATED " + hit_enemy->callsign + " +" +
+                      std::to_string(bounty) + " CR";
+      }
     }
     return res;
   }

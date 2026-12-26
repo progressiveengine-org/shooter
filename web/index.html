@@ -781,7 +781,7 @@
       <span><strong>Map Editor</strong> Wildlife Prey Zone / Predator Den Brushes Spawn Native Herds</span>
       <span><strong>Rift Ladders / Zips</strong> [E] Climb 14m Cliff Ladder / Ride Abyss Zipline</span>
       <span><strong>EMP / Spore</strong> Shoot Power Station Transformer (15m Blue Ring) / Rupture Spore Pod</span>
-      <span><strong>Dungeon (Step 19)</strong> ?map=dungeon&amp;floor=1..2 | [End] Enter/Descend | [E] Switches/Lifts/Caches</span>
+      <span><strong>Dungeon (Step 20)</strong> ?map=dungeon&amp;dungeon=deep_rift&amp;floor=1..5 | [End] Descend | [E] Switches/Lifts</span>
       <span><strong>Tactical Build</strong> [Ins] Build Ghost (Green/Red) | [PgUp/PgDn] 5 Buildables | [Enter] Place</span>
     </div>
   </details>
@@ -800,7 +800,7 @@
           <option value="baunatal">Baunatal Extraction</option>
           <option value="parkhaus">Parkhaus Tactical</option>
           <option value="world">World Biomes &amp; Rift</option>
-          <option value="dungeon">Subterranean Dungeon (Step 19)</option>
+          <option value="dungeon">Waldau Deep Rift (5F Co-op Raid)</option>
         </select>
       </div>
       <div class="stage-row">
@@ -810,7 +810,7 @@
           <option value="parkhaus">Parkhaus 4-Floor GLB</option>
           <option value="baunatal">Baunatal ZOB (Real GLB)</option>
           <option value="world">World Biomes + Deep Rift (240m)</option>
-          <option value="dungeon">Subterranean Proving Dungeon (2F)</option>
+          <option value="dungeon">Waldau Deep Rift (5-Floor Raid)</option>
         </select>
       </div>
       <div class="stage-row">
@@ -899,6 +899,10 @@
             season === 'winter') {
           nextParams.set('season', season);
         }
+        const dungeonId = (params.get('dungeon') || '').toLowerCase();
+        if (mapSelect.value === 'dungeon' && dungeonId) {
+          nextParams.set('dungeon', dungeonId);
+        }
         if (connectTarget) {
           nextParams.set('connect', connectTarget);
         }
@@ -912,7 +916,7 @@
               ? 'Parkhaus 4F'
               : ((mapSelect.value === 'world')
                   ? 'World Biomes & Rift'
-                  : ((mapSelect.value === 'dungeon') ? 'Proving Dungeon' : 'Range')));
+                  : ((mapSelect.value === 'dungeon') ? 'Waldau Deep Rift 5F' : 'Range')));
         const modeLabel = (modeSelect.value === 'extraction') ? 'Extraction' : 'Domination';
         if (existingConnect) {
           meta.textContent = 'Live: ' + existingConnect + ' | ' + mapLabel + ' / ' + modeLabel;

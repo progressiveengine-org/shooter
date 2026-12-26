@@ -89,6 +89,12 @@ struct DungeonPropPlacement {
   double scale = 1.0;
 };
 
+struct RoomPlatformLedge {
+  Vec3 center{};
+  Vec3 half_extents{2.2, 0.20, 2.2};
+  std::string label;
+};
+
 struct RoomNode {
   std::uint32_t room_id = 0;
   std::string name;
@@ -100,6 +106,7 @@ struct RoomNode {
   bool has_catwalk_grating = false;
   std::vector<std::uint32_t> connected_rooms;
   std::vector<DungeonPropPlacement> props;
+  std::vector<RoomPlatformLedge> ledges;
 };
 
 struct AirlockDoor {
@@ -185,6 +192,15 @@ struct EncounterWave {
   bool triggered = false;
   bool cleared = false;
   std::vector<DungeonEnemySpawnSpec> spawns;
+  std::uint32_t trigger_on_breach_door_id = 0;
+};
+
+struct DungeonAllyUnit {
+  render::HeroEntityKind kind = render::HeroEntityKind::UnionMech;
+  Vec3 position{};
+  double yaw_rad = 0.0;
+  double scale = 1.0;
+  std::string callsign;
 };
 
 struct VerticalTransition {
@@ -222,6 +238,7 @@ struct FloorLayout {
   std::vector<LootCache> loot_caches;
   std::vector<EncounterWave> waves;
   std::vector<VerticalTransition> transitions;
+  std::vector<DungeonAllyUnit> allies;
 };
 
 struct DungeonDefinition {
@@ -343,6 +360,7 @@ struct DungeonShotResult {
   Vec3 hit_point{};
   double damage_applied = 0.0;
   std::uint32_t credits_awarded = 0;
+  std::string trophy_dropped;
   std::string message;
 };
 
@@ -445,6 +463,14 @@ class DungeonSystem {
   [[nodiscard]] double suitBatteryRatio() const noexcept { return suit_battery_ratio_; }
   [[nodiscard]] std::uint32_t enemiesKilled() const noexcept { return enemies_killed_; }
   [[nodiscard]] std::uint32_t structuresBuiltCount() const noexcept { return structures_built_; }
+  [[nodiscard]] const std::vector<std::string>& raidTrophies() const noexcept {
+    return raid_trophies_;
+  }
+  [[nodiscard]] const std::vector<std::string>& collectedBlueprints() const noexcept {
+    return collected_blueprints_;
+  }
+  [[nodiscard]] bool isPhase2ArcsActivated() const noexcept { return phase2_arcs_activated_; }
+  [[nodiscard]] bool phase1MinionsSummoned() const noexcept { return phase1_minions_summoned_; }
   [[nodiscard]] bool isFloorBossDefeated() const noexcept;
 
  private:
@@ -481,6 +507,11 @@ class DungeonSystem {
   std::vector<BuiltStructure> structures_;
   std::vector<DungeonActiveEnemy> enemies_;
   std::vector<DungeonElectricArcVfx> recent_arcs_;
+  std::vector<std::string> raid_trophies_;
+  std::vector<std::string> collected_blueprints_;
+  bool phase1_minions_summoned_ = false;
+  bool phase2_arcs_activated_ = false;
+  bool phase3_enraged_announced_ = false;
 };
 
 /**

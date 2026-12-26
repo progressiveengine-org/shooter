@@ -404,9 +404,32 @@ void buildTungstenBeltArenaCover(const std::shared_ptr<fs::Group>& parent,
                                  const gameplay::RoomNode& room,
                                  double floor_y,
                                  std::size_t& mesh_count) {
-  // Iconic Floor-5 fractured equatorial tungsten belt cover ring around arena center.
-  auto tungsten_mat = makeSurfaceMat(0x2e323au, 78.0, "tungsten_belt_armor");
-  auto slag_mat = makeEmissiveMat(0xf97316u, 1.35, "tungsten_belt_slag");
+  // Monumental Floor-5 fractured scorched equatorial tungsten belt centerpiece + cover ring.
+  auto tungsten_mat = makeSurfaceMat(0x2c3039u, 82.0, "tungsten_belt_armor");
+  auto char_mat = makeSurfaceMat(0x1a1c22u, 44.0, "tungsten_belt_charred_rib");
+  auto slag_mat = makeEmissiveMat(0xf97316u, 1.55, "tungsten_belt_slag");
+  auto plasma_fissure_mat = makeEmissiveMat(0xe879f9u, 1.45, "tungsten_belt_rift_fissure", true, 0.85);
+  auto cyan_vent_mat = makeEmissiveMat(0x22d3eeu, 1.35, "tungsten_belt_cyan_vent", true, 0.82);
+
+  // 1) Central scorched equatorial fracture crater ring directly beneath RIFT-LEVIATHAN.
+  const double inner_r = std::min(room.half_extents.x, room.half_extents.z) * 0.22;
+  auto crater_ring_geo = fs::torusGeometry(inner_r, 0.16, 10, 40);
+  crater_ring_geo->rotateX(kHalfPi);
+  auto crater_ring = fs::make<fs::Mesh>(crater_ring_geo, plasma_fissure_mat);
+  crater_ring->name = "tungsten_central_rift_ring";
+  crater_ring->position.set(room.center.x, floor_y + 0.08, room.center.z);
+  parent->add(crater_ring);
+  ++mesh_count;
+
+  auto outer_fissure_geo = fs::torusGeometry(inner_r * 1.45, 0.08, 8, 44);
+  outer_fissure_geo->rotateX(kHalfPi);
+  auto outer_fissure = fs::make<fs::Mesh>(outer_fissure_geo, slag_mat);
+  outer_fissure->name = "tungsten_outer_slag_ring";
+  outer_fissure->position.set(room.center.x, floor_y + 0.05, room.center.z);
+  parent->add(outer_fissure);
+  ++mesh_count;
+
+  // 2) Six massive fractured equatorial tungsten belt cover bunkers surrounding the arena core.
   constexpr int kSegments = 6;
   const double ring_r = std::min(room.half_extents.x, room.half_extents.z) * 0.44;
   for (int i = 0; i < kSegments; ++i) {
@@ -418,12 +441,35 @@ void buildTungstenBeltArenaCover(const std::shared_ptr<fs::Group>& parent,
     seg->position.set(cx, floor_y, cz);
     seg->rotation.y = -ang + kHalfPi;
 
-    // Heavy sloped dark-tungsten armor slab with scorched magma-orange fracture seam.
-    addBoxMesh(seg, 4.6, 1.65, 1.05, {0.0, 0.825, 0.0}, tungsten_mat, "tungsten_slab");
-    addBoxMesh(seg, 4.9, 0.28, 1.28, {0.0, 0.14, 0.0}, tungsten_mat, "tungsten_base");
-    addBoxMesh(seg, 4.2, 0.14, 1.12, {0.0, 1.56, 0.0}, slag_mat, "tungsten_slag_lip");
+    // Beveled dark-tungsten armor hull, armored footing plinth, lateral blast ribs & molten fracture seam.
+    addBoxMesh(seg, 4.7, 1.68, 1.08, {0.0, 0.84, 0.0}, tungsten_mat, "tungsten_slab");
+    addBoxMesh(seg, 5.1, 0.30, 1.38, {0.0, 0.15, 0.0}, char_mat, "tungsten_base");
+    addBoxMesh(seg, 0.36, 1.78, 1.24, {-1.95, 0.89, 0.0}, char_mat, "tungsten_rib_l");
+    addBoxMesh(seg, 0.36, 1.78, 1.24, {1.95, 0.89, 0.0}, char_mat, "tungsten_rib_r");
+    addBoxMesh(seg, 4.3, 0.14, 1.15, {0.0, 1.58, 0.0}, slag_mat, "tungsten_slag_lip");
+    addBoxMesh(seg, 2.8, 0.09, 1.16, {0.0, 0.72, 0.0}, (i % 2 == 0) ? cyan_vent_mat : slag_mat,
+               "tungsten_mid_seam");
     parent->add(seg);
-    mesh_count += 3u;
+    mesh_count += 6u;
+  }
+
+  // 3) Towering fractured equatorial tungsten monolith ribs framing the outer chamber rim.
+  const double outer_r = std::min(room.half_extents.x, room.half_extents.z) * 0.78;
+  for (int i = 0; i < 6; ++i) {
+    const double ang = (static_cast<double>(i) / 6.0) * 2.0 * kPi + 0.52;
+    const double mx = room.center.x + std::cos(ang) * outer_r;
+    const double mz = room.center.z + std::sin(ang) * outer_r;
+    auto rib = fs::make<fs::Group>();
+    rib->name = "tungsten_monolith_rib_" + std::to_string(i);
+    rib->position.set(mx, floor_y, mz);
+    rib->rotation.y = -ang + kHalfPi;
+    auto col = fs::make<fs::Mesh>(fs::boxGeometry(1.15, 6.2, 1.35), char_mat);
+    col->position.set(0.0, 3.1, 0.0);
+    col->rotation.x = 0.14;  // Tilted inward like the fractured equatorial containment shell!
+    rib->add(col);
+    addBoxMesh(rib, 0.22, 4.8, 1.42, {0.0, 2.8, 0.0}, plasma_fissure_mat, "monolith_glow_seam");
+    parent->add(rib);
+    mesh_count += 2u;
   }
 }
 
@@ -555,6 +601,19 @@ std::size_t rebuildDungeonCollisionBvh(const gameplay::DungeonSystem& sys,
     emit_x_wall(r_max_z, WallSide::SouthPosZ);
     emit_z_wall(r_min_x, WallSide::WestNegX);
     emit_z_wall(r_max_x, WallSide::EastPosX);
+
+    // Elevated walkable platforming ledges (e.g. Floor-1 Granite Shelves & Floor-3 0.62g Low-G Pads).
+    for (std::size_t li = 0; li < room.ledges.size(); ++li) {
+      const auto& ledge = room.ledges[li];
+      spatial::appendBoxTriangles(
+          tris,
+          ledge.center,
+          ledge.half_extents,
+          static_cast<EntityId>(1600u + room.room_id * 16u + li),
+          kWalkLayer,
+          MaterialSurfaceId::SteelRha,
+          0.35);
+    }
 
     // Floor-5 Tungsten Arena cover collision ring.
     if (room.theme == gameplay::DungeonRoomTheme::TungstenArena) {
@@ -1076,6 +1135,52 @@ void Dungeon3DRenderer::rebuildFloor(
 
     if (room.theme == gameplay::DungeonRoomTheme::TungstenArena) {
       buildTungstenBeltArenaCover(arch_group_, room, fy, stats_.static_arch_mesh_count);
+    } else if (room.theme == gameplay::DungeonRoomTheme::VitrifiedGallery) {
+      // Scorched vitrified obsidian-glass crystalline ribs flanking Marshak plasma galleries.
+      auto glass_mat = makeSurfaceMat(0x281e3cu, 110.0, "marshak_vitrified_glass");
+      auto vein_mat = makeEmissiveMat(0x38bdf8u, 1.45, "marshak_glass_vein");
+      const int pairs = std::max(2, static_cast<int>(std::floor((room.half_extents.z * 2.0) / 7.0)));
+      for (int gi = 1; gi <= pairs; ++gi) {
+        const double gz = (room.center.z - room.half_extents.z) +
+                          (room.half_extents.z * 2.0) * (static_cast<double>(gi) / static_cast<double>(pairs + 1));
+        for (int sx : {-1, 1}) {
+          const double gx = room.center.x + static_cast<double>(sx) * (room.half_extents.x - 1.05);
+          auto spire = fs::make<fs::Mesh>(fs::coneGeometry(0.62, 3.4, 5), glass_mat);
+          spire->position.set(gx, fy + 1.65, gz);
+          spire->rotation.z = static_cast<double>(sx) * 0.22;
+          arch_group_->add(spire);
+          addBoxMesh(arch_group_, 0.14, 2.2, 0.14,
+                     {gx - static_cast<double>(sx) * 0.35, fy + 1.1, gz}, vein_mat,
+                     "marshak_vein_" + std::to_string(gi));
+          stats_.static_arch_mesh_count += 2u;
+        }
+      }
+    }
+
+    // Render elevated walkable platforming ledges (Granite shelves & 0.62g Low-G jump pads).
+    for (std::size_t li = 0; li < room.ledges.size(); ++li) {
+      const auto& ledge = room.ledges[li];
+      const double lw = ledge.half_extents.x * 2.0;
+      const double lh = ledge.half_extents.y * 2.0;
+      const double ld = ledge.half_extents.z * 2.0;
+      addBoxMesh(arch_group_, lw, lh, ld, ledge.center, trim_mat,
+                 "room_" + std::to_string(room.room_id) + "_ledge_" + std::to_string(li));
+      // Glowing jump-pad trim rail along the front & side lips for instant spatial readability.
+      addBoxMesh(arch_group_, lw + 0.08, 0.07, 0.10,
+                 {ledge.center.x, ledge.center.y + ledge.half_extents.y, ledge.center.z + ledge.half_extents.z},
+                 strip_mat, "ledge_trim_f_" + std::to_string(li));
+      addBoxMesh(arch_group_, lw + 0.08, 0.07, 0.10,
+                 {ledge.center.x, ledge.center.y + ledge.half_extents.y, ledge.center.z - ledge.half_extents.z},
+                 strip_mat, "ledge_trim_b_" + std::to_string(li));
+      // Twin steel I-beam support legs down to room floor deck.
+      const double leg_h = std::max(0.25, (ledge.center.y - ledge.half_extents.y) - fy);
+      addBoxMesh(arch_group_, 0.22, leg_h, 0.22,
+                 {ledge.center.x - ledge.half_extents.x + 0.25, fy + leg_h * 0.5, ledge.center.z},
+                 ceil_mat, "ledge_leg_l_" + std::to_string(li));
+      addBoxMesh(arch_group_, 0.22, leg_h, 0.22,
+                 {ledge.center.x + ledge.half_extents.x - 0.25, fy + leg_h * 0.5, ledge.center.z},
+                 ceil_mat, "ledge_leg_r_" + std::to_string(li));
+      stats_.static_arch_mesh_count += 5u;
     }
 
     // Dress room with Phase-3 Poly Haven CC0 dungeon props (deferring unloaded GLBs for hot-swap).
@@ -1852,8 +1957,11 @@ void Dungeon3DRenderer::sync(const gameplay::DungeonSystem& sys,
           hv.surface_mat->opacity = std::clamp(0.38 + 0.42 * hz.ice_integrity, 0.25, 0.82);
         }
       } else if (hv.kind == gameplay::DungeonHazardKind::ElectricArc && hv.surface_mat) {
+        if (hv.surface_mesh) {
+          hv.surface_mesh->visible = hz.active;
+        }
         const double charge = std::clamp(hz.arc_timer_s / std::max(0.2, hz.arc_period_s), 0.0, 1.0);
-        hv.surface_mat->opacity = 0.25 + 0.55 * charge;
+        hv.surface_mat->opacity = hz.active ? (0.25 + 0.55 * charge) : 0.0;
       }
       break;
     }
