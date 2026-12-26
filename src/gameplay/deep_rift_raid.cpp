@@ -574,11 +574,11 @@ DungeonDefinition makeWaldauDeepRiftRaidDungeon() {
     f5.rooms.push_back(std::move(r502));
 
     // Twin Baunatal Union heavy walking mechs deployed into the Deep Rift breach,
-    // framed cleanly left & right and angled inward toward RIFT-LEVIATHAN!
+    // framed cleanly left & right in front of the outer monoliths facing RIFT-LEVIATHAN!
     f5.allies = {
-        {render::HeroEntityKind::UnionMech, Vec3{-8.4, -96.0, 10.6}, -0.28, 1.0,
+        {render::HeroEntityKind::UnionMech, Vec3{-6.8, -96.0, 13.4}, -0.34, 1.02,
          "UNION MECH EISENFAUST-1"},
-        {render::HeroEntityKind::UnionMech, Vec3{8.4, -96.0, 10.6}, 0.28, 1.0,
+        {render::HeroEntityKind::UnionMech, Vec3{6.8, -96.0, 13.4}, 0.34, 1.02,
          "UNION MECH EISENFAUST-2"},
     };
 

@@ -463,8 +463,8 @@ void buildTungstenBeltArenaCover(const std::shared_ptr<fs::Group>& parent,
   }
 
   // 3) Towering fractured equatorial tungsten monolith ribs framing the outer chamber rim
-  //    (placed symmetrically off the X=0 central axis so sightlines stay wide open!).
-  const double outer_r = std::min(room.half_extents.x, room.half_extents.z) * 0.80;
+  //    (widened to 0.88 so both flanking Union Mechs stand unobstructed in front of them!).
+  const double outer_r = std::min(room.half_extents.x, room.half_extents.z) * 0.88;
   for (int i = 0; i < 6; ++i) {
     const double ang = (static_cast<double>(i) / 6.0) * 2.0 * kPi;
     const double mx = room.center.x + std::cos(ang) * outer_r;
@@ -1303,6 +1303,24 @@ void Dungeon3DRenderer::rebuildFloor(
       }
     }
 
+    // Highlight doorway lintels leading into hidden blueprint vaults with a subtle gold-emerald beacon.
+    bool has_secret_vault = false;
+    for (const auto& lc : floor.loot_caches) {
+      if (lc.is_secret_blueprint &&
+          std::abs(lc.position.x - room.center.x) <= room.half_extents.x &&
+          std::abs(lc.position.z - room.center.z) <= room.half_extents.z) {
+        has_secret_vault = true;
+        break;
+      }
+    }
+    if (has_secret_vault) {
+      auto vault_beacon = makeEmissiveMat(0x34d399u, 1.55, "secret_vault_arch_beacon");
+      addBoxMesh(arch_group_, 0.24, 0.22, 3.4,
+                 {room.center.x - room.half_extents.x + 0.12, fy + 3.45, room.center.z},
+                 vault_beacon, "secret_vault_west_arch_glow");
+      ++stats_.static_arch_mesh_count;
+    }
+
     // Dress room with Phase-3 Poly Haven CC0 dungeon props (deferring unloaded GLBs for hot-swap).
     for (std::size_t pi = 0; pi < room.props.size(); ++pi) {
       const auto& pr = room.props[pi];
@@ -1454,12 +1472,12 @@ void Dungeon3DRenderer::rebuildFloor(
       hv.surface_mat = makeSurfaceMat(0xa5e4fcu, 105.0, "thin_ice_sheet", nullptr, true, 0.74);
       hv.surface_mesh = addBoxMesh(arch_group_, wx - 0.08, 0.16, wz - 0.08,
                                    {hz.center.x, fy - 0.08, hz.center.z}, hv.surface_mat, "thin_ice_deck");
-      auto crack_mat = makeSurfaceMat(0x0c3452u, 90.0, "thin_ice_crack_seam");
-      const double crack_xs[4] = {-4.6, -1.8, 1.6, 4.4};
-      const double crack_angs[4] = {0.38, -0.45, 0.52, -0.34};
-      for (int ci = 0; ci < 4; ++ci) {
-        auto crack = fs::make<fs::Mesh>(fs::boxGeometry(0.11, 0.025, wz * 0.86), crack_mat);
-        crack->position.set(hz.center.x + crack_xs[ci], fy + 0.014, hz.center.z);
+      auto crack_mat = makeSurfaceMat(0x041d30u, 92.0, "thin_ice_crack_seam");
+      const double crack_xs[6] = {-6.2, -3.6, -1.2, 1.1, 3.8, 6.0};
+      const double crack_angs[6] = {0.42, -0.52, 0.36, -0.44, 0.56, -0.38};
+      for (int ci = 0; ci < 6; ++ci) {
+        auto crack = fs::make<fs::Mesh>(fs::boxGeometry(0.15, 0.032, wz * 0.90), crack_mat);
+        crack->position.set(hz.center.x + crack_xs[ci], fy + 0.024, hz.center.z);
         crack->rotation.y = crack_angs[ci];
         arch_group_->add(crack);
       }
@@ -1471,7 +1489,7 @@ void Dungeon3DRenderer::rebuildFloor(
       auto abyss_ice = makeEmissiveMat(0x0c4a6eu, 0.65, "thin_ice_underwater", true, 0.78);
       addBoxMesh(arch_group_, wx, 0.12, wz, {hz.center.x, fy - 2.2, hz.center.z}, abyss_ice, "thin_ice_water");
       hv.base_y = fy - 0.08;
-      stats_.static_arch_mesh_count += 8u;
+      stats_.static_arch_mesh_count += 10u;
     } else if (hz.kind == gameplay::DungeonHazardKind::SeismicVent) {
       hv.surface_mat = makeEmissiveMat(0xf97316u, 1.35, "seismic_vent_glow", true, 0.70);
       hv.surface_mesh = addBoxMesh(arch_group_, wx * 0.65, 0.08, wz * 0.65,

@@ -11835,11 +11835,21 @@ struct WebShooterApp {
     g.fillStyle(cold ? "rgba(186, 230, 253, 0.98)" : "rgba(196, 212, 198, 0.94)");
     g.fillText(env_buf, px + 10.0, py + 24.5, pw - 14.0);
 
-    char bld_buf[64];
-    std::snprintf(bld_buf, sizeof(bld_buf), "S:%u E:%u BUILT:%u [INS]",
-                  static_cast<unsigned>(hud_state.dungeon_scrap_parts),
-                  static_cast<unsigned>(hud_state.dungeon_electronics_parts),
-                  static_cast<unsigned>(hud_state.dungeon_built_count));
+    char bld_buf[72];
+    const std::size_t trophies = dungeon_sys.raidTrophies().size();
+    const std::size_t blueprints = dungeon_sys.collectedBlueprints().size();
+    if (trophies > 0u || blueprints > 0u) {
+      std::snprintf(bld_buf, sizeof(bld_buf), "S:%u E:%u B:%u T:%zu BP:%zu",
+                    static_cast<unsigned>(hud_state.dungeon_scrap_parts),
+                    static_cast<unsigned>(hud_state.dungeon_electronics_parts),
+                    static_cast<unsigned>(hud_state.dungeon_built_count),
+                    trophies, blueprints);
+    } else {
+      std::snprintf(bld_buf, sizeof(bld_buf), "S:%u E:%u BUILT:%u [INS]",
+                    static_cast<unsigned>(hud_state.dungeon_scrap_parts),
+                    static_cast<unsigned>(hud_state.dungeon_electronics_parts),
+                    static_cast<unsigned>(hud_state.dungeon_built_count));
+    }
     g.fillStyle("rgba(236, 196, 108, 0.96)");
     g.fillText(bld_buf, px + 10.0, py + 38.0, pw - 14.0);
   }

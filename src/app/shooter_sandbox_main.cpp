@@ -2667,6 +2667,10 @@ struct SandboxApp {
                             start_floor);
     dungeon_sys.setResources(28u, 14u);
     (void)shooter::render::buildDungeonFloorArena(dungeon_sys, bvh, &pe_scene);
+    if (const auto* fl = dungeon_sys.currentFloor()) {
+      server.setGravityScale(fl->gravity_scale);
+      client.setGravityScale(fl->gravity_scale);
+    }
     is_dungeon_map = true;
     is_biome_world_map = false;
     dungeon_bvh_dirty = false;
@@ -2696,6 +2700,10 @@ struct SandboxApp {
     if (last_dungeon_tick.floor_changed) {
       const shooter::ArenaGeometrySpec sp =
           shooter::render::buildDungeonFloorArena(dungeon_sys, bvh, &pe_scene);
+      if (const auto* fl = dungeon_sys.currentFloor()) {
+        server.setGravityScale(fl->gravity_scale);
+        client.setGravityScale(fl->gravity_scale);
+      }
       server.setWorldBvh(&bvh);
       spawn_safe_pos = sp.player_spawn_pos;
       if (shooter::CharacterProxyState* ch = findLocalCharacterMut()) {
@@ -2711,6 +2719,80 @@ struct SandboxApp {
     }
 
     pe_scene.syncDungeon(dungeon_sys, sim_time_s);
+    // Sync hero enemies, raid bosses, allied Union Mechs, and non-hero Step-16 sculpted mobs.
+    std::vector<shooter::render::HeroEntityVisualState> d_heroes;
+    for (const auto& en : dungeon_sys.activeEnemies()) {
+      if (!en.alive || !en.is_hero_entity) {
+        continue;
+      }
+      shooter::render::HeroEntityVisualState hv{};
+      hv.entity_id = 20000u + en.enemy_id;
+      hv.kind = en.hero_kind;
+      hv.position = en.position;
+      hv.yaw_rad = en.yaw_rad;
+      hv.scale = (en.hero_kind == shooter::render::HeroEntityKind::RiftLeviathan)
+                     ? 1.22
+                     : (en.is_boss ? 1.15 : 0.96);
+      hv.anim_phase_rad = en.anim_phase_rad;
+      hv.attack_telegraph = en.attack_telegraph;
+      hv.boss_phase = en.boss_phase;
+      hv.alive = en.alive;
+      hv.hit_flash = (en.hit_flash_s > 0.01);
+      d_heroes.push_back(hv);
+    }
+    if (const auto* fl = dungeon_sys.currentFloor()) {
+      for (std::size_t ai = 0; ai < fl->allies.size(); ++ai) {
+        const auto& ally = fl->allies[ai];
+        shooter::render::HeroEntityVisualState hv{};
+        hv.entity_id = 25000u + static_cast<std::uint32_t>(ai);
+        hv.kind = ally.kind;
+        hv.position = ally.position;
+        hv.yaw_rad = ally.yaw_rad;
+        hv.scale = ally.scale;
+        hv.anim_phase_rad = sim_time_s * 1.4 + static_cast<double>(ai) * 1.2;
+        hv.attack_telegraph = 0.12;
+        hv.boss_phase = 1u;
+        hv.alive = true;
+        d_heroes.push_back(hv);
+      }
+    }
+    pe_scene.syncHeroEntities(d_heroes, hud_state.thermal_active, sim_time_s, dt_s);
+    std::vector<shooter::gameplay::MobInstance> d_mobs;
+    for (const auto& en : dungeon_sys.activeEnemies()) {
+      if (!en.alive || en.is_hero_entity) {
+        continue;
+      }
+      shooter::gameplay::MobInstance m{};
+      m.mob_id = 30000u + en.enemy_id;
+      m.kind = en.mob_kind;
+      m.position = en.position;
+      m.home_pos = en.home_pos;
+      m.yaw_rad = en.yaw_rad;
+      m.height_m = (en.mob_kind == shooter::gameplay::MobKind::GravBehemoth)
+                       ? 2.85
+                       : ((en.mob_kind == shooter::gameplay::MobKind::VoltPack) ? 1.10 : 1.85);
+      m.health = en.hp;
+      m.max_health = en.max_hp;
+      m.alive = en.alive;
+      m.anim_phase_rad = en.anim_phase_rad;
+      m.hit_flash_s = en.hit_flash_s;
+      m.cloak_alpha = (en.mob_kind == shooter::gameplay::MobKind::Phantom) ? 0.42 : 1.0;
+      m.boss_phase = en.boss_phase;
+      d_mobs.push_back(m);
+    }
+    mobs_sys.setVisualMobsForRender(std::move(d_mobs));
+    for (const auto& sw_orig : last_dungeon_tick.seismic_wave_origins) {
+      pe_scene.mob_renderer.spawnShockwaveRing(sw_orig, 14.0, 0xe879f9u, 1.25);
+    }
+    pe_scene.syncMobsAndLairs(mobs_sys, hud_state.thermal_active, sim_time_s, dt_s);
+    if (last_dungeon_tick.boss_active) {
+      hud_state.mob_boss_active = true;
+      hud_state.mob_boss_name = last_dungeon_tick.boss_name;
+      hud_state.mob_boss_hp_ratio = last_dungeon_tick.boss_hp_ratio;
+      hud_state.mob_boss_phase = last_dungeon_tick.boss_phase;
+    } else {
+      hud_state.mob_boss_active = false;
+    }
     hud_state.dungeon_hud_active = true;
     hud_state.dungeon_title = dungeon_sys.definition().title;
     if (const auto* fl = dungeon_sys.currentFloor()) {
