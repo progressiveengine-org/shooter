@@ -1074,16 +1074,22 @@ DungeonTickOutput DungeonSystem::step(const DungeonTickInput& input) {
     const double dz = input.player_pos.z - e.position.z;
     const double dist = std::sqrt(dx * dx + dz * dz);
     if (dist > 0.05) {
-      e.yaw_rad = std::atan2(dx, dz);
+      // Sculpted Phase-2 hero GLBs face -Z in local glTF coordinates; rotate to face player.
+      e.yaw_rad = std::atan2(-dx, -dz);
     }
 
-    // Move toward player while respecting placed Barricades!
-    if (dist > 2.4 && dist < 36.0) {
-      const double speed = e.is_boss ? 2.4 : 3.2;
+    // Move toward player while respecting unbridged Chasms/AcidVats, closed Airlocks & Barricades!
+    if (dist > 2.6 && dist < 36.0) {
+      const double speed = e.is_boss ? 2.4 : 2.9;
       const Vec3 prev = e.position;
       Vec3 next{e.position.x + (dx / dist) * speed * dt,
                 e.position.y,
                 e.position.z + (dz / dist) * speed * dt};
+      const bool blocked_by_void =
+          isPointOverVoidHazard(*fl, next) && !isSupportedByTimberBridge(next);
+      const bool blocked_by_door =
+          overlapsClosedAirlock(*fl, next, Vec3{0.6, 1.0, 0.6});
+      const bool inside_room = isPointInsideAnyRoom(*fl, next);
       if (resolveEntityBlockedByBarricade(prev, next, e.is_boss ? 1.1 : 0.6)) {
         // Enemy slams the barricade instead of passing through it!
         Vec3 hit{};
@@ -1094,8 +1100,33 @@ DungeonTickOutput DungeonSystem::step(const DungeonTickInput& input) {
                 &hit, &bar_id)) {
           damageStructure(bar_id, static_cast<float>(22.0 * hz_mult * dt));
         }
-      } else {
+      } else if (inside_room && !blocked_by_void && !blocked_by_door) {
         e.position = next;
+      } else {
+        // Patrol laterally along the chasm/acid rim menacingly rather than crossing open pits!
+        const double sway_x = e.home_pos.x + std::sin(e.anim_phase_rad * 0.35) * 2.2;
+        Vec3 patrol{e.position.x + std::clamp(sway_x - e.position.x, -speed * dt, speed * dt),
+                    e.position.y, e.position.z};
+        if (isPointInsideAnyRoom(*fl, patrol) &&
+            (!isPointOverVoidHazard(*fl, patrol) || isSupportedByTimberBridge(patrol))) {
+          e.position = patrol;
+        }
+      }
+    } else if (!e.is_boss && dist <= 2.6) {
+      e.attack_timer_s -= dt;
+      e.attack_telegraph = std::clamp(1.0 - (e.attack_timer_s / 1.0), 0.0, 1.0);
+      if (e.attack_timer_s <= 0.0) {
+        e.attack_timer_s = 1.6;
+        Vec3 bar_hit{};
+        std::uint32_t bar_id = 0u;
+        if (rayBlockedByBarricade(
+                Vec3{e.position.x, e.position.y + 0.8, e.position.z},
+                Vec3{input.player_pos.x, input.player_pos.y + 0.8, input.player_pos.z},
+                &bar_hit, &bar_id)) {
+          damageStructure(bar_id, 24.0f);
+        } else {
+          out.player_damage += 9.0 * hz_mult;
+        }
       }
     }
 
@@ -1291,7 +1322,7 @@ DungeonDefinition makeStep19ProvingDungeon() {
   // --- FLOOR 1: Granite Adit + Electric Gallery + Chasm + Lift ---
   FloorLayout f1{};
   f1.floor_number = 1u;
-  f1.name = "GRANITE ADIT & ARC GALLERY";
+  f1.name = "GRANITE ADIT";
   f1.subtitle = "Bridge the chasm, ground plasma arcs, and power the service lift";
   f1.primary_theme = DungeonRoomTheme::GraniteAdit;
   f1.floor_y_m = 0.0;
@@ -1393,9 +1424,9 @@ DungeonDefinition makeStep19ProvingDungeon() {
   f1_wave.trigger_radius_m = 14.0;
   f1_wave.spawns = {
       {true, MobKind::Kinetic, render::HeroEntityKind::CorruptedFactoryBot,
-       Vec3{-3.4, 0.0, -7.8}, 0.25, 190.0f, false, "CORRUPTED BOT-1"},
+       Vec3{-3.4, 0.0, -7.8}, kPi, 190.0f, false, "CORRUPTED BOT-1"},
       {false, MobKind::Kinetic, render::HeroEntityKind::CorruptedFactoryBot,
-       Vec3{4.0, 0.0, -12.8}, -0.25, 140.0f, false, "KINETIC STALKER"},
+       Vec3{4.0, 0.0, -12.8}, kPi, 140.0f, false, "KINETIC STALKER"},
   };
   f1.waves.push_back(std::move(f1_wave));
   def.floors.push_back(std::move(f1));
@@ -1403,7 +1434,7 @@ DungeonDefinition makeStep19ProvingDungeon() {
   // --- FLOOR 2: Flooded Acid Vat + -75 C Cryo Pocket + Thin Ice + Extraction ---
   FloorLayout f2{};
   f2.floor_number = 2u;
-  f2.name = "ACID COLLECTOR & -75C CRYO";
+  f2.name = "ACID & CRYO -75C";
   f2.subtitle = "Bridge acid & thin ice, warm squad with Barrel Stove, extract";
   f2.primary_theme = DungeonRoomTheme::CryoPocket;
   f2.floor_y_m = -18.0;
@@ -1478,9 +1509,9 @@ DungeonDefinition makeStep19ProvingDungeon() {
   f2_wave.trigger_radius_m = 16.0;
   f2_wave.spawns = {
       {true, MobKind::Phantom, render::HeroEntityKind::Yeti,
-       Vec3{-3.8, -18.0, -12.5}, 0.25, 260.0f, false, "CRYO YETI"},
+       Vec3{-3.6, -18.0, -12.5}, kPi, 260.0f, false, "CRYO YETI"},
       {true, MobKind::Phantom, render::HeroEntityKind::PolarBear,
-       Vec3{4.2, -18.0, -11.8}, -0.35, 240.0f, false, "ARCTIC BEAR"},
+       Vec3{3.8, -18.0, -11.5}, kPi, 240.0f, false, "ARCTIC BEAR"},
   };
   f2.waves.push_back(std::move(f2_wave));
   def.floors.push_back(std::move(f2));

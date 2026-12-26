@@ -178,7 +178,23 @@ void testTimberBridgeSpansChasmAcidAndThinIce() {
     CHECK(out.thin_ice_damage == 0.0);
   }
 
-  std::printf("[PASS] Test 2: TimberBridge prevents Chasm/Acid/ThinIce damage, updates BVH & corrodes in acid\n");
+  // Verify enemies on the far side of Floor-1 Chasm cannot Jesus-walk across an unbridged pit!
+  {
+    DungeonSystem nav_sys;
+    nav_sys.loadDungeon(makeStep19ProvingDungeon(), DungeonDifficultyTier::Normal, 1u);
+    for (int i = 0; i < 40; ++i) {
+      DungeonTickInput nav_in{};
+      nav_in.player_pos = {0.0, 0.0, 12.0};
+      nav_in.dt_s = 0.25;
+      (void)nav_sys.step(nav_in);
+    }
+    CHECK(!nav_sys.activeEnemies().empty());
+    for (const auto& en : nav_sys.activeEnemies()) {
+      CHECK(en.position.z <= -3.5);
+    }
+  }
+
+  std::printf("[PASS] Test 2: TimberBridge prevents Chasm/Acid/ThinIce damage, updates BVH, blocks unbridged enemy crossing & corrodes in acid\n");
 }
 
 void testGroundingPylonSuppressesElectricArcs() {

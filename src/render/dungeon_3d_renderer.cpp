@@ -883,30 +883,50 @@ void Dungeon3DRenderer::rebuildFloor(
     ++stats_.static_arch_mesh_count;
 
     if (room.has_ceiling_beams) {
-      auto cone_mat = fs::basic({
+      auto hood_mat = makeSurfaceMat(0x232830u, 48.0, "room_lamp_hood_" + std::to_string(room.room_id));
+      auto pipe_mat = makeSurfaceMat(0x4b5560u, 60.0, "room_conduit_pipe_" + std::to_string(room.room_id));
+      auto cone_outer_mat = fs::basic({
           .color = fs::Color(pal.strip_glow_hex),
           .transparent = true,
-          .opacity = 0.085,
+          .opacity = 0.032,
+          .side = fs::Side::Double,
+          .depthWrite = false,
+          .fog = false,
+          .blending = fs::Blending::Additive,
+          .emissive = fs::Color(pal.strip_glow_hex),
+          .emissiveIntensity = 0.65,
+          .name = "room_lamp_cone_outer_" + std::to_string(room.room_id),
+      });
+      auto cone_inner_mat = fs::basic({
+          .color = fs::Color(pal.strip_glow_hex),
+          .transparent = true,
+          .opacity = 0.044,
           .side = fs::Side::Double,
           .depthWrite = false,
           .fog = false,
           .blending = fs::Blending::Additive,
           .emissive = fs::Color(pal.strip_glow_hex),
           .emissiveIntensity = 0.85,
-          .name = "room_lamp_cone_" + std::to_string(room.room_id),
+          .name = "room_lamp_cone_inner_" + std::to_string(room.room_id),
       });
+      // Continuous longitudinal overhead cable trays & steel pipe runs along both chamber shoulders.
       const double span_z = room.half_extents.z * 2.0;
+      addBoxMesh(arch_group_, 0.24, 0.22, span_z - 0.6,
+                 {room.center.x - room.half_extents.x + 0.72, fy + ch - 0.68, room.center.z},
+                 pipe_mat, "room_" + std::to_string(room.room_id) + "_tray_w");
+      addBoxMesh(arch_group_, 0.24, 0.22, span_z - 0.6,
+                 {room.center.x + room.half_extents.x - 0.72, fy + ch - 0.68, room.center.z},
+                 pipe_mat, "room_" + std::to_string(room.room_id) + "_tray_e");
+      stats_.static_arch_mesh_count += 2u;
+
       const int rib_count = std::max(2, static_cast<int>(std::floor(span_z / 5.0)));
       for (int ri = 1; ri < rib_count; ++ri) {
         const double rz = (room.center.z - room.half_extents.z) +
                           span_z * (static_cast<double>(ri) / static_cast<double>(rib_count));
-        // Overhead transverse I-beam flange & longitudinal cable duct.
+        // Overhead transverse I-beam flange & stepped knee-brace haunch gussets.
         addBoxMesh(arch_group_, room.half_extents.x * 2.0 - 0.4, 0.36, 0.40,
                    {room.center.x, fy + ch - 0.18, rz}, trim_mat,
                    "room_" + std::to_string(room.room_id) + "_rib_" + std::to_string(ri));
-        ++stats_.static_arch_mesh_count;
-
-        // Stepped knee-brace haunch gussets on both wall shoulders.
         addBoxMesh(arch_group_, 0.85, 0.45, 0.38,
                    {room.center.x - room.half_extents.x + 0.55, fy + ch - 0.52, rz},
                    trim_mat, "room_" + std::to_string(room.room_id) + "_haunch_w1");
@@ -919,18 +939,26 @@ void Dungeon3DRenderer::rebuildFloor(
         addBoxMesh(arch_group_, 0.45, 0.95, 0.36,
                    {room.center.x + room.half_extents.x - 0.34, fy + ch - 0.92, rz},
                    trim_mat, "room_" + std::to_string(room.room_id) + "_haunch_e2");
-        stats_.static_arch_mesh_count += 4u;
+        stats_.static_arch_mesh_count += 5u;
 
-        // Emissive overhead bunker lamp tube + soft additive volumetric shaft (ZERO fs::Light!).
-        addBoxMesh(arch_group_, std::min(4.2, room.half_extents.x * 0.74), 0.12, 0.22,
-                   {room.center.x, fy + ch - 0.40, rz}, strip_mat,
+        // Industrial steel luminaire shade + emissive tube + silky dual-cone light shaft (ZERO fs::Light!).
+        const double lamp_w = std::min(4.0, room.half_extents.x * 0.70);
+        addBoxMesh(arch_group_, lamp_w + 0.24, 0.18, 0.34,
+                   {room.center.x, fy + ch - 0.32, rz}, hood_mat,
+                   "room_" + std::to_string(room.room_id) + "_hood_" + std::to_string(ri));
+        addBoxMesh(arch_group_, lamp_w, 0.08, 0.18,
+                   {room.center.x, fy + ch - 0.44, rz}, strip_mat,
                    "room_" + std::to_string(room.room_id) + "_lamp_" + std::to_string(ri));
-        auto shaft = fs::make<fs::Mesh>(
-            fs::cylinderGeometry(0.55, 2.35, std::max(2.0, ch - 0.8), 10, 1, true), cone_mat);
-        shaft->position.set(room.center.x, fy + ch * 0.5 - 0.2, rz);
-        shaft->name = "room_" + std::to_string(room.room_id) + "_shaft_" + std::to_string(ri);
-        arch_group_->add(shaft);
-        stats_.static_arch_mesh_count += 2u;
+        const double cone_h = std::max(1.8, ch - 1.6);
+        auto shaft_outer = fs::make<fs::Mesh>(
+            fs::cylinderGeometry(0.42, 2.55, cone_h, 18, 1, true), cone_outer_mat);
+        shaft_outer->position.set(room.center.x, fy + ch - 0.48 - cone_h * 0.5, rz);
+        arch_group_->add(shaft_outer);
+        auto shaft_inner = fs::make<fs::Mesh>(
+            fs::cylinderGeometry(0.24, 1.35, cone_h * 0.82, 16, 1, true), cone_inner_mat);
+        shaft_inner->position.set(room.center.x, fy + ch - 0.48 - cone_h * 0.41, rz);
+        arch_group_->add(shaft_inner);
+        stats_.static_arch_mesh_count += 4u;
       }
     }
 
@@ -1050,7 +1078,7 @@ void Dungeon3DRenderer::rebuildFloor(
     hv.base_y = fy;
 
     if (hz.kind == gameplay::DungeonHazardKind::Chasm) {
-      // Deep rocky abyss walls + safety curb lips + deep glow mist plane.
+      // Deep rocky abyss walls + safety curb lips + bridge-anchor stanchions + abyssal mist.
       addBoxMesh(arch_group_, wx, 4.6, 0.32,
                  {hz.center.x, fy - 2.3, hz.center.z - hz.half_extents.z}, abyss_wall_mat, "chasm_n");
       addBoxMesh(arch_group_, wx, 4.6, 0.32,
@@ -1059,12 +1087,24 @@ void Dungeon3DRenderer::rebuildFloor(
                  {hz.center.x, fy + 0.07, hz.center.z - hz.half_extents.z - 0.14}, caution_mat, "chasm_curb_n");
       addBoxMesh(arch_group_, wx, 0.14, 0.24,
                  {hz.center.x, fy + 0.07, hz.center.z + hz.half_extents.z + 0.14}, caution_mat, "chasm_curb_s");
+      // Twin safety handrail bollards flanking a clean 3.4m central TimberBridge anchor slot!
+      for (int side_z : {-1, 1}) {
+        const double rz = hz.center.z + static_cast<double>(side_z) * (hz.half_extents.z + 0.26);
+        for (double bx : {-4.2, -1.9, 1.9, 4.2}) {
+          addBoxMesh(arch_group_, 0.14, 0.92, 0.14, {hz.center.x + bx, fy + 0.46, rz},
+                     caution_mat, "chasm_bollard");
+        }
+        addBoxMesh(arch_group_, 2.4, 0.08, 0.08, {hz.center.x - 3.05, fy + 0.86, rz},
+                   abyss_wall_mat, "chasm_rail_l");
+        addBoxMesh(arch_group_, 2.4, 0.08, 0.08, {hz.center.x + 3.05, fy + 0.86, rz},
+                   abyss_wall_mat, "chasm_rail_r");
+      }
       hv.surface_mat = makeEmissiveMat(0x1e293bu, 0.85, "chasm_mist", true, 0.68);
       hv.surface_mesh = addBoxMesh(arch_group_, wx - 0.1, 0.12, wz - 0.1,
                                    {hz.center.x, fy - 3.6, hz.center.z}, hv.surface_mat, "chasm_abyss_floor");
-      stats_.static_arch_mesh_count += 5u;
+      stats_.static_arch_mesh_count += 17u;
     } else if (hz.kind == gameplay::DungeonHazardKind::AcidVat) {
-      // Recessed containment trough + bubbling glowing toxic green acid surface.
+      // Recessed containment trough + safety bollards + bubbling toxic lime acid + vapor haze.
       addBoxMesh(arch_group_, wx, 1.0, 0.24,
                  {hz.center.x, fy - 0.5, hz.center.z - hz.half_extents.z}, abyss_wall_mat, "acid_wall_n");
       addBoxMesh(arch_group_, wx, 1.0, 0.24,
@@ -1073,15 +1113,22 @@ void Dungeon3DRenderer::rebuildFloor(
                  {hz.center.x, fy + 0.06, hz.center.z - hz.half_extents.z - 0.12}, caution_mat, "acid_curb_n");
       addBoxMesh(arch_group_, wx, 0.12, 0.22,
                  {hz.center.x, fy + 0.06, hz.center.z + hz.half_extents.z + 0.12}, caution_mat, "acid_curb_s");
+      for (int side_z : {-1, 1}) {
+        const double rz = hz.center.z + static_cast<double>(side_z) * (hz.half_extents.z + 0.24);
+        for (double bx : {-4.0, -1.8, 1.8, 4.0}) {
+          addBoxMesh(arch_group_, 0.12, 0.88, 0.12, {hz.center.x + bx, fy + 0.44, rz},
+                     caution_mat, "acid_bollard");
+        }
+      }
       // Bubbling toxic lime surface + translucent drifting corrosive vapor blanket.
       hv.surface_mat = makeEmissiveMat(0x4ade80u, 1.45, "acid_surface", true, 0.86);
       hv.surface_mesh = addBoxMesh(arch_group_, wx - 0.12, 0.14, wz - 0.12,
                                    {hz.center.x, fy - 0.52, hz.center.z}, hv.surface_mat, "acid_pool_fluid");
-      auto vapor_mat = makeEmissiveMat(0x84cc16u, 0.90, "acid_vapor", true, 0.16);
-      addBoxMesh(arch_group_, wx - 0.3, 0.48, wz - 0.3,
-                 {hz.center.x, fy - 0.14, hz.center.z}, vapor_mat, "acid_toxic_haze");
+      auto vapor_mat = makeEmissiveMat(0x84cc16u, 0.90, "acid_vapor", true, 0.14);
+      addBoxMesh(arch_group_, wx - 0.3, 0.42, wz - 0.3,
+                 {hz.center.x, fy - 0.16, hz.center.z}, vapor_mat, "acid_toxic_haze");
       hv.base_y = fy - 0.52;
-      stats_.static_arch_mesh_count += 6u;
+      stats_.static_arch_mesh_count += 14u;
     } else if (hz.kind == gameplay::DungeonHazardKind::ElectricArc) {
       // Overhead twin Tesla emitter pylons + glowing cyan floor arc grate.
       auto steel_mat = makeSurfaceMat(0x4b5563u, 64.0, "arc_emitter_steel");
@@ -1715,18 +1762,27 @@ void Dungeon3DRenderer::sync(const gameplay::DungeonSystem& sys,
         ghost_ring_mat_->opacity = pulse * 0.72;
       }
       if (ghost_body_mesh_) {
-        ghost_body_mesh_->scale.set(spec.half_extents.x * 2.0,
-                                    spec.half_extents.y * 2.0,
-                                    spec.half_extents.z * 2.0);
-        ghost_body_mesh_->position.set(0.0, spec.half_extents.y, 0.0);
+        if (ghost.kind == gameplay::BuildableKind::BarrelStove) {
+          ghost_body_mesh_->scale.set(0.82, 0.96, 0.82);
+          ghost_body_mesh_->position.set(0.0, 0.48, 0.0);
+        } else {
+          ghost_body_mesh_->scale.set(spec.half_extents.x * 2.0,
+                                      spec.half_extents.y * 2.0,
+                                      spec.half_extents.z * 2.0);
+          ghost_body_mesh_->position.set(0.0, spec.half_extents.y, 0.0);
+        }
       }
       if (ghost_top_mesh_) {
-        const bool tall_mast = (ghost.kind == gameplay::BuildableKind::GroundingPylon ||
-                                ghost.kind == gameplay::BuildableKind::BaunameshRelay);
-        ghost_top_mesh_->visible = tall_mast;
-        if (tall_mast) {
-          ghost_top_mesh_->scale.set(1.0, spec.half_extents.y * 1.8, 1.0);
-          ghost_top_mesh_->position.set(0.0, spec.half_extents.y * 1.1, 0.0);
+        const bool show_mast = (ghost.kind == gameplay::BuildableKind::GroundingPylon ||
+                                ghost.kind == gameplay::BuildableKind::BaunameshRelay ||
+                                ghost.kind == gameplay::BuildableKind::BarrelStove);
+        ghost_top_mesh_->visible = show_mast;
+        if (ghost.kind == gameplay::BuildableKind::BarrelStove) {
+          ghost_top_mesh_->scale.set(0.45, 1.35, 0.45);
+          ghost_top_mesh_->position.set(0.0, 1.45, -0.14);
+        } else if (show_mast) {
+          ghost_top_mesh_->scale.set(0.75, spec.half_extents.y * 1.9, 0.75);
+          ghost_top_mesh_->position.set(0.0, spec.half_extents.y * 1.15, 0.0);
         }
       }
       if (ghost_radius_ring_) {

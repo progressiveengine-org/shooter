@@ -1250,28 +1250,32 @@ struct WebShooterApp {
     loadWalletPersistence();
 
     crate_registry.clear();
-    {
-      shooter::gameplay::LootItem a{};
-      a.item_id = 1; a.kind = shooter::gameplay::LootItemKind::AmmoBox; a.subtype = 1;
-      a.quantity = 60; a.value_credits = 60; a.label = "5.56 AMMO BOX";
-      shooter::gameplay::LootItem b{};
-      b.item_id = 2; b.kind = shooter::gameplay::LootItemKind::Medkit; b.subtype = 0;
-      b.quantity = 1; b.value_credits = 200; b.label = "FIELD MEDKIT";
-      (void)crate_registry.addCrate("SAFE CAMP CRATE",
-                                    spawn_pos + shooter::Vec3{3.2, 0.0, 2.4},
-                                    {a, b});
-    }
-    {
-      shooter::gameplay::LootItem a{};
-      a.item_id = 3; a.kind = shooter::gameplay::LootItemKind::ArmorPlate; a.subtype = 0;
-      a.quantity = 1; a.value_credits = 150; a.label = "ARMOR PLATE";
-      shooter::gameplay::LootItem b{};
-      b.item_id = 4; b.kind = shooter::gameplay::LootItemKind::Attachment;
-      b.subtype = static_cast<std::uint16_t>(shooter::gameplay::AttachmentKind::Suppressor);
-      b.quantity = 1; b.value_credits = 500; b.label = "SUPPRESSOR";
-      (void)crate_registry.addCrate("RANGE SUPPLY CRATE",
-                                    spawn_pos + shooter::Vec3{-6.5, 0.0, -12.0},
-                                    {a, b});
+    if (!is_dungeon_map) {
+      const std::string target = "SAFE CAMP CRATE";
+      (void)target;
+      {
+        shooter::gameplay::LootItem a{};
+        a.item_id = 1; a.kind = shooter::gameplay::LootItemKind::AmmoBox; a.subtype = 1;
+        a.quantity = 60; a.value_credits = 60; a.label = "5.56 AMMO BOX";
+        shooter::gameplay::LootItem b{};
+        b.item_id = 2; b.kind = shooter::gameplay::LootItemKind::Medkit; b.subtype = 0;
+        b.quantity = 1; b.value_credits = 200; b.label = "FIELD MEDKIT";
+        (void)crate_registry.addCrate("SAFE CAMP CRATE",
+                                      spawn_pos + shooter::Vec3{3.2, 0.0, 2.4},
+                                      {a, b});
+      }
+      {
+        shooter::gameplay::LootItem a{};
+        a.item_id = 3; a.kind = shooter::gameplay::LootItemKind::ArmorPlate; a.subtype = 0;
+        a.quantity = 1; a.value_credits = 150; a.label = "ARMOR PLATE";
+        shooter::gameplay::LootItem b{};
+        b.item_id = 4; b.kind = shooter::gameplay::LootItemKind::Attachment;
+        b.subtype = static_cast<std::uint16_t>(shooter::gameplay::AttachmentKind::Suppressor);
+        b.quantity = 1; b.value_credits = 500; b.label = "SUPPRESSOR";
+        (void)crate_registry.addCrate("RANGE SUPPLY CRATE",
+                                      spawn_pos + shooter::Vec3{-6.5, 0.0, -12.0},
+                                      {a, b});
+      }
     }
     if (!extra_crates.empty()) {
       for (std::size_t i = 0; i < extra_crates.size() && i < 2u; ++i) {
@@ -4889,6 +4893,11 @@ struct WebShooterApp {
     is_biome_world_map = false;
     is_parkhaus_map = false;
     is_baunatal_map = false;
+    alife.clear();
+    alife_initialized = false;
+    alife_enabled = false;
+    npc_registry.clear();
+    director.clear();
     dungeon_bvh_dirty = false;
     dungeon_last_floor_num = dungeon_sys.currentFloorNumber();
     dungeon_last_built_count = dungeon_sys.builtStructures().size();
@@ -9107,6 +9116,12 @@ struct WebShooterApp {
 
   void initALife(const shooter::ArenaGeometrySpec& spec) {
     alife.clear();
+    if (is_dungeon_map) {
+      // Subterranean dungeons run their own EncounterWaves; keep outdoor A-Life raiders out.
+      alife_initialized = false;
+      alife_enabled = false;
+      return;
+    }
     const std::uint32_t n_south = alife.addNode(
         "arena_south", {0.0, 0.0, 12.0}, 10.0, shooter::ai::FactionId::Neutral);
     const std::uint32_t n_west = alife.addNode(
@@ -10524,7 +10539,7 @@ struct WebShooterApp {
       }
     }
 
-    if (alife_initialized && alife_enabled) {
+    if (!is_dungeon_map && alife_initialized && alife_enabled) {
       alife.step(shooter::kFixedDt,
                  client.localPredictedState().position,
                  &server,
@@ -12534,7 +12549,9 @@ struct WebShooterApp {
     g.fillStyle(hud_state.in_safe_zone ? "rgba(138, 244, 184, 0.99)"
                                        : "rgba(220, 230, 212, 0.95)");
     const std::string banner_txt =
-        hud_state.time_of_day_label +
+        (hud_state.dungeon_hud_active
+             ? ("SUBTERRANEAN | " + hud_state.dungeon_floor_label)
+             : hud_state.time_of_day_label) +
         (hud_state.flashlight_on ? " | LIGHT" : "") +
         (hud_state.nvg_enabled ? " | NVG" : "") +
         (hud_state.laser_enabled ? " | LASER" : "") +
