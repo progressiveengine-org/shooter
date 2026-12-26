@@ -477,7 +477,11 @@ void buildTungstenBeltArenaCover(const std::shared_ptr<fs::Group>& parent,
     col->position.set(0.0, 3.2, 0.0);
     col->rotation.x = 0.14;  // Tilted inward like the fractured equatorial containment shell!
     rib->add(col);
-    addBoxMesh(rib, 0.24, 5.0, 1.44, {0.0, 2.9, 0.0}, plasma_fissure_mat, "monolith_glow_seam");
+    auto seam = fs::make<fs::Mesh>(fs::boxGeometry(0.18, 4.8, 0.08), plasma_fissure_mat);
+    seam->name = "monolith_glow_seam";
+    seam->position.set(0.0, 2.9, -0.71);
+    seam->rotation.x = 0.14;
+    rib->add(seam);
     parent->add(rib);
     mesh_count += 2u;
   }
@@ -521,32 +525,28 @@ void buildTungstenBeltArenaCover(const std::shared_ptr<fs::Group>& parent,
   rift_col->position.set(room.center.x, floor_y + 3.9, room.center.z - 2.0);
   parent->add(rift_col);
 
-  // Dual volumetric amber floodlight cones + glowing headlight lenses from the twin allied Union Mechs!
+  // Dual volumetric amber floodlight cones anchored cleanly to the twin allied Union Mechs!
   auto mech_beam_mat = fs::basic({
       .color = fs::Color(0xfbbf24),
       .transparent = true,
-      .opacity = 0.044,
+      .opacity = 0.052,
       .side = fs::Side::Double,
       .depthWrite = false,
       .fog = false,
       .blending = fs::Blending::Additive,
       .emissive = fs::Color(0xfbbf24),
-      .emissiveIntensity = 0.88,
+      .emissiveIntensity = 0.92,
       .name = "union_mech_flood_beam_mat",
   });
-  auto mech_lamp_mat = makeEmissiveMat(0xfde68au, 1.85, "union_mech_flood_lens");
   for (int sx : {-1, 1}) {
     auto beam_g = fs::make<fs::Group>();
     beam_g->name = sx < 0 ? "union_mech_beam_w" : "union_mech_beam_e";
-    beam_g->position.set(room.center.x + static_cast<double>(sx) * 3.8, floor_y + 2.8, room.center.z + 6.4);
-    beam_g->rotation.y = static_cast<double>(sx) * 0.40;
-    auto cone = fs::make<fs::Mesh>(fs::cylinderGeometry(0.28, 2.35, 13.6, 16, 1, true), mech_beam_mat);
-    cone->rotation.x = kHalfPi + 0.06;
+    beam_g->position.set(room.center.x + static_cast<double>(sx) * 3.2, floor_y + 2.4, room.center.z + 7.3);
+    beam_g->rotation.y = static_cast<double>(sx) * 0.415;
+    auto cone = fs::make<fs::Mesh>(fs::cylinderGeometry(0.24, 2.15, 14.2, 16, 1, true), mech_beam_mat);
+    cone->rotation.x = kHalfPi + 0.055;
     beam_g->add(cone);
     parent->add(beam_g);
-    auto lens = fs::make<fs::Mesh>(fs::sphereGeometry(0.18, 10, 8), mech_lamp_mat);
-    lens->position.set(room.center.x + static_cast<double>(sx) * 6.4, floor_y + 2.85, room.center.z + 13.8);
-    parent->add(lens);
   }
   // Twin Phase-2 Plasma Conduit Pylon Towers flanking the Tungsten Belt Ring (visible cues for GroundingPylons).
   auto copper_mat = makeSurfaceMat(0xc87533u, 90.0, "arena_conduit_copper");
@@ -571,7 +571,7 @@ void buildTungstenBeltArenaCover(const std::shared_ptr<fs::Group>& parent,
     parent->add(orb);
     mesh_count += 5u;
   }
-  mesh_count += 6u;
+  mesh_count += 4u;
 }
 
 #endif  // SH_HAS_PROGRESSIVE_ENGINE
