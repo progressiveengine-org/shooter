@@ -166,6 +166,8 @@ class Dungeon3DRenderer {
   std::shared_ptr<fs::Mesh> ghost_radius_ring_;
   std::shared_ptr<fs::Material> ghost_mat_;
   std::shared_ptr<fs::Material> ghost_ring_mat_;
+  std::shared_ptr<fs::Mesh> boss_telegraph_ring_;
+  std::shared_ptr<fs::Material> boss_telegraph_mat_;
   std::shared_ptr<fs::LineSegments> arc_lines_;
 
   std::uint32_t built_floor_number_ = 0;

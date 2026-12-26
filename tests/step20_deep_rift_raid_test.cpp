@@ -320,13 +320,23 @@ void testFullFiveFloorVerticalProgression() {
     CHECK(f5->allies.size() == 2u);
     CHECK(f5->allies[0].kind == HeroEntityKind::UnionMech);
 
-    // Trigger RIFT-LEVIATHAN wave at breach entry.
+    // Trigger RIFT-LEVIATHAN wave at breach entry and verify breach staging safety leash:
+    // standing idle at spawn for 40 ticks must never be spawn-camped by boss or escorts!
     DungeonTickInput in{};
-    in.player_pos = {0.0, -96.0, 22.0};
+    in.player_pos = f5->spawn_pos;
     in.dt_s = 0.25;
     const DungeonTickOutput enter_f5 = sys.step(in);
     CHECK(enter_f5.boss_active && enter_f5.boss_name == "RIFT-LEVIATHAN");
     CHECK(enter_f5.boss_phase == 1u);
+    for (int i = 0; i < 40; ++i) {
+      const DungeonTickOutput idle = sys.step(in);
+      CHECK(idle.player_damage == 0.0);
+    }
+    for (const auto& en : sys.activeEnemies()) {
+      const double dx = en.position.x - f5->spawn_pos.x;
+      const double dz = en.position.z - f5->spawn_pos.z;
+      CHECK(std::hypot(dx, dz) >= 6.0);
+    }
 
     // Place a tactical Barricade inside the Tungsten Arena to verify Phase-2 seismic cover shatter!
     std::string why;

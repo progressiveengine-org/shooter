@@ -481,6 +481,28 @@ void buildTungstenBeltArenaCover(const std::shared_ptr<fs::Group>& parent,
     parent->add(rib);
     mesh_count += 2u;
   }
+
+  // 4) Iconic overhead Shattered Equatorial Containment Archway & glowing Rift Conduit Halo
+  //    framing RIFT-LEVIATHAN high in the 11 m vault (zero dynamic fs::Light).
+  for (int sx : {-1, 1}) {
+    auto cant = fs::make<fs::Mesh>(fs::boxGeometry(9.6, 1.05, 1.55), char_mat);
+    cant->name = sx < 0 ? "tungsten_arch_wing_w" : "tungsten_arch_wing_e";
+    cant->position.set(room.center.x + static_cast<double>(sx) * 7.8, floor_y + 8.3, room.center.z - 2.0);
+    cant->rotation.z = static_cast<double>(sx) * -0.26;
+    parent->add(cant);
+    auto trim = fs::make<fs::Mesh>(fs::boxGeometry(8.8, 0.18, 1.66), slag_mat);
+    trim->position.set(room.center.x + static_cast<double>(sx) * 7.6, floor_y + 7.75, room.center.z - 2.0);
+    trim->rotation.z = static_cast<double>(sx) * -0.26;
+    parent->add(trim);
+    mesh_count += 2u;
+  }
+  auto halo_geo = fs::torusGeometry(4.6, 0.14, 10, 44);
+  halo_geo->rotateX(kHalfPi);
+  auto halo = fs::make<fs::Mesh>(halo_geo, cyan_vent_mat);
+  halo->name = "tungsten_rift_conduit_halo";
+  halo->position.set(room.center.x, floor_y + 7.9, room.center.z - 2.0);
+  parent->add(halo);
+  ++mesh_count;
 }
 
 #endif  // SH_HAS_PROGRESSIVE_ENGINE
@@ -770,6 +792,26 @@ void Dungeon3DRenderer::init(const std::shared_ptr<fs::Scene>& scene) {
   ghost_group_->visible = false;
   root_->add(ghost_group_);
 
+  // Boss attack telegraph ground warning ring (zero dynamic fs::Light).
+  boss_telegraph_mat_ = fs::basic({
+      .color = fs::Color(0xe879f9),
+      .transparent = true,
+      .opacity = 0.72,
+      .side = fs::Side::Double,
+      .depthWrite = false,
+      .fog = false,
+      .blending = fs::Blending::Additive,
+      .emissive = fs::Color(0xe879f9),
+      .emissiveIntensity = 1.65,
+      .name = "dungeon_boss_telegraph_ring_mat",
+  });
+  auto tel_geo = fs::torusGeometry(1.0, 0.075, 8, 40);
+  tel_geo->rotateX(kHalfPi);
+  boss_telegraph_ring_ = fs::make<fs::Mesh>(tel_geo, boss_telegraph_mat_);
+  boss_telegraph_ring_->name = "dungeon_boss_telegraph_ring";
+  boss_telegraph_ring_->visible = false;
+  root_->add(boss_telegraph_ring_);
+
   // Pooled dynamic LineSegments for jagged electric corridor & grounding-pylon arcs.
   auto arc_geo = fs::make<fs::BufferGeometry>();
   auto pos_attr = fs::attr(std::vector<float>{}, 3);
@@ -820,6 +862,8 @@ void Dungeon3DRenderer::clear() {
   ghost_radius_ring_.reset();
   ghost_mat_.reset();
   ghost_ring_mat_.reset();
+  boss_telegraph_ring_.reset();
+  boss_telegraph_mat_.reset();
   arc_lines_.reset();
   scene_.reset();
 }
@@ -2035,7 +2079,32 @@ void Dungeon3DRenderer::sync(const gameplay::DungeonSystem& sys,
     }
   }
 
-  // 8) Sync all 5 placed physical structures & jagged electric arcs.
+  // 8) Sync boss attack telegraph warning ring (pulses amber -> magenta -> crimson by phase).
+  if (boss_telegraph_ring_ && boss_telegraph_mat_) {
+    bool show_ring = false;
+    for (const auto& en : sys.activeEnemies()) {
+      if (!en.alive || !en.is_boss) {
+        continue;
+      }
+      if (en.attack_telegraph > 0.22) {
+        show_ring = true;
+        const double t = std::clamp((en.attack_telegraph - 0.22) / 0.78, 0.0, 1.0);
+        const double radius = 2.4 + 3.4 * t;
+        const std::uint32_t hex =
+            (en.boss_phase >= 3u) ? 0xff3b30u : ((en.boss_phase == 2u) ? 0xe879f9u : 0xf59e0bu);
+        boss_telegraph_ring_->position.set(en.position.x, en.position.y + 0.14, en.position.z);
+        boss_telegraph_ring_->scale.set(radius, 1.0, radius);
+        boss_telegraph_ring_->rotation.y = elapsed_s * (1.8 + static_cast<double>(en.boss_phase) * 0.9);
+        boss_telegraph_mat_->color.setHex(hex);
+        boss_telegraph_mat_->emissive.setHex(hex);
+        boss_telegraph_mat_->opacity = 0.28 + 0.56 * t;
+        break;
+      }
+    }
+    boss_telegraph_ring_->visible = show_ring;
+  }
+
+  // 9) Sync all 5 placed physical structures & jagged electric arcs.
   syncBuiltStructures(sys, prop_lib, elapsed_s);
   syncElectricArcs(sys, elapsed_s);
   stats_.dynamic_light_count = countLightsUnderRoot();

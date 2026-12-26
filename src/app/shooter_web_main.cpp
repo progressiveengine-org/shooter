@@ -5064,6 +5064,16 @@ struct WebShooterApp {
         wallet_credits += hit.credits_awarded;
         saveWalletPersistence();
       }
+      if (hit.boss_phase_changed) {
+        pushRaidBanner("[BOSS] PHASE " + std::to_string(hit.new_boss_phase) +
+                           " ENGAGED - ADAPT TACTICAL BUILDS!",
+                       4.5);
+      }
+      if (!hit.trophy_dropped.empty()) {
+        pushRaidBanner("[RAID TROPHY] " + hit.trophy_dropped +
+                           " - EXTRACTION LIFT UNLOCKED!",
+                       6.0);
+      }
       if (!hit.message.empty()) {
         hud_state.pushKillFeed(hit.message);
       }
@@ -5257,6 +5267,11 @@ struct WebShooterApp {
       hud_el.setAttribute(
           "data-dungeon-boss-phase",
           last_dungeon_tick.boss_active ? std::to_string(last_dungeon_tick.boss_phase) : "0");
+      const std::size_t ally_cnt =
+          (dungeon_sys.currentFloor() != nullptr) ? dungeon_sys.currentFloor()->allies.size() : 0u;
+      hud_el.setAttribute("data-dungeon-allies", std::to_string(ally_cnt));
+      hud_el.setAttribute("data-dungeon-trophies",
+                          std::to_string(dungeon_sys.raidTrophies().size()));
     }
     hud_state.dungeon_difficulty_label =
         shooter::gameplay::dungeonDifficultyName(dungeon_sys.difficultyTier());

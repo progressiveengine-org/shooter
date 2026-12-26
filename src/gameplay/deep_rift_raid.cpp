@@ -401,7 +401,7 @@ DungeonDefinition makeWaldauDeepRiftRaidDungeon() {
     f4.radar_jammed_by_depth = true;
     f4.fog_color_hex = 0x102535u;
     f4.fog_density = 0.017;
-    f4.spawn_pos = Vec3{0.0, -68.0, 15.5};
+    f4.spawn_pos = Vec3{0.0, -68.0, 16.5};
     f4.spawn_yaw_rad = 0.0;
 
     RoomNode r401{};

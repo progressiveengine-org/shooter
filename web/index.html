@@ -1541,8 +1541,19 @@
     (function bootRuntime() {
       const statusEl = document.getElementById('boot-status');
       function loadWasm() {
-        const s = document.createElement('script');
         const vParam = new URLSearchParams(window.location.search).get('v');
+        if (vParam) {
+          window.Module = window.Module || {};
+          const prevLocate = window.Module.locateFile;
+          window.Module.locateFile = function (path, prefix) {
+            const base = prevLocate ? prevLocate(path, prefix) : (prefix + path);
+            if (base.indexOf('?') === -1 && (path.endsWith('.wasm') || path.endsWith('.js'))) {
+              return base + '?v=' + encodeURIComponent(vParam);
+            }
+            return base;
+          };
+        }
+        const s = document.createElement('script');
         s.src = vParam ? ('shooter_web.js?v=' + encodeURIComponent(vParam)) : 'shooter_web.js';
         document.body.appendChild(s);
       }
