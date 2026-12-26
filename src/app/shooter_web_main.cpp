@@ -8775,6 +8775,36 @@ struct WebShooterApp {
         ev.preventDefault();
         return;
       }
+      // Step 19: allow clicking directly on the 5 Tactical Build Bar chips.
+      if (is_dungeon_map && hud_state.dungeon_build_mode && ev.button == 0) {
+        const double fw = static_cast<double>(hud_css_w);
+        const double fh = static_cast<double>(hud_css_h);
+        const double bw = std::min(fw - 28.0, 540.0);
+        const double bx = fw * 0.5 - bw * 0.5;
+        const double chat_clearance = (hud_css_w < 980) ? 242.0 : 178.0;
+        const double by = std::max(80.0, fh - chat_clearance);
+        const double cy = by + 24.0;
+        const double pad = 10.0;
+        const double gap = 5.0;
+        const double cw = (bw - pad * 2.0 - gap * 4.0) / 5.0;
+        const double mx = static_cast<double>(ev.clientX);
+        const double my = static_cast<double>(ev.clientY);
+        if (my >= cy && my <= cy + 22.0 && mx >= bx + pad && mx <= bx + bw - pad) {
+          for (int i = 0; i < 5; ++i) {
+            const double rx = bx + pad + static_cast<double>(i) * (cw + gap);
+            if (mx >= rx && mx <= rx + cw) {
+              dungeon_sys.selectBuildable(static_cast<shooter::gameplay::BuildableKind>(i));
+              (void)dungeon_sys.updateGhostPreview(
+                  currentLocalPlayerPos(), static_cast<double>(yaw_rad), 4.4);
+              const auto& sp = shooter::gameplay::buildableSpec(dungeon_sys.selectedBuildable());
+              hud_state.pushKillFeed(std::string("[BUILD] SELECTED: ") + sp.display_name);
+              playSfxTone("ui_click");
+              ev.preventDefault();
+              return;
+            }
+          }
+        }
+      }
       // Step 13: a replay session only captures the mouse (FreeCam look) and the
       // Commo-Rose closes on any click, so neither leaks a shot into the raid.
       if (replay_open) {

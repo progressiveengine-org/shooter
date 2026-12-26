@@ -214,23 +214,23 @@ struct ThemePalette {
 [[nodiscard]] ThemePalette paletteForTheme(gameplay::DungeonRoomTheme theme) noexcept {
   switch (theme) {
     case gameplay::DungeonRoomTheme::GraniteAdit:
-      return {0x44494fu, 0x33383eu, 0x5d646du, 0x202429u, 0xf6c367u, 16.0};
+      return {0x545b64u, 0x3b4148u, 0x646c76u, 0x22272du, 0xf6c367u, 18.0};
     case gameplay::DungeonRoomTheme::VitrifiedGallery:
-      return {0x2b2833u, 0x231e2cu, 0x624d78u, 0x18151fu, 0x38bdf8u, 62.0};
+      return {0x353140u, 0x292434u, 0x6b5684u, 0x1a1722u, 0x38bdf8u, 64.0};
     case gameplay::DungeonRoomTheme::AcidCollector:
-      return {0x353e35u, 0x28322au, 0x4d5d4eu, 0x1a221cu, 0x84cc16u, 24.0};
+      return {0x445045u, 0x303b32u, 0x566858u, 0x1c251eu, 0x84cc16u, 26.0};
     case gameplay::DungeonRoomTheme::CryoPocket:
-      return {0x6b8aa1u, 0x47657cu, 0x94bfd9u, 0x283e52u, 0x7dd3fcu, 75.0};
+      return {0x7c9eb6u, 0x53738cu, 0xa2cce6u, 0x2b4257u, 0x7dd3fcu, 78.0};
     case gameplay::DungeonRoomTheme::TungstenArena:
-      return {0x2a2d34u, 0x202229u, 0x7c5338u, 0x15171du, 0xe879f9u, 52.0};
+      return {0x353942u, 0x252830u, 0x855a3du, 0x171a21u, 0xe879f9u, 56.0};
     case gameplay::DungeonRoomTheme::IndustrialSubstation:
-      return {0x3f454cu, 0x343a42u, 0x6e5c3cu, 0x1f242au, 0xfbbf24u, 28.0};
+      return {0x4c535bu, 0x3a414au, 0x786544u, 0x21272eu, 0xfbbf24u, 30.0};
     case gameplay::DungeonRoomTheme::PipeMaze:
-      return {0x373f45u, 0x2b3339u, 0x5e4d3eu, 0x1c2227u, 0x34d399u, 32.0};
+      return {0x424b52u, 0x313a41u, 0x665445u, 0x1e252bu, 0x34d399u, 34.0};
     case gameplay::DungeonRoomTheme::CryoVault:
-      return {0x7b9fb8u, 0x4e708au, 0xb8dcf0u, 0x2c475eu, 0x38bdf8u, 85.0};
+      return {0x88adc6u, 0x587c96u, 0xc2e4f8u, 0x2f4b63u, 0x38bdf8u, 88.0};
     case gameplay::DungeonRoomTheme::SafeRoom:
-      return {0x4a4c44u, 0x3c4039u, 0x7a6c4du, 0x262924u, 0x4ade80u, 22.0};
+      return {0x575950u, 0x434840u, 0x827354u, 0x282c26u, 0x4ade80u, 24.0};
   }
   return {};
 }
@@ -282,8 +282,8 @@ struct ThemePalette {
                                                    bool cast_shadow = false) {
   auto geo = fs::boxGeometry(std::max(0.02, w), std::max(0.02, h), std::max(0.02, d));
   if (auto uv = geo->uv()) {
-    const double su = std::max(1.0, std::round((w + d) / 6.0));
-    const double sv = std::max(1.0, std::round((h + d) / 5.0));
+    const double su = std::max(1.0, std::round(std::max(w, d) / 3.2));
+    const double sv = std::max(1.0, std::round(std::max(h, std::min(w, d)) / 2.6));
     for (std::size_t k = 0; k < uv->count(); ++k) {
       uv->setXY(k, uv->getX(k) * su, uv->getY(k) * sv);
     }
@@ -857,8 +857,10 @@ void Dungeon3DRenderer::rebuildFloor(
     auto strip_mat = makeEmissiveMat(pal.strip_glow_hex, 1.35,
                                      "room_strip_glow_" + std::to_string(room.room_id));
 
-    // Walkable floor deck slabs (carved cleanly around chasms / acid vats / thin ice).
+    // Walkable floor deck slabs + bolted center walkway & floor expansion joints.
     const auto slabs = computeWalkableFloorSlabs(room, floor);
+    auto runner_mat = makeSurfaceMat(pal.trim_hex, 36.0,
+                                     "room_runner_" + std::to_string(room.room_id), tex_metal);
     for (std::size_t si = 0; si < slabs.size(); ++si) {
       const Rect2D& s = slabs[si];
       addBoxMesh(arch_group_, s.max_x - s.min_x, 0.50, s.max_z - s.min_z,
@@ -866,6 +868,23 @@ void Dungeon3DRenderer::rebuildFloor(
                  floor_mat,
                  "room_" + std::to_string(room.room_id) + "_deck_" + std::to_string(si));
       ++stats_.static_arch_mesh_count;
+      // Add central grated steel walkway strip on slabs spanning the chamber centerline.
+      if (s.min_x < room.center.x - 1.4 && s.max_x > room.center.x + 1.4 &&
+          (s.max_z - s.min_z) > 2.2) {
+        addBoxMesh(arch_group_, 2.4, 0.03, (s.max_z - s.min_z) - 0.4,
+                   {room.center.x, fy + 0.015, (s.min_z + s.max_z) * 0.5},
+                   runner_mat,
+                   "room_" + std::to_string(room.room_id) + "_walkway_" + std::to_string(si));
+        addBoxMesh(arch_group_, 0.10, 0.04, (s.max_z - s.min_z) - 0.4,
+                   {room.center.x - 1.24, fy + 0.02, (s.min_z + s.max_z) * 0.5},
+                   strip_mat,
+                   "room_" + std::to_string(room.room_id) + "_guide_l_" + std::to_string(si));
+        addBoxMesh(arch_group_, 0.10, 0.04, (s.max_z - s.min_z) - 0.4,
+                   {room.center.x + 1.24, fy + 0.02, (s.min_z + s.max_z) * 0.5},
+                   strip_mat,
+                   "room_" + std::to_string(room.room_id) + "_guide_r_" + std::to_string(si));
+        stats_.static_arch_mesh_count += 3u;
+      }
     }
 
     // Subtle metallic catwalk grating runner if flagged.
@@ -980,13 +999,26 @@ void Dungeon3DRenderer::rebuildFloor(
                                     "r" + std::to_string(room.room_id) + "_" + sname + "_" +
                                         std::to_string(seg_i++));
         }
-        // Portal bulkhead frame lintel + steel jamb columns.
+        // Portal bulkhead frame lintel + riveted steel I-beam bottom flange & gusset ribs.
         const double door_h = std::min(3.6, ch - 1.1);
         if (ch - door_h > 0.35) {
-          addBoxMesh(arch_group_, p.span_max - p.span_min, ch - door_h, 0.56,
-                     {(p.span_min + p.span_max) * 0.5, fy + door_h + (ch - door_h) * 0.5, z_pos},
+          const double p_mid = (p.span_min + p.span_max) * 0.5;
+          const double p_len = p.span_max - p.span_min;
+          addBoxMesh(arch_group_, p_len, ch - door_h, 0.56,
+                     {p_mid, fy + door_h + (ch - door_h) * 0.5, z_pos},
                      trim_mat, "portal_lintel_" + std::to_string(room.room_id));
-          ++stats_.static_arch_mesh_count;
+          addBoxMesh(arch_group_, p_len + 0.4, 0.18, 0.78,
+                     {p_mid, fy + door_h + 0.06, z_pos},
+                     ceil_mat, "portal_flange_" + std::to_string(room.room_id));
+          const int gussets = std::max(2, static_cast<int>(std::floor(p_len / 4.2)));
+          for (int gi = 1; gi < gussets; ++gi) {
+            const double gx = p.span_min + p_len * (static_cast<double>(gi) / static_cast<double>(gussets));
+            addBoxMesh(arch_group_, 0.22, ch - door_h, 0.72,
+                       {gx, fy + door_h + (ch - door_h) * 0.5, z_pos},
+                       ceil_mat, "portal_gusset_" + std::to_string(gi));
+            ++stats_.static_arch_mesh_count;
+          }
+          stats_.static_arch_mesh_count += 2u;
         }
         addBoxMesh(arch_group_, 0.32, door_h, 0.62, {p.span_min, fy + door_h * 0.5, z_pos},
                    trim_mat, "portal_jamb_a");
@@ -1142,7 +1174,7 @@ void Dungeon3DRenderer::rebuildFloor(
       hv.base_y = fy + 0.03;
       stats_.static_arch_mesh_count += 3u;
     } else if (hz.kind == gameplay::DungeonHazardKind::CryoPocket) {
-      // Crystalline -75 C frost sheet + overhead hanging icicle clusters.
+      // Crystalline -75 C frost sheet + hanging ceiling icicles + rim crystal spires.
       hv.surface_mat = makeEmissiveMat(0x7dd3fcu, 0.80, "cryo_frost_layer", true, 0.42);
       hv.surface_mesh = addBoxMesh(arch_group_, wx, 0.06, wz,
                                    {hz.center.x, fy + 0.03, hz.center.z}, hv.surface_mat, "cryo_frost_sheet");
@@ -1155,7 +1187,14 @@ void Dungeon3DRenderer::rebuildFloor(
         cone->position.set(hz.center.x + ox, fy + ch - 0.65, hz.center.z + oz);
         cone->name = "cryo_icicle_" + std::to_string(ic);
         arch_group_->add(cone);
-        ++stats_.static_arch_mesh_count;
+        // Upward-jutting crystalline floor frost spires framing the -75 C threshold!
+        auto spire = fs::make<fs::Mesh>(fs::cylinderGeometry(0.04, 0.34, 1.35, 6), ice_mat);
+        spire->position.set(hz.center.x + (ic % 2 == 0 ? -1.0 : 1.0) * (hz.half_extents.x - 1.4),
+                            fy + 0.65,
+                            hz.center.z + (ic < 2 ? 0.82 : -0.65) * hz.half_extents.z);
+        spire->name = "cryo_floor_spire_" + std::to_string(ic);
+        arch_group_->add(spire);
+        stats_.static_arch_mesh_count += 2u;
       }
       hv.base_y = fy + 0.03;
       ++stats_.static_arch_mesh_count;
@@ -1279,12 +1318,16 @@ void Dungeon3DRenderer::rebuildFloor(
       }
     }
     if (!lv.has_cc0_prop) {
-      addBoxMesh(lv.group, 0.96, 0.56, 0.62, {0.0, 0.28, 0.0}, crate_fallback_mat, "loot_box");
+      lv.fallback_box =
+          addBoxMesh(lv.group, 0.92, 0.52, 0.58, {0.0, 0.26, 0.0}, crate_fallback_mat, "loot_box");
     }
-    lv.beacon_mat = makeEmissiveMat(lc.is_secret_blueprint ? 0x38bdf8u : 0xf59e0bu, 1.5,
-                                    "loot_beacon_" + std::to_string(lc.cache_id), true, 0.85);
-    lv.beacon_mesh = addBoxMesh(lv.group, 0.42, 0.08, 0.42, {0.0, 0.72, 0.0},
-                                lv.beacon_mat, "loot_beacon_bar");
+    lv.beacon_mat = makeEmissiveMat(lc.is_secret_blueprint ? 0x38bdf8u : 0xf59e0bu, 1.6,
+                                    "loot_beacon_" + std::to_string(lc.cache_id), true, 0.88);
+    auto diamond_geo = fs::icosahedronGeometry(0.16, 0);
+    lv.beacon_mesh = fs::make<fs::Mesh>(diamond_geo, lv.beacon_mat);
+    lv.beacon_mesh->name = "loot_beacon_diamond";
+    lv.beacon_mesh->position.set(0.0, 0.92, 0.0);
+    lv.group->add(lv.beacon_mesh);
     interact_group_->add(lv.group);
     loot_visuals_.push_back(std::move(lv));
   }
@@ -1320,7 +1363,7 @@ void Dungeon3DRenderer::rebuildFloor(
 }
 
 void Dungeon3DRenderer::refreshDeferredProps(const DungeonPropLibrary* prop_lib) {
-  if (prop_lib == nullptr || deferred_props_.empty()) {
+  if (prop_lib == nullptr) {
     return;
   }
   const std::size_t lib_count = prop_lib->loadedPropCount();
@@ -1347,6 +1390,27 @@ void Dungeon3DRenderer::refreshDeferredProps(const DungeonPropLibrary* prop_lib)
     ++stats_.cc0_prop_instance_count;
     if (stats_.deferred_prop_count > 0u) {
       --stats_.deferred_prop_count;
+    }
+  }
+
+  // Also hot-swap LootCache fallback boxes into real Poly Haven CC0 OldMilitaryCrate GLBs!
+  if (prop_lib->hasProp(DungeonPropKind::OldMilitaryCrate)) {
+    for (auto& lv : loot_visuals_) {
+      if (lv.has_cc0_prop || !lv.group) {
+        continue;
+      }
+      auto inst = prop_lib->instantiateProp(DungeonPropKind::OldMilitaryCrate, {0.0, 0.0, 0.0},
+                                            0.35, 1.0, "loot_cc0_crate_hotswap");
+      if (!inst) {
+        continue;
+      }
+      if (lv.fallback_box) {
+        lv.fallback_box->removeFromParent();
+        lv.fallback_box.reset();
+      }
+      lv.group->add(inst);
+      lv.has_cc0_prop = true;
+      ++stats_.cc0_prop_instance_count;
     }
   }
 }
@@ -1548,7 +1612,31 @@ void Dungeon3DRenderer::syncElectricArcs(const gameplay::DungeonSystem& sys, dou
   if (!arc_lines_) {
     return;
   }
-  const auto& arcs = sys.recentArcs();
+  std::vector<gameplay::DungeonElectricArcVfx> arcs = sys.recentArcs();
+  // Always render crackling ambient plasma arcs across active ElectricArc gallery coils
+  // (redirecting into any active GroundingPylon tip within range!).
+  if (const gameplay::FloorLayout* fl = sys.currentFloor()) {
+    for (const auto& hz : fl->hazards) {
+      if (!hz.active || hz.kind != gameplay::DungeonHazardKind::ElectricArc) {
+        continue;
+      }
+      Vec3 pylon_tip{};
+      const double sup = sys.electricArcSuppressionFactor(hz.center, &pylon_tip);
+      gameplay::DungeonElectricArcVfx amb{};
+      const double coil_y = fl->floor_y_m + fl->ceiling_height_m - 1.15;
+      amb.start = Vec3{hz.center.x - 1.4, coil_y, hz.center.z};
+      if (sup >= 0.5) {
+        amb.end = pylon_tip;
+        amb.grounded_to_pylon = true;
+        amb.color_hex = 0x22d3eeu;
+      } else {
+        amb.end = Vec3{hz.center.x + 1.4, coil_y, hz.center.z};
+        amb.grounded_to_pylon = false;
+        amb.color_hex = 0x60a5fau;
+      }
+      arcs.push_back(amb);
+    }
+  }
   if (arcs.empty()) {
     arc_lines_->visible = false;
     return;
@@ -1697,7 +1785,8 @@ void Dungeon3DRenderer::sync(const gameplay::DungeonSystem& sys,
       }
       if (lv.beacon_mesh) {
         lv.beacon_mesh->visible = !lc.opened;
-        lv.beacon_mesh->position.y = 0.72 + 0.06 * std::sin(elapsed_s * 3.0 + static_cast<double>(lc.cache_id));
+        lv.beacon_mesh->position.y = 0.92 + 0.08 * std::sin(elapsed_s * 3.2 + static_cast<double>(lc.cache_id));
+        lv.beacon_mesh->rotation.y = elapsed_s * 2.1;
       }
       break;
     }
@@ -1764,12 +1853,13 @@ void Dungeon3DRenderer::sync(const gameplay::DungeonSystem& sys,
       if (ghost_body_mesh_) {
         if (ghost.kind == gameplay::BuildableKind::BarrelStove) {
           ghost_body_mesh_->scale.set(0.82, 0.96, 0.82);
-          ghost_body_mesh_->position.set(0.0, 0.48, 0.0);
+          ghost_body_mesh_->position.set(0.0, 0.52, 0.0);
         } else {
+          // Lift by +0.04m so flat TimberBridge ghosts never Z-fight against floor decks.
           ghost_body_mesh_->scale.set(spec.half_extents.x * 2.0,
                                       spec.half_extents.y * 2.0,
                                       spec.half_extents.z * 2.0);
-          ghost_body_mesh_->position.set(0.0, spec.half_extents.y, 0.0);
+          ghost_body_mesh_->position.set(0.0, spec.half_extents.y + 0.04, 0.0);
         }
       }
       if (ghost_top_mesh_) {

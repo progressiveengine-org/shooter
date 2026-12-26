@@ -424,14 +424,30 @@ void test3DRendererCC0PropsZeroLightsAndHudReserve() {
   CHECK(pe_scene.dungeon_renderer.countLightsUnderRoot() == 0u);
   CHECK(pe_scene.dungeon_renderer.stats().dynamic_light_count == 0u);
 
-  // Transition to Floor 2 and verify clean rebuild + still ZERO dynamic fs::Light!
+  // Verify Floor-2 Transition + clean hot-swap & zero dynamic fs::Light!
   CHECK(sys.transitionToFloor(2u));
   pe_scene.syncDungeon(sys, 2.50);
   CHECK(pe_scene.dungeon_renderer.builtFloorNumber() == 2u);
-  CHECK(pe_scene.dungeon_renderer.stats().cc0_prop_instance_count >= 8u);
+  CHECK(pe_scene.dungeon_renderer.stats().cc0_prop_instance_count >= 11u);
   CHECK(pe_scene.dungeon_renderer.countLightsUnderRoot() == 0u);
 
-  std::printf("[PASS] Test 6: Dungeon3DRenderer dressed with %zu CC0 props, 5/5 3D buildables, 0 dynamic fs::Light\n",
+  // Verify deferred CC0 prop + LootCache hot-swap when library populates AFTER floor build!
+  {
+    ShooterPeScene late_scene;
+    spatial::Bvh3D late_bvh;
+    DungeonSystem late_sys;
+    late_sys.loadDungeon(makeStep19ProvingDungeon(), DungeonDifficultyTier::Normal, 1u);
+    (void)buildDungeonFloorArena(late_sys, late_bvh, &late_scene);
+    CHECK(late_scene.dungeon_renderer.stats().cc0_prop_instance_count == 0u);
+    CHECK(late_scene.dungeon_renderer.stats().deferred_prop_count >= 15u);
+    CHECK(late_scene.loadDungeonPropsFromModelsDir(models_dir) == kDungeonPropKindCount);
+    late_scene.syncDungeon(late_sys, 0.5);
+    CHECK(late_scene.dungeon_renderer.stats().deferred_prop_count == 0u);
+    CHECK(late_scene.dungeon_renderer.stats().cc0_prop_instance_count >= 20u);
+    CHECK(late_scene.dungeon_renderer.countLightsUnderRoot() == 0u);
+  }
+
+  std::printf("[PASS] Test 6: Dungeon3DRenderer dressed with %zu CC0 props, hot-swap verified, 5/5 3D buildables, 0 dynamic fs::Light\n",
               loaded_props);
 #else
   std::printf("[PASS] Test 6: Headless HUD reserve check passed (no PE)\n");

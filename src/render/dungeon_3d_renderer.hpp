@@ -104,6 +104,7 @@ class Dungeon3DRenderer {
   struct LootVisual {
     std::uint32_t cache_id = 0;
     std::shared_ptr<fs::Group> group;
+    std::shared_ptr<fs::Mesh> fallback_box;
     std::shared_ptr<fs::Mesh> beacon_mesh;
     std::shared_ptr<fs::Material> beacon_mat;
     bool has_cc0_prop = false;
