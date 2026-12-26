@@ -521,30 +521,57 @@ void buildTungstenBeltArenaCover(const std::shared_ptr<fs::Group>& parent,
   rift_col->position.set(room.center.x, floor_y + 3.9, room.center.z - 2.0);
   parent->add(rift_col);
 
-  // Dual volumetric amber floodlight cones from the twin allied Union Mechs spotlighting RIFT-LEVIATHAN!
+  // Dual volumetric amber floodlight cones + glowing headlight lenses from the twin allied Union Mechs!
   auto mech_beam_mat = fs::basic({
       .color = fs::Color(0xfbbf24),
       .transparent = true,
-      .opacity = 0.042,
+      .opacity = 0.044,
       .side = fs::Side::Double,
       .depthWrite = false,
       .fog = false,
       .blending = fs::Blending::Additive,
       .emissive = fs::Color(0xfbbf24),
-      .emissiveIntensity = 0.85,
+      .emissiveIntensity = 0.88,
       .name = "union_mech_flood_beam_mat",
   });
+  auto mech_lamp_mat = makeEmissiveMat(0xfde68au, 1.85, "union_mech_flood_lens");
   for (int sx : {-1, 1}) {
     auto beam_g = fs::make<fs::Group>();
     beam_g->name = sx < 0 ? "union_mech_beam_w" : "union_mech_beam_e";
-    beam_g->position.set(room.center.x + static_cast<double>(sx) * 4.4, floor_y + 2.8, room.center.z + 5.2);
-    beam_g->rotation.y = static_cast<double>(sx) * 0.44;
-    auto cone = fs::make<fs::Mesh>(fs::cylinderGeometry(0.28, 2.35, 12.8, 16, 1, true), mech_beam_mat);
+    beam_g->position.set(room.center.x + static_cast<double>(sx) * 3.8, floor_y + 2.8, room.center.z + 6.4);
+    beam_g->rotation.y = static_cast<double>(sx) * 0.40;
+    auto cone = fs::make<fs::Mesh>(fs::cylinderGeometry(0.28, 2.35, 13.6, 16, 1, true), mech_beam_mat);
     cone->rotation.x = kHalfPi + 0.06;
     beam_g->add(cone);
     parent->add(beam_g);
+    auto lens = fs::make<fs::Mesh>(fs::sphereGeometry(0.18, 10, 8), mech_lamp_mat);
+    lens->position.set(room.center.x + static_cast<double>(sx) * 6.4, floor_y + 2.85, room.center.z + 13.8);
+    parent->add(lens);
   }
-  mesh_count += 4u;
+  // Twin Phase-2 Plasma Conduit Pylon Towers flanking the Tungsten Belt Ring (visible cues for GroundingPylons).
+  auto copper_mat = makeSurfaceMat(0xc87533u, 90.0, "arena_conduit_copper");
+  for (int sx : {-1, 1}) {
+    const double px = room.center.x + static_cast<double>(sx) * 11.5;
+    const double pz = room.center.z;
+    auto base = fs::make<fs::Mesh>(fs::cylinderGeometry(0.55, 0.72, 0.45, 10), char_mat);
+    base->position.set(px, floor_y + 0.225, pz);
+    parent->add(base);
+    auto spire = fs::make<fs::Mesh>(fs::cylinderGeometry(0.14, 0.20, 3.6, 10), tungsten_mat);
+    spire->position.set(px, floor_y + 2.0, pz);
+    parent->add(spire);
+    for (int ci = 0; ci < 2; ++ci) {
+      auto c_geo = fs::torusGeometry(0.42, 0.07, 8, 18);
+      c_geo->rotateX(kHalfPi);
+      auto coil = fs::make<fs::Mesh>(c_geo, copper_mat);
+      coil->position.set(px, floor_y + 2.2 + static_cast<double>(ci) * 0.65, pz);
+      parent->add(coil);
+    }
+    auto orb = fs::make<fs::Mesh>(fs::sphereGeometry(0.26, 12, 10), cyan_vent_mat);
+    orb->position.set(px, floor_y + 3.85, pz);
+    parent->add(orb);
+    mesh_count += 5u;
+  }
+  mesh_count += 6u;
 }
 
 #endif  // SH_HAS_PROGRESSIVE_ENGINE
@@ -1436,6 +1463,18 @@ void Dungeon3DRenderer::rebuildFloor(
       hv.surface_mesh = addBoxMesh(arch_group_, wx, 0.06, wz,
                                    {hz.center.x, fy + 0.03, hz.center.z}, hv.surface_mat, "cryo_frost_sheet");
       auto ice_mat = makeSurfaceMat(0xbce3f8u, 96.0, "cryo_icicle", nullptr, true, 0.78);
+      // Hanging permafrost icicle fringe along the south Cryo entrance threshold!
+      for (int fi = -3; fi <= 3; ++fi) {
+        if (fi == 0) continue;
+        const double fx = hz.center.x + static_cast<double>(fi) * 2.1;
+        const double fz = hz.center.z + hz.half_extents.z - 0.35;
+        const double fh = 0.55 + 0.25 * static_cast<double>(std::abs(fi) % 3);
+        auto icicle = fs::make<fs::Mesh>(fs::cylinderGeometry(0.02, 0.14, fh, 6), ice_mat);
+        icicle->rotation.x = kPi;
+        icicle->position.set(fx, fy + std::min(3.6, ch - 1.1) - fh * 0.5, fz);
+        arch_group_->add(icicle);
+        ++stats_.static_arch_mesh_count;
+      }
       for (int ic = 0; ic < 4; ++ic) {
         const double ox = (ic % 2 == 0 ? -1.0 : 1.0) * hz.half_extents.x * 0.45;
         const double oz = (ic < 2 ? -1.0 : 1.0) * hz.half_extents.z * 0.45;

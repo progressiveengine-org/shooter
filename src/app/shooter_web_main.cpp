@@ -15953,17 +15953,25 @@ struct WebShooterApp {
         g.roundRect(bx, by, std::max(2.0, bw * ratio), bar_h, 3.0);
         g.fill();
       }
-      // Phase break notches at 66% and 33%.
-      g.strokeStyle("rgba(16, 10, 12, 0.92)");
-      g.lineWidth(1.4);
-      for (const double frac : {0.33, 0.66}) {
+      // Phase break notches at 70% (P2) and 35% (P3) with micro-labels.
+      g.strokeStyle("rgba(16, 10, 12, 0.94)");
+      g.lineWidth(1.5);
+      for (const double frac : {0.35, 0.70}) {
         g.beginPath();
         g.moveTo(bx + bw * frac, by);
         g.lineTo(bx + bw * frac, by + bar_h);
         g.stroke();
       }
-      g.strokeStyle("rgba(248, 208, 168, 0.86)");
-      g.lineWidth(1.2);
+      g.font("700 7.5px ui-monospace, monospace");
+      g.textAlign("center");
+      g.fillStyle("rgba(255, 240, 224, 0.88)");
+      g.fillText("P3", bx + bw * 0.35, by + bar_h * 0.5 + 0.5);
+      g.fillText("P2", bx + bw * 0.70, by + bar_h * 0.5 + 0.5);
+      g.strokeStyle(hud_state.mob_boss_phase >= 3
+                        ? "rgba(255, 82, 82, 0.96)"
+                        : (hud_state.mob_boss_phase == 2 ? "rgba(232, 121, 249, 0.95)"
+                                                         : "rgba(248, 208, 168, 0.86)"));
+      g.lineWidth(1.3);
       g.beginPath();
       g.roundRect(bx, by, bw, bar_h, 3.0);
       g.stroke();
