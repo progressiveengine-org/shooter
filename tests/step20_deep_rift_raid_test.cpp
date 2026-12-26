@@ -447,7 +447,36 @@ void testDeepFloorPhysicsGrounding() {
     CHECK(std::abs(ch.position.y - fl->floor_y_m) < 0.20);
     CHECK(ch.grounded);
   }
-  std::printf("[PASS] Deep subterranean physics grounding regression (Floor 4 Y=-68m & Floor 5 Y=-96m)\n");
+
+  // Verify Floor 3 physical 0.62g Low-G jump apex rises dramatically higher than 1.0g
+  // so squads can physically vault up onto the elevated +1.6 m Low-G platform pads!
+  {
+    CHECK(sys.transitionToFloor(3u));
+    const FloorLayout* f3 = sys.currentFloor();
+    CHECK(f3 != nullptr);
+    spatial::Bvh3D bvh3;
+    CHECK(rebuildDungeonCollisionBvh(sys, bvh3) >= 120u);
+
+    auto measure_jump_apex = [&](double g_scale) -> double {
+      CharacterProxyState c{};
+      c.position = f3->spawn_pos;
+      c.grounded = true;
+      c.alive = true;
+      double max_rise = 0.0;
+      for (int i = 0; i < 80; ++i) {
+        InputCmd cmd{};
+        cmd.buttons = (i == 0) ? InputButton::kJump : 0u;
+        net::stepCharacterKinematics(c, cmd, bvh3, kFixedDt, g_scale);
+        max_rise = std::max(max_rise, c.position.y - f3->floor_y_m);
+      }
+      return max_rise;
+    };
+    const double apex_1g = measure_jump_apex(1.0);
+    const double apex_lowg = measure_jump_apex(f3->gravity_scale);
+    CHECK(apex_lowg > apex_1g * 1.45);
+    CHECK(apex_lowg >= 1.65);
+  }
+  std::printf("[PASS] Deep subterranean physics grounding (F4/F5) & Floor-3 0.62g Low-G jump apex verified\n");
 }
 
 void testAllFiveFloorsRenderWithZeroDynamicLights() {

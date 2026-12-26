@@ -565,7 +565,7 @@ DungeonDefinition makeWaldauDeepRiftRaidDungeon() {
         {render::DungeonPropKind::Boulder01, {14.0, -96.0, 14.0}, -0.70, 1.35},
         {render::DungeonPropKind::FloodLights, {-12.0, -96.0, 16.5}, 0.55, 1.15},
         {render::DungeonPropKind::FloodLights, {12.0, -96.0, 16.5}, -0.55, 1.15},
-        {render::DungeonPropKind::OverheadCrane, {0.0, -91.0, -2.0}, 0.0, 1.35},
+        {render::DungeonPropKind::OverheadCrane, {0.0, -89.8, -14.0}, 0.0, 1.25},
         {render::DungeonPropKind::ConcreteRoadBarrier02, {-6.0, -96.0, 12.0}, 0.25, 1.1},
         {render::DungeonPropKind::ConcreteRoadBarrier02, {6.0, -96.0, 12.0}, -0.25, 1.1},
         {render::DungeonPropKind::Barrel03, {-14.5, -96.0, -2.0}, 0.0, 1.0},
@@ -576,9 +576,9 @@ DungeonDefinition makeWaldauDeepRiftRaidDungeon() {
     // Twin Baunatal Union heavy walking mechs deployed into the Deep Rift breach,
     // framed cleanly left & right and angled inward toward RIFT-LEVIATHAN!
     f5.allies = {
-        {render::HeroEntityKind::UnionMech, Vec3{-7.6, -96.0, 12.2}, -0.42, 1.0,
+        {render::HeroEntityKind::UnionMech, Vec3{-8.4, -96.0, 10.6}, -0.28, 1.0,
          "UNION MECH EISENFAUST-1"},
-        {render::HeroEntityKind::UnionMech, Vec3{7.6, -96.0, 12.2}, 0.42, 1.0,
+        {render::HeroEntityKind::UnionMech, Vec3{8.4, -96.0, 10.6}, 0.28, 1.0,
          "UNION MECH EISENFAUST-2"},
     };
 

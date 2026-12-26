@@ -74,7 +74,8 @@ void encodeSnapshot(const WorldSnapshotPacket& snap, BitWriter& out);
 void stepCharacterKinematics(CharacterProxyState& state,
                              const InputCmd& cmd,
                              const spatial::Bvh3D& world,
-                             double dt_s) noexcept;
+                             double dt_s,
+                             double gravity_scale = 1.0) noexcept;
 
 /**
  * In-process network emulator introducing configurable one-way latency, jitter,
@@ -173,6 +174,10 @@ class AuthoritativeCellWorld {
                               std::uint16_t tactical_flags,
                               std::int8_t lean_q = 0,
                               std::uint8_t peek_y_q = 0) noexcept;
+  void setGravityScale(double scale) noexcept {
+    gravity_scale_ = (scale >= 0.25 && scale <= 2.5) ? scale : 1.0;
+  }
+  [[nodiscard]] double gravityScale() const noexcept { return gravity_scale_; }
   void stepTick();
 
   [[nodiscard]] WorldSnapshotPacket buildSnapshotFor(EntityId viewer_id) const;
@@ -210,6 +215,7 @@ class AuthoritativeCellWorld {
   EntityId next_entity_id_ = 1;
   bool lag_comp_enabled_ = true;
   double aoi_radius_m_ = 120.0;
+  double gravity_scale_ = 1.0;
 
   std::vector<PlayerSlot> players_;
   std::unordered_map<EntityId, InputCmd> pending_inputs_;
@@ -230,6 +236,10 @@ class AuthoritativeCellWorld {
 class PredictedClient {
  public:
   void init(EntityId local_player_id, const Vec3& start_pos);
+  void setGravityScale(double scale) noexcept {
+    gravity_scale_ = (scale >= 0.25 && scale <= 2.5) ? scale : 1.0;
+  }
+  [[nodiscard]] double gravityScale() const noexcept { return gravity_scale_; }
 
   InputCmd sampleAndPredict(const InputCmd& raw_input,
                             const spatial::Bvh3D& world,
@@ -253,6 +263,7 @@ class PredictedClient {
   std::deque<InputCmd> unacked_inputs_;
   std::vector<ReplicatedEntityState> remote_entities_;
   double last_reconcile_err_m_ = 0.0;
+  double gravity_scale_ = 1.0;
 };
 
 }  // namespace shooter::net

@@ -502,7 +502,49 @@ void buildTungstenBeltArenaCover(const std::shared_ptr<fs::Group>& parent,
   halo->name = "tungsten_rift_conduit_halo";
   halo->position.set(room.center.x, floor_y + 7.9, room.center.z - 2.0);
   parent->add(halo);
-  ++mesh_count;
+
+  // Subtle vertical magenta-cyan Rift Distortion Column rising from the crater to the Halo (ZERO fs::Light).
+  auto rift_col_mat = fs::basic({
+      .color = fs::Color(0xe879f9),
+      .transparent = true,
+      .opacity = 0.055,
+      .side = fs::Side::Double,
+      .depthWrite = false,
+      .fog = false,
+      .blending = fs::Blending::Additive,
+      .emissive = fs::Color(0xe879f9),
+      .emissiveIntensity = 0.95,
+      .name = "tungsten_rift_column_mat",
+  });
+  auto rift_col = fs::make<fs::Mesh>(fs::cylinderGeometry(1.4, 2.8, 7.6, 20, 1, true), rift_col_mat);
+  rift_col->name = "tungsten_rift_column";
+  rift_col->position.set(room.center.x, floor_y + 3.9, room.center.z - 2.0);
+  parent->add(rift_col);
+
+  // Dual volumetric amber floodlight cones from the twin allied Union Mechs spotlighting RIFT-LEVIATHAN!
+  auto mech_beam_mat = fs::basic({
+      .color = fs::Color(0xfbbf24),
+      .transparent = true,
+      .opacity = 0.042,
+      .side = fs::Side::Double,
+      .depthWrite = false,
+      .fog = false,
+      .blending = fs::Blending::Additive,
+      .emissive = fs::Color(0xfbbf24),
+      .emissiveIntensity = 0.85,
+      .name = "union_mech_flood_beam_mat",
+  });
+  for (int sx : {-1, 1}) {
+    auto beam_g = fs::make<fs::Group>();
+    beam_g->name = sx < 0 ? "union_mech_beam_w" : "union_mech_beam_e";
+    beam_g->position.set(room.center.x + static_cast<double>(sx) * 4.4, floor_y + 2.8, room.center.z + 5.2);
+    beam_g->rotation.y = static_cast<double>(sx) * 0.44;
+    auto cone = fs::make<fs::Mesh>(fs::cylinderGeometry(0.28, 2.35, 12.8, 16, 1, true), mech_beam_mat);
+    cone->rotation.x = kHalfPi + 0.06;
+    beam_g->add(cone);
+    parent->add(beam_g);
+  }
+  mesh_count += 4u;
 }
 
 #endif  // SH_HAS_PROGRESSIVE_ENGINE
@@ -1190,23 +1232,37 @@ void Dungeon3DRenderer::rebuildFloor(
     if (room.theme == gameplay::DungeonRoomTheme::TungstenArena) {
       buildTungstenBeltArenaCover(arch_group_, room, fy, stats_.static_arch_mesh_count);
     } else if (room.theme == gameplay::DungeonRoomTheme::VitrifiedGallery) {
-      // Scorched vitrified obsidian-glass crystalline ribs flanking Marshak plasma galleries.
-      auto glass_mat = makeSurfaceMat(0x281e3cu, 110.0, "marshak_vitrified_glass");
-      auto vein_mat = makeEmissiveMat(0x38bdf8u, 1.45, "marshak_glass_vein");
+      // Multi-shard scorched vitrified obsidian-glass crystalline clusters flanking Marshak galleries.
+      auto glass_mat = makeSurfaceMat(0x281e3cu, 114.0, "marshak_vitrified_glass");
+      auto slag_base_mat = makeEmissiveMat(0xf97316u, 1.15, "marshak_slag_footing");
+      auto vein_mat = makeEmissiveMat(0x38bdf8u, 1.55, "marshak_glass_vein");
       const int pairs = std::max(2, static_cast<int>(std::floor((room.half_extents.z * 2.0) / 7.0)));
       for (int gi = 1; gi <= pairs; ++gi) {
         const double gz = (room.center.z - room.half_extents.z) +
                           (room.half_extents.z * 2.0) * (static_cast<double>(gi) / static_cast<double>(pairs + 1));
         for (int sx : {-1, 1}) {
           const double gx = room.center.x + static_cast<double>(sx) * (room.half_extents.x - 1.05);
-          auto spire = fs::make<fs::Mesh>(fs::coneGeometry(0.62, 3.4, 5), glass_mat);
-          spire->position.set(gx, fy + 1.65, gz);
-          spire->rotation.z = static_cast<double>(sx) * 0.22;
+          const double s = static_cast<double>(sx);
+          auto spire = fs::make<fs::Mesh>(fs::coneGeometry(0.62, 3.5, 5), glass_mat);
+          spire->position.set(gx, fy + 1.70, gz);
+          spire->rotation.z = s * 0.20;
           arch_group_->add(spire);
-          addBoxMesh(arch_group_, 0.14, 2.2, 0.14,
-                     {gx - static_cast<double>(sx) * 0.35, fy + 1.1, gz}, vein_mat,
+          auto sub_a = fs::make<fs::Mesh>(fs::coneGeometry(0.38, 2.1, 5), glass_mat);
+          sub_a->position.set(gx - s * 0.36, fy + 1.02, gz + 0.44);
+          sub_a->rotation.z = s * 0.34;
+          sub_a->rotation.x = 0.18;
+          arch_group_->add(sub_a);
+          auto sub_b = fs::make<fs::Mesh>(fs::coneGeometry(0.34, 1.75, 5), glass_mat);
+          sub_b->position.set(gx - s * 0.28, fy + 0.85, gz - 0.46);
+          sub_b->rotation.z = s * 0.28;
+          sub_b->rotation.x = -0.20;
+          arch_group_->add(sub_b);
+          addBoxMesh(arch_group_, 0.95, 0.12, 1.25, {gx - s * 0.15, fy + 0.06, gz},
+                     slag_base_mat, "marshak_slag_base_" + std::to_string(gi));
+          addBoxMesh(arch_group_, 0.14, 2.3, 0.14,
+                     {gx - s * 0.38, fy + 1.15, gz}, vein_mat,
                      "marshak_vein_" + std::to_string(gi));
-          stats_.static_arch_mesh_count += 2u;
+          stats_.static_arch_mesh_count += 5u;
         }
       }
     }
@@ -1235,6 +1291,16 @@ void Dungeon3DRenderer::rebuildFloor(
                  {ledge.center.x + ledge.half_extents.x - 0.25, fy + leg_h * 0.5, ledge.center.z},
                  ceil_mat, "ledge_leg_r_" + std::to_string(li));
       stats_.static_arch_mesh_count += 5u;
+      // On Low-G shafts (0.62g), add glowing cyan updraft guide strips beneath elevated jump pads.
+      if (floor.gravity_scale < 0.80) {
+        auto updraft_mat = makeEmissiveMat(0x22d3eeu, 1.35, "lowg_updraft_guide", true, 0.52);
+        auto col_ring_geo = fs::torusGeometry(std::min(lw, ld) * 0.36, 0.045, 8, 24);
+        col_ring_geo->rotateX(kHalfPi);
+        auto u_ring = fs::make<fs::Mesh>(col_ring_geo, updraft_mat);
+        u_ring->position.set(ledge.center.x, fy + leg_h * 0.48, ledge.center.z);
+        arch_group_->add(u_ring);
+        ++stats_.static_arch_mesh_count;
+      }
     }
 
     // Dress room with Phase-3 Poly Haven CC0 dungeon props (deferring unloaded GLBs for hot-swap).
@@ -1383,14 +1449,29 @@ void Dungeon3DRenderer::rebuildFloor(
       hv.base_y = fy + 0.03;
       ++stats_.static_arch_mesh_count;
     } else if (hz.kind == gameplay::DungeonHazardKind::ThinIce) {
-      // Translucent fracturing ice sheet suspended over dark freezing chasm water.
+      // Translucent fracturing ice sheet suspended over dark freezing chasm water,
+      // etched with angular dark-blue fissure crack lines and amber rim markers.
       hv.surface_mat = makeSurfaceMat(0xa5e4fcu, 105.0, "thin_ice_sheet", nullptr, true, 0.74);
       hv.surface_mesh = addBoxMesh(arch_group_, wx - 0.08, 0.16, wz - 0.08,
                                    {hz.center.x, fy - 0.08, hz.center.z}, hv.surface_mat, "thin_ice_deck");
+      auto crack_mat = makeSurfaceMat(0x0c3452u, 90.0, "thin_ice_crack_seam");
+      const double crack_xs[4] = {-4.6, -1.8, 1.6, 4.4};
+      const double crack_angs[4] = {0.38, -0.45, 0.52, -0.34};
+      for (int ci = 0; ci < 4; ++ci) {
+        auto crack = fs::make<fs::Mesh>(fs::boxGeometry(0.11, 0.025, wz * 0.86), crack_mat);
+        crack->position.set(hz.center.x + crack_xs[ci], fy + 0.014, hz.center.z);
+        crack->rotation.y = crack_angs[ci];
+        arch_group_->add(crack);
+      }
+      // Subtle amber rim curbs signaling the fragile ThinIce threshold for TimberBridge placement.
+      addBoxMesh(arch_group_, wx, 0.08, 0.16,
+                 {hz.center.x, fy + 0.04, hz.center.z + hz.half_extents.z + 0.08}, caution_mat, "ice_curb_s");
+      addBoxMesh(arch_group_, wx, 0.08, 0.16,
+                 {hz.center.x, fy + 0.04, hz.center.z - hz.half_extents.z - 0.08}, caution_mat, "ice_curb_n");
       auto abyss_ice = makeEmissiveMat(0x0c4a6eu, 0.65, "thin_ice_underwater", true, 0.78);
       addBoxMesh(arch_group_, wx, 0.12, wz, {hz.center.x, fy - 2.2, hz.center.z}, abyss_ice, "thin_ice_water");
       hv.base_y = fy - 0.08;
-      stats_.static_arch_mesh_count += 2u;
+      stats_.static_arch_mesh_count += 8u;
     } else if (hz.kind == gameplay::DungeonHazardKind::SeismicVent) {
       hv.surface_mat = makeEmissiveMat(0xf97316u, 1.35, "seismic_vent_glow", true, 0.70);
       hv.surface_mesh = addBoxMesh(arch_group_, wx * 0.65, 0.08, wz * 0.65,

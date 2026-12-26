@@ -213,7 +213,8 @@ bool decodeSnapshot(BitReader& in, WorldSnapshotPacket& out) {
 void stepCharacterKinematics(CharacterProxyState& state,
                              const InputCmd& cmd,
                              const spatial::Bvh3D& world,
-                             double dt_s) noexcept {
+                             double dt_s,
+                             double gravity_scale) noexcept {
   state.yaw_rad = cmd.yaw_rad;
   state.pitch_rad = cmd.pitch_rad;
 
@@ -264,7 +265,8 @@ void stepCharacterKinematics(CharacterProxyState& state,
     state.velocity.y = kJumpSpeedMps;
     state.grounded = false;
   } else if (!state.grounded) {
-    state.velocity.y -= kGravityMps2 * dt_s;
+    const double eff_g = kGravityMps2 * std::clamp(gravity_scale, 0.25, 2.5);
+    state.velocity.y -= eff_g * dt_s;
   }
 
   if (world.empty()) {
@@ -741,7 +743,7 @@ void AuthoritativeCellWorld::stepTick() {
       slot.active_slot = 1;
     }
 
-    stepCharacterKinematics(ch, cmd, world, kFixedDt);
+    stepCharacterKinematics(ch, cmd, world, kFixedDt, gravity_scale_);
 
     weapons::WeaponState& wstate =
         (slot.active_slot == 0) ? slot.primary_weapon : slot.secondary_weapon;
@@ -985,7 +987,7 @@ InputCmd PredictedClient::sampleAndPredict(const InputCmd& raw_input,
   cmd.sequence = next_seq_++;
   unacked_inputs_.push_back(cmd);
 
-  stepCharacterKinematics(local_state_, cmd, world, dt_s);
+  stepCharacterKinematics(local_state_, cmd, world, dt_s, gravity_scale_);
 
   const weapons::WeaponSpec& spec = weapons::presetCarbine556();
   const std::uint64_t seed =
@@ -1042,7 +1044,7 @@ void PredictedClient::applyServerSnapshot(const WorldSnapshotPacket& snap,
   local_weapon_.phase = local_ent->weapon_phase;
 
   for (const auto& cmd : unacked_inputs_) {
-    stepCharacterKinematics(local_state_, cmd, world, kFixedDt);
+    stepCharacterKinematics(local_state_, cmd, world, kFixedDt, gravity_scale_);
   }
 }
 

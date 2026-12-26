@@ -4908,6 +4908,10 @@ struct WebShooterApp {
 
     const shooter::ArenaGeometrySpec spec =
         shooter::render::buildDungeonFloorArena(dungeon_sys, bvh, &pe_scene);
+    if (const auto* fl = dungeon_sys.currentFloor()) {
+      server.setGravityScale(fl->gravity_scale);
+      pred.setGravityScale(fl->gravity_scale);
+    }
     is_dungeon_map = true;
     is_biome_world_map = false;
     is_parkhaus_map = false;
@@ -4942,6 +4946,8 @@ struct WebShooterApp {
     player_spawn_pos = spec.player_spawn_pos;
     if (const auto* fl = dungeon_sys.currentFloor()) {
       yaw_rad = static_cast<float>(fl->spawn_yaw_rad);
+      server.setGravityScale(fl->gravity_scale);
+      pred.setGravityScale(fl->gravity_scale);
     }
     teleportLocalPlayer(spec.player_spawn_pos);
     dungeon_last_floor_num = dungeon_sys.currentFloorNumber();
