@@ -4987,8 +4987,7 @@ struct WebShooterApp {
     (void)dungeon_sys.updateGhostPreview(
         currentLocalPlayerPos(), static_cast<double>(yaw_rad), 4.4);
     const auto& sp = shooter::gameplay::buildableSpec(dungeon_sys.selectedBuildable());
-    hud_state.pushKillFeed(std::string("[BUILD] SELECTED: ") + sp.display_name +
-                           " (" + sp.counter_hint + ")");
+    hud_state.pushKillFeed(std::string("[BUILD] ") + sp.display_name + ": " + sp.counter_hint);
     playSfxTone("ui_click");
   }
 
@@ -12106,6 +12105,139 @@ struct WebShooterApp {
   }
 
   void drawObjectiveBar(fs::Ctx2D& g, int w) {
+    if (is_dungeon_map && dungeon_sys.isActive()) {
+      const auto* fl = dungeon_sys.currentFloor();
+      const double bw = 388.0;
+      const double bh = 44.0;
+      const double by = 44.0;
+      const double bx = std::max(10.0, (static_cast<double>(w) - bw) * 0.5);
+
+      g.fillStyle("rgba(11, 18, 25, 0.86)");
+      g.beginPath();
+      g.roundRect(bx, by, bw, bh, 6.0);
+      g.fill();
+      g.strokeStyle("rgba(56, 189, 248, 0.72)");
+      g.lineWidth(1.15);
+      g.beginPath();
+      g.roundRect(bx, by, bw, bh, 6.0);
+      g.stroke();
+
+      const std::size_t total_floors =
+          std::max<std::size_t>(1u, dungeon_sys.definition().floors.size());
+      const std::uint32_t floor_num = (fl != nullptr) ? fl->floor_number : 1u;
+      const int sec_total = static_cast<int>(std::max(0.0, dungeon_sys.runElapsedSec()));
+      char time_buf[32];
+      std::snprintf(time_buf, sizeof(time_buf), "%02d:%02d", sec_total / 60, sec_total % 60);
+
+      g.font("700 10px ui-monospace, monospace");
+      g.textBaseline("middle");
+      g.textAlign("left");
+      g.fillStyle("rgba(224, 242, 254, 0.98)");
+      g.fillText(dungeon_sys.definition().title + " | CO-OP RAID", bx + 10.0, by + 12.0);
+
+      g.textAlign("right");
+      g.fillStyle("rgba(250, 204, 21, 0.98)");
+      g.fillText("FLOOR " + std::to_string(floor_num) + "/" + std::to_string(total_floors) +
+                     " | " + time_buf,
+                 bx + bw - 10.0, by + 12.0);
+
+      // Three live co-op subterranean objective badges replacing PvP Domination A/B/C.
+      std::size_t alive_hostiles = 0u;
+      for (const auto& en : dungeon_sys.activeEnemies()) {
+        if (en.alive) {
+          ++alive_hostiles;
+        }
+      }
+      const bool has_switch = (fl != nullptr && !fl->switches.empty());
+      bool all_switches_on = has_switch;
+      if (fl != nullptr) {
+        for (const auto& sw : fl->switches) {
+          if (!sw.activated) {
+            all_switches_on = false;
+          }
+        }
+      }
+      std::string mid_label = "BREAKER: OFF";
+      bool mid_ok = false;
+      if (has_switch) {
+        mid_label = all_switches_on ? "AIRLOCK OPEN" : "BREAKER: OFF";
+        mid_ok = all_switches_on;
+      } else if (fl != nullptr && std::abs(fl->gravity_scale - 1.0) > 0.05) {
+        char gbuf[32];
+        std::snprintf(gbuf, sizeof(gbuf), "GRAV: %.2fG", fl->gravity_scale);
+        mid_label = gbuf;
+        mid_ok = true;
+      } else if (fl != nullptr) {
+        mid_label = "TEMP: " + std::to_string(static_cast<int>(std::lround(last_dungeon_tick.local_temp_c))) + "C";
+        mid_ok = (last_dungeon_tick.local_temp_c > -15.0);
+      }
+
+      std::string tr_label = "LIFT LOCKED";
+      bool tr_ok = false;
+      bool tr_boss = false;
+      if (fl != nullptr && !fl->transitions.empty()) {
+        const auto& tr = fl->transitions.front();
+        const bool is_ext = (tr.kind == shooter::gameplay::DungeonTransitionKind::ExtractionLift);
+        if (!tr.unlocked) {
+          tr_label = is_ext ? "EXTRACT LOCKED" : "LIFT LOCKED";
+        } else if (tr.requires_boss_defeated && !dungeon_sys.isFloorBossDefeated()) {
+          tr_label = "DEFEAT BOSS";
+          tr_boss = true;
+        } else {
+          tr_label = is_ext ? "EXTRACT READY" : "LIFT READY";
+          tr_ok = true;
+        }
+      }
+
+      struct ObjPill {
+        std::string text;
+        const char* fill;
+        const char* stroke;
+        const char* fg;
+      };
+      const ObjPill pills[3] = {
+          {alive_hostiles > 0u ? ("HOSTILES: " + std::to_string(alive_hostiles)) : "SECTOR CLEAR",
+           alive_hostiles > 0u ? "rgba(127, 29, 29, 0.72)" : "rgba(20, 83, 45, 0.76)",
+           alive_hostiles > 0u ? "rgba(248, 113, 113, 0.90)" : "rgba(74, 222, 128, 0.92)",
+           alive_hostiles > 0u ? "rgba(254, 202, 202, 0.98)" : "rgba(187, 247, 208, 0.98)"},
+          {mid_label,
+           mid_ok ? "rgba(14, 74, 96, 0.74)" : "rgba(113, 63, 18, 0.74)",
+           mid_ok ? "rgba(56, 189, 248, 0.90)" : "rgba(250, 204, 21, 0.90)",
+           mid_ok ? "rgba(186, 230, 253, 0.98)" : "rgba(254, 240, 138, 0.98)"},
+          {tr_label,
+           tr_ok ? "rgba(20, 83, 45, 0.78)"
+                 : (tr_boss ? "rgba(112, 26, 117, 0.78)" : "rgba(30, 41, 59, 0.78)"),
+           tr_ok ? "rgba(74, 222, 128, 0.94)"
+                 : (tr_boss ? "rgba(232, 121, 249, 0.92)" : "rgba(148, 163, 184, 0.78)"),
+           tr_ok ? "rgba(187, 247, 208, 0.98)"
+                 : (tr_boss ? "rgba(245, 208, 254, 0.98)" : "rgba(226, 232, 240, 0.94)")},
+      };
+
+      const double pad = 8.0;
+      const double gap = 6.0;
+      const double slot_w = (bw - 2.0 * pad - gap * 2.0) / 3.0;
+      const double badge_y = by + 22.0;
+      const double badge_h = 17.0;
+      g.font("700 8.5px ui-monospace, monospace");
+      g.textAlign("center");
+      for (int i = 0; i < 3; ++i) {
+        const double zx = bx + pad + static_cast<double>(i) * (slot_w + gap);
+        g.fillStyle(pills[i].fill);
+        g.beginPath();
+        g.roundRect(zx, badge_y, slot_w, badge_h, 4.0);
+        g.fill();
+        g.strokeStyle(pills[i].stroke);
+        g.lineWidth(1.0);
+        g.beginPath();
+        g.roundRect(zx, badge_y, slot_w, badge_h, 4.0);
+        g.stroke();
+        g.fillStyle(pills[i].fg);
+        g.fillText(pills[i].text, zx + slot_w * 0.5, badge_y + badge_h * 0.5 + 0.5);
+      }
+      g.textAlign("left");
+      return;
+    }
+
     const bool is_dom = (game_modes.mode() == shooter::gameplay::GameModeKind::Domination);
     const double bw = 360.0;
     const double bh = is_dom ? 44.0 : 42.0;
@@ -16280,9 +16412,11 @@ struct WebShooterApp {
     // Step 5 objective, attachment, and inventory HUD telemetry.
     hud_state.map_label = map_label;
     hud_state.mode_label =
-        (game_modes.mode() == shooter::gameplay::GameModeKind::Domination)
-            ? "DOMINATION"
-            : "EXTRACTION";
+        is_dungeon_map
+            ? "CO-OP RAID"
+            : ((game_modes.mode() == shooter::gameplay::GameModeKind::Domination)
+                   ? "DOMINATION"
+                   : "EXTRACTION");
     hud_state.team0_score = game_modes.teamScore(0);
     hud_state.team1_score = game_modes.teamScore(1);
     hud_state.winner_team = game_modes.winnerTeam();
