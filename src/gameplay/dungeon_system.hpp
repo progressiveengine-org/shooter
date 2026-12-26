@@ -567,6 +567,8 @@ class DungeonCodexTracker {
   }
   [[nodiscard]] std::uint32_t totalRunsCompleted() const noexcept;
   [[nodiscard]] std::string formatHudSummary(const std::string& dungeon_id) const;
+  [[nodiscard]] std::string serializeToString() const;
+  void deserializeFromString(const std::string& data);
 
  private:
   std::vector<DungeonCodexRecord> records_;

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <sstream>
 
 namespace shooter::gameplay {
@@ -1932,6 +1933,79 @@ std::string DungeonCodexTracker::formatHudSummary(const std::string& dungeon_id)
                 dungeonDifficultyName(rec->highest_tier_cleared),
                 rec->extracted_artifacts.size());
   return std::string(buf);
+}
+
+std::string DungeonCodexTracker::serializeToString() const {
+  std::ostringstream oss;
+  for (const auto& r : records_) {
+    oss << r.dungeon_id << "|" << r.title << "|" << r.runs_completed << "|"
+        << r.best_clear_time_s << "|" << static_cast<unsigned>(r.highest_tier_cleared) << "|"
+        << r.total_enemies_killed << "|" << r.total_bosses_defeated << "|"
+        << r.total_loot_opened << "|" << r.total_credits_earned << "|";
+    for (std::size_t i = 0; i < r.extracted_artifacts.size(); ++i) {
+      if (i > 0u) {
+        oss << ",";
+      }
+      oss << r.extracted_artifacts[i];
+    }
+    oss << "\n";
+  }
+  return oss.str();
+}
+
+void DungeonCodexTracker::deserializeFromString(const std::string& data) {
+  records_.clear();
+  std::istringstream iss(data);
+  std::string line;
+  while (std::getline(iss, line)) {
+    if (line.empty()) {
+      continue;
+    }
+    std::vector<std::string> cols;
+    std::size_t start = 0u;
+    while (start <= line.size()) {
+      const std::size_t bar = line.find('|', start);
+      if (bar == std::string::npos) {
+        cols.push_back(line.substr(start));
+        break;
+      }
+      cols.push_back(line.substr(start, bar - start));
+      start = bar + 1u;
+    }
+    if (cols.size() < 9u || cols[0].empty()) {
+      continue;
+    }
+    DungeonCodexRecord rec{};
+    rec.dungeon_id = cols[0];
+    rec.title = cols[1];
+    rec.runs_completed = static_cast<std::uint32_t>(std::strtoul(cols[2].c_str(), nullptr, 10));
+    rec.best_clear_time_s = std::strtod(cols[3].c_str(), nullptr);
+    const unsigned t_u = static_cast<unsigned>(std::strtoul(cols[4].c_str(), nullptr, 10));
+    rec.highest_tier_cleared =
+        (t_u >= 2u) ? DungeonDifficultyTier::AnomalySurge
+                    : ((t_u == 1u) ? DungeonDifficultyTier::Hard : DungeonDifficultyTier::Normal);
+    rec.total_enemies_killed = static_cast<std::uint32_t>(std::strtoul(cols[5].c_str(), nullptr, 10));
+    rec.total_bosses_defeated = static_cast<std::uint32_t>(std::strtoul(cols[6].c_str(), nullptr, 10));
+    rec.total_loot_opened = static_cast<std::uint32_t>(std::strtoul(cols[7].c_str(), nullptr, 10));
+    rec.total_credits_earned = static_cast<std::uint32_t>(std::strtoul(cols[8].c_str(), nullptr, 10));
+    if (cols.size() >= 10u && !cols[9].empty()) {
+      std::size_t a_start = 0u;
+      while (a_start <= cols[9].size()) {
+        const std::size_t comma = cols[9].find(',', a_start);
+        const std::string tok = (comma == std::string::npos)
+                                    ? cols[9].substr(a_start)
+                                    : cols[9].substr(a_start, comma - a_start);
+        if (!tok.empty()) {
+          rec.extracted_artifacts.push_back(tok);
+        }
+        if (comma == std::string::npos) {
+          break;
+        }
+        a_start = comma + 1u;
+      }
+    }
+    records_.push_back(std::move(rec));
+  }
 }
 
 }  // namespace shooter::gameplay

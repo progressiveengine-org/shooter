@@ -307,6 +307,16 @@ void testDifficultyMutatorsAndCodexStats() {
   expect(hud_sum.find("CODEX: 2 CLEARS") != std::string::npos,
          "Codex formats concise HUD summary string");
 
+  // 4b) Codex serialize/deserialize round-trip persistence.
+  const std::string serialized_codex = codex.serializeToString();
+  DungeonCodexTracker restored_codex;
+  restored_codex.deserializeFromString(serialized_codex);
+  const auto* r_rec = restored_codex.findRecord("underground_cryo_vault");
+  expect(r_rec != nullptr && r_rec->runs_completed == 2u &&
+             r_rec->highest_tier_cleared == DungeonDifficultyTier::AnomalySurge &&
+             !r_rec->extracted_artifacts.empty(),
+         "Codex serializes and deserializes clear counts, highest tier, and rare artifacts");
+
   // 5) Custom mutator bitmask override on Normal tier (DeepFreeze + HighYieldLoot only).
   DungeonSystem custom_sys;
   const std::uint32_t custom_mask =

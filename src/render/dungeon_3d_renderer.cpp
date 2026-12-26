@@ -1391,12 +1391,22 @@ void Dungeon3DRenderer::rebuildFloor(
                      pipe_flange_mat, "pipemaze_wall_clamp_" + std::to_string(ci));
           ++stats_.static_arch_mesh_count;
         }
-        // Grounded steel sump-grate floor runners flanking the intake catwalk.
+        // Grounded dark slatted sump-drainage grates with subtle emerald under-glow flanking intake.
         if (room.half_extents.z <= 8.0) {
-          addBoxMesh(arch_group_, 1.25, 0.04, room.half_extents.z * 1.40,
-                     {room.center.x + static_cast<double>(sx) * 3.1, fy + 0.02, room.center.z},
-                     pipe_flange_mat, "pipemaze_sump_grate_" + std::to_string(sx > 0 ? 1 : 0));
-          ++stats_.static_arch_mesh_count;
+          auto dark_grate_mat = makeSurfaceMat(0x182126u, 14.0, "pipemaze_dark_grate");
+          const double gx = room.center.x + static_cast<double>(sx) * 3.1;
+          addBoxMesh(arch_group_, 1.28, 0.03, room.half_extents.z * 1.38,
+                     {gx, fy + 0.016, room.center.z}, dark_grate_mat,
+                     "pipemaze_sump_bed_" + std::to_string(sx > 0 ? 1 : 0));
+          addBoxMesh(arch_group_, 0.14, 0.025, room.half_extents.z * 1.26,
+                     {gx, fy + 0.028, room.center.z}, valve_glow_mat,
+                     "pipemaze_sump_glow_" + std::to_string(sx > 0 ? 1 : 0));
+          for (int si = -2; si <= 2; ++si) {
+            addBoxMesh(arch_group_, 1.30, 0.036, 0.14,
+                       {gx, fy + 0.034, room.center.z + static_cast<double>(si) * 1.45},
+                       pipe_flange_mat, "pipemaze_sump_slat_" + std::to_string(si));
+          }
+          stats_.static_arch_mesh_count += 7u;
         }
       }
       for (int pi = 0; pi < 3; ++pi) {
@@ -1536,13 +1546,40 @@ void Dungeon3DRenderer::rebuildFloor(
         }
         stats_.static_arch_mesh_count += 7u;
       }
-      // Subtle horizontal frosted architectural seam rails along CryoVault walls for panel relief.
+      // Subtle horizontal frosted architectural seam rails & vertical cryo portal conduits.
       for (int sx : {-1, 1}) {
         addBoxMesh(arch_group_, 0.14, 0.10, room.half_extents.z * 1.86,
                    {room.center.x + static_cast<double>(sx) * (room.half_extents.x - 0.32),
                     fy + 2.45, room.center.z},
                    pod_cap_mat, "cryo_wall_seam_rib");
-        ++stats_.static_arch_mesh_count;
+        // Vertical dark-steel cryo conduit pipes with glowing ice-blue collars flanking the portal.
+        const double jx = room.center.x + static_cast<double>(sx) * (room.half_extents.x - 0.65);
+        const double jz = room.center.z - room.half_extents.z + 0.55;
+        auto pipe_j = fs::make<fs::Mesh>(fs::cylinderGeometry(0.11, 0.11, std::min(3.5, ch - 1.2), 10), pod_cap_mat);
+        pipe_j->position.set(jx, fy + std::min(3.5, ch - 1.2) * 0.5, jz);
+        arch_group_->add(pipe_j);
+        auto j_ring_geo = fs::torusGeometry(0.16, 0.032, 6, 14);
+        j_ring_geo->rotateX(kHalfPi);
+        auto j_ring = fs::make<fs::Mesh>(j_ring_geo, pod_core_mat);
+        j_ring->position.set(jx, fy + 2.15, jz);
+        arch_group_->add(j_ring);
+        stats_.static_arch_mesh_count += 3u;
+      }
+      // Translucent glacier ice-crystal clusters blending permafrost outcrops into the specimen hall.
+      if (room.half_extents.z >= 9.0) {
+        for (int sx : {-1, 1}) {
+          const double ix = room.center.x + static_cast<double>(sx) * (room.half_extents.x - 3.6);
+          const double iz = room.center.z + 7.2;
+          auto shard_a = fs::make<fs::Mesh>(fs::coneGeometry(0.42, 1.55, 5), cryo_frost_mat);
+          shard_a->position.set(ix, fy + 0.72, iz);
+          shard_a->rotation.z = static_cast<double>(sx) * 0.22;
+          arch_group_->add(shard_a);
+          auto shard_b = fs::make<fs::Mesh>(fs::coneGeometry(0.28, 1.05, 5), cryo_frost_mat);
+          shard_b->position.set(ix - static_cast<double>(sx) * 0.38, fy + 0.48, iz + 0.28);
+          shard_b->rotation.z = static_cast<double>(sx) * 0.36;
+          arch_group_->add(shard_b);
+          stats_.static_arch_mesh_count += 2u;
+        }
       }
     }
 
