@@ -450,7 +450,15 @@ void buildTungstenBeltArenaCover(const std::shared_ptr<fs::Group>& parent,
     addBoxMesh(seg, 2.8, 0.09, 1.16, {0.0, 0.72, 0.0}, (i % 2 == 0) ? cyan_vent_mat : slag_mat,
                "tungsten_mid_seam");
     parent->add(seg);
-    mesh_count += 6u;
+    // Glowing radial magma fracture conduit linking the central crater to each belt bunker!
+    auto spoke = fs::make<fs::Group>();
+    spoke->position.set(room.center.x + std::cos(ang) * (ring_r * 0.62), floor_y + 0.04,
+                        room.center.z + std::sin(ang) * (ring_r * 0.62));
+    spoke->rotation.y = -ang + kHalfPi;
+    addBoxMesh(spoke, 0.24, 0.05, ring_r * 0.56, {0.0, 0.0, 0.0},
+               (i % 2 == 0) ? plasma_fissure_mat : slag_mat, "tungsten_radial_fissure");
+    parent->add(spoke);
+    mesh_count += 7u;
   }
 
   // 3) Towering fractured equatorial tungsten monolith ribs framing the outer chamber rim.
@@ -2082,7 +2090,9 @@ ArenaGeometrySpec buildDungeonFloorArena(const gameplay::DungeonSystem& sys,
     out_scene->scene = fs::make<fs::Scene>();
     out_scene->scene->name = "shooter_dungeon_floor_" + std::to_string(fl->floor_number);
     out_scene->scene->background = fs::Color(fl->fog_color_hex);
-    out_scene->scene->fog = std::make_shared<fs::Fog>(fs::Color(fl->fog_color_hex), 12.0, 62.0);
+    const double fog_near = (fl->ceiling_height_m >= 9.0) ? 18.0 : 12.0;
+    const double fog_far = (fl->ceiling_height_m >= 9.0) ? 96.0 : 66.0;
+    out_scene->scene->fog = std::make_shared<fs::Fog>(fs::Color(fl->fog_color_hex), fog_near, fog_far);
 
     // Strictly 2 static base scene lights (identical to range/biome maps) + ZERO dynamic lights.
     auto hemi = fs::hemisphereLight(fs::Color(0xd0e6fc), fs::Color(0x2d3542), 0.96);

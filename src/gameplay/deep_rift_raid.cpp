@@ -27,7 +27,7 @@ DungeonDefinition makeWaldauDeepRiftRaidDungeon() {
   {
     FloorLayout f1{};
     f1.floor_number = 1u;
-    f1.name = "COLLAPSED GRANITE ADIT";
+    f1.name = "GRANITE ADIT";
     f1.subtitle = "Span the granite chasm with Timber Bridge, repel bots & Kinetics";
     f1.primary_theme = DungeonRoomTheme::GraniteAdit;
     f1.floor_y_m = 0.0;
@@ -153,7 +153,7 @@ DungeonDefinition makeWaldauDeepRiftRaidDungeon() {
   {
     FloorLayout f2{};
     f2.floor_number = 2u;
-    f2.name = "MARSHAK VITRIFIED GALLERIES";
+    f2.name = "MARSHAK GALLERIES";
     f2.subtitle = "Ground plasma arcs with Pylons, defeat SLAG GOLEM, reach Safe Room #1";
     f2.primary_theme = DungeonRoomTheme::VitrifiedGallery;
     f2.floor_y_m = -22.0;
@@ -276,7 +276,7 @@ DungeonDefinition makeWaldauDeepRiftRaidDungeon() {
   {
     FloorLayout f3{};
     f3.floor_number = 3u;
-    f3.name = "ACID COLLECTOR & LOW-G SHAFT";
+    f3.name = "ACID & 0.62G SHAFT";
     f3.subtitle = "Equip Gas Mask (F7), bridge Acid Vats, traverse 0.62g platforms, find Vault";
     f3.primary_theme = DungeonRoomTheme::AcidCollector;
     f3.floor_y_m = -44.0;
@@ -391,7 +391,7 @@ DungeonDefinition makeWaldauDeepRiftRaidDungeon() {
   {
     FloorLayout f4{};
     f4.floor_number = 4u;
-    f4.name = "CRYO POCKET & BLAST AIRLOCK";
+    f4.name = "CRYO POCKET -75C";
     f4.subtitle = "Survive -75 C with Barrel Stoves, bridge Thin Ice, hold Blast Airlock breach";
     f4.primary_theme = DungeonRoomTheme::CryoPocket;
     f4.floor_y_m = -68.0;
@@ -401,7 +401,7 @@ DungeonDefinition makeWaldauDeepRiftRaidDungeon() {
     f4.radar_jammed_by_depth = true;
     f4.fog_color_hex = 0x102535u;
     f4.fog_density = 0.017;
-    f4.spawn_pos = Vec3{0.0, -68.0, 20.0};
+    f4.spawn_pos = Vec3{0.0, -68.0, 15.5};
     f4.spawn_yaw_rad = 0.0;
 
     RoomNode r401{};
@@ -517,7 +517,7 @@ DungeonDefinition makeWaldauDeepRiftRaidDungeon() {
   {
     FloorLayout f5{};
     f5.floor_number = 5u;
-    f5.name = "SHATTERED TUNGSTEN ARENA";
+    f5.name = "TUNGSTEN ARENA";
     f5.subtitle = "Use Tungsten Belt cover, build Pylons in Phase 2, slay RIFT-LEVIATHAN";
     f5.primary_theme = DungeonRoomTheme::TungstenArena;
     f5.floor_y_m = -96.0;
@@ -527,7 +527,7 @@ DungeonDefinition makeWaldauDeepRiftRaidDungeon() {
     f5.radar_jammed_by_depth = true;
     f5.fog_color_hex = 0x16121fu;
     f5.fog_density = 0.011;
-    f5.spawn_pos = Vec3{0.0, -96.0, 29.5};
+    f5.spawn_pos = Vec3{0.0, -96.0, 22.0};
     f5.spawn_yaw_rad = 0.0;
 
     RoomNode r501{};
@@ -608,11 +608,11 @@ DungeonDefinition makeWaldauDeepRiftRaidDungeon() {
     w5.trigger_radius_m = 28.0;
     w5.spawns = {
         {true, MobKind::GravBehemoth, render::HeroEntityKind::RiftLeviathan,
-         Vec3{0.0, -96.0, -4.0}, kPi, 2400.0f, true, "RIFT-LEVIATHAN"},
+         Vec3{0.0, -96.0, -2.0}, kPi, 2400.0f, true, "RIFT-LEVIATHAN"},
         {true, MobKind::Kinetic, render::HeroEntityKind::CorruptedFactoryBot,
-         Vec3{-8.5, -96.0, 4.5}, kPi, 180.0f, false, "RIFT SENTINEL-W"},
+         Vec3{-7.8, -96.0, 5.2}, kPi, 180.0f, false, "RIFT SENTINEL-W"},
         {false, MobKind::VoltPack, render::HeroEntityKind::CorruptedFactoryBot,
-         Vec3{8.5, -96.0, 4.5}, kPi, 140.0f, false, "RIFT HOUND-E"},
+         Vec3{7.8, -96.0, 5.2}, kPi, 140.0f, false, "RIFT HOUND-E"},
     };
     f5.waves.push_back(std::move(w5));
     def.floors.push_back(std::move(f5));

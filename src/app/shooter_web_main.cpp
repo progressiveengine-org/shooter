@@ -12203,10 +12203,17 @@ struct WebShooterApp {
       }
       std::string mid_label = "BREAKER: OFF";
       bool mid_ok = false;
-      if (has_switch) {
+      const bool has_low_g = (fl != nullptr && std::abs(fl->gravity_scale - 1.0) > 0.05);
+      if (has_switch && has_low_g) {
+        char gbuf[36];
+        std::snprintf(gbuf, sizeof(gbuf), "%.2fG | %s", fl->gravity_scale,
+                      all_switches_on ? "SW ON" : "SW OFF");
+        mid_label = gbuf;
+        mid_ok = all_switches_on;
+      } else if (has_switch) {
         mid_label = all_switches_on ? "AIRLOCK OPEN" : "BREAKER: OFF";
         mid_ok = all_switches_on;
-      } else if (fl != nullptr && std::abs(fl->gravity_scale - 1.0) > 0.05) {
+      } else if (has_low_g) {
         char gbuf[32];
         std::snprintf(gbuf, sizeof(gbuf), "GRAV: %.2fG", fl->gravity_scale);
         mid_label = gbuf;
@@ -15933,9 +15940,21 @@ struct WebShooterApp {
       g.font("600 8.5px ui-monospace, monospace");
       g.textAlign("center");
       g.fillStyle("rgba(238, 226, 208, 0.94)");
+      std::string boss_hint = "APEX MINI-BOSS  |  JUMP (SPACE) THE SEISMIC WAVES";
+      if (hud_state.mob_boss_name == "RIFT-LEVIATHAN") {
+        if (hud_state.mob_boss_phase <= 1u) {
+          boss_hint = "RAID BOSS  |  P1 ARMORED CARAPACE - USE AP / WEAKPOINTS";
+        } else if (hud_state.mob_boss_phase == 2u) {
+          boss_hint = "RAID BOSS  |  P2 SEISMIC SHATTER & ARCS - BUILD PYLONS";
+        } else {
+          boss_hint = "RAID BOSS  |  P3 EXPOSED CORE ENRAGE - FOCUS FIRE!";
+        }
+      } else if (hud_state.mob_boss_name == "SLAG GOLEM") {
+        boss_hint = "VITRIFIED MINI-BOSS  |  BUILD PYLONS & DODGE SLAMS";
+      }
       g.fillText("HP " +
                      std::to_string(static_cast<int>(std::lround(ratio * 100.0))) +
-                     "%  |  APEX MINI-BOSS  |  JUMP (SPACE) THE SEISMIC WAVES",
+                     "%  |  " + boss_hint,
                  bx + bw * 0.5, by + bar_h + 10.0);
       g.textAlign("left");
     }

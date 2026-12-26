@@ -27,6 +27,7 @@
 
 #include "gameplay/deep_rift_raid.hpp"
 #include "gameplay/dungeon_system.hpp"
+#include "net/sim_loopback.hpp"
 #include "render/dungeon_3d_renderer.hpp"
 #include "render/pe_shooter_scene.hpp"
 #include "spatial/bvh3d.hpp"
@@ -412,6 +413,33 @@ void testFullFiveFloorVerticalProgression() {
   }
 }
 
+void testDeepFloorPhysicsGrounding() {
+  // Regression guard: ensure deep subterranean floors (Floor 4 at Y=-68 m and
+  // Floor 5 at Y=-96 m) stay firmly grounded under stepCharacterPhysics rather
+  // than triggering any shallow surface void-fallback clamp!
+  DungeonSystem sys;
+  sys.loadDungeon(makeWaldauDeepRiftRaidDungeon(), DungeonDifficultyTier::Normal, 4u);
+  for (std::uint32_t floor_num : {4u, 5u}) {
+    CHECK(sys.transitionToFloor(floor_num));
+    const FloorLayout* fl = sys.currentFloor();
+    CHECK(fl != nullptr);
+    spatial::Bvh3D bvh;
+    CHECK(rebuildDungeonCollisionBvh(sys, bvh) >= 120u);
+
+    CharacterProxyState ch{};
+    ch.position = fl->spawn_pos;
+    ch.grounded = true;
+    ch.alive = true;
+    InputCmd cmd{};
+    for (int i = 0; i < 60; ++i) {
+      net::stepCharacterKinematics(ch, cmd, bvh, kFixedDt);
+    }
+    CHECK(std::abs(ch.position.y - fl->floor_y_m) < 0.20);
+    CHECK(ch.grounded);
+  }
+  std::printf("[PASS] Deep subterranean physics grounding regression (Floor 4 Y=-68m & Floor 5 Y=-96m)\n");
+}
+
 void testAllFiveFloorsRenderWithZeroDynamicLights() {
 #if SH_HAS_PROGRESSIVE_ENGINE
   DungeonSystem sys;
@@ -440,6 +468,7 @@ void testAllFiveFloorsRenderWithZeroDynamicLights() {
 
 int main() {
   testFullFiveFloorVerticalProgression();
+  testDeepFloorPhysicsGrounding();
   testAllFiveFloorsRenderWithZeroDynamicLights();
   std::printf("[ALL PASS] Step 20 Flagship 5-Floor Waldau Deep Rift Raid tests succeeded!\n");
   return 0;

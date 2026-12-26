@@ -400,7 +400,8 @@ void stepCharacterKinematics(CharacterProxyState& state,
   }
 
   // Fallback floor safety when world has no floor below the character.
-  if (state.position.y < -50.0) {
+  // Keep deep below multi-floor subterranean raid dungeons (Floor 5 sits at Y=-96 m).
+  if (state.position.y < -320.0) {
     state.position.y = 0.0;
     state.velocity.y = 0.0;
     state.grounded = true;
