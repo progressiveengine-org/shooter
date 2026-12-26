@@ -85,6 +85,7 @@ struct ArenaBuilder {
       pe_scene->radio_ping_groups.clear();
       pe_scene->mob_renderer.clear();
       pe_scene->hero_renderer.clear();
+      pe_scene->dungeon_renderer.clear();
       if (pe_scene->expedition_staging_group) {
         pe_scene->expedition_staging_group->removeFromParent();
         pe_scene->expedition_staging_group.reset();
@@ -4977,6 +4978,24 @@ void ShooterPeScene::syncExpeditionStagingProps(const Vec3& anchor_pos) {
   }
   expedition_staging_prop_count = avail;
   expedition_staging_group->updateMatrixWorld(true);
+}
+
+void ShooterPeScene::syncDungeon(const gameplay::DungeonSystem& dungeon,
+                                 double elapsed_s) {
+  if (!scene || !dungeon.isActive()) {
+    return;
+  }
+  if (!dungeon_renderer.isInitialized() ||
+      dungeon_renderer.attachedScene() != scene.get()) {
+    dungeon_renderer.init(scene);
+    if (const auto* fl = dungeon.currentFloor()) {
+      dungeon_renderer.rebuildFloor(*fl, &dungeon_props, &world_textures);
+    }
+  }
+  dungeon_renderer.sync(dungeon, &dungeon_props, elapsed_s);
+  if (auto dr = dungeon_renderer.root()) {
+    dr->updateMatrixWorld(true);
+  }
 }
 
 namespace {

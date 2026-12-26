@@ -545,6 +545,28 @@ struct CombatHudState {
   std::string wildlife_warning_banner;   // e.g. "[! BEAR THREAT DISPLAY ! BACK OFF]"
   std::vector<HudBestiaryRow> wildlife_codex_rows;
 
+  // Step 19: Multi-Level Subterranean Dungeon & Tactical Building Telemetry.
+  bool dungeon_hud_active = false;
+  std::string dungeon_title;
+  std::string dungeon_floor_label;
+  std::string dungeon_difficulty_label;
+  double dungeon_temp_c = 12.0;
+  double dungeon_core_temp_c = 37.0;
+  double dungeon_suit_battery = 1.0;
+  double dungeon_cryo_vignette = 0.0;
+  double dungeon_radar_signal = 1.0;
+  bool dungeon_radar_online = true;
+  bool dungeon_warmed_by_stove = false;
+  bool dungeon_build_mode = false;
+  std::string dungeon_selected_buildable;
+  std::string dungeon_build_hint;
+  bool dungeon_ghost_valid = false;
+  std::string dungeon_ghost_reason;
+  std::uint32_t dungeon_scrap_parts = 0;
+  std::uint32_t dungeon_electronics_parts = 0;
+  std::uint32_t dungeon_built_count = 0;
+  double dungeon_run_timer_s = 0.0;
+
   HitMarkerKind hit_marker = HitMarkerKind::None;
   double hit_marker_timer_s = 0.0;
   std::vector<DamageIndicator> damage_indicators;
@@ -570,6 +592,13 @@ struct CombatHudState {
  * byte-for-byte unaffected and the right-column widgets below never overlap.
  */
 [[nodiscard]] double wildlifeHudPillReserve(const CombatHudState& state) noexcept;
+
+/**
+ * Vertical space (px) the Step-19 subterranean dungeon status strip occupies in
+ * the right HUD column directly beneath the biome/wildlife strips. Always `0.0`
+ * when `dungeon_hud_active` is false so non-dungeon layouts stay unchanged.
+ */
+[[nodiscard]] double dungeonHudPillReserve(const CombatHudState& state) noexcept;
 
 /**
  * Vector combat HUD drawn via Progressive Engine's `fs::Canvas` / `fs::Ctx2D`

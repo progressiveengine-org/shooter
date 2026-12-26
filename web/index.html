@@ -695,6 +695,8 @@
     <button id="step16-spawn-mob" class="util-btn" type="button" aria-label="Spawn the next unique-ability mob ahead">Spawn Mob</button>
     <button id="step16-spawn-boss" class="util-btn" type="button" aria-label="Spawn the Grav-Behemoth boss ahead">Spawn Boss</button>
     <button id="step16-bestiary" class="util-btn" type="button" aria-label="Open the Mob Bestiary codex and trophy vault">Bestiary</button>
+    <button id="step19-dungeon" class="util-btn" type="button" aria-label="Enter or descend Subterranean Dungeon">Dungeon [End]</button>
+    <button id="step19-build" class="util-btn" type="button" aria-label="Toggle Tactical Dungeon Build Mode">Build [Ins]</button>
   </div>
 
   <div id="chat-bar" aria-label="Live chat">
@@ -779,6 +781,8 @@
       <span><strong>Map Editor</strong> Wildlife Prey Zone / Predator Den Brushes Spawn Native Herds</span>
       <span><strong>Rift Ladders / Zips</strong> [E] Climb 14m Cliff Ladder / Ride Abyss Zipline</span>
       <span><strong>EMP / Spore</strong> Shoot Power Station Transformer (15m Blue Ring) / Rupture Spore Pod</span>
+      <span><strong>Dungeon (Step 19)</strong> ?map=dungeon&amp;floor=1..2 | [End] Enter/Descend | [E] Switches/Lifts/Caches</span>
+      <span><strong>Tactical Build</strong> [Ins] Build Ghost (Green/Red) | [PgUp/PgDn] 5 Buildables | [Enter] Place</span>
     </div>
   </details>
 
@@ -796,6 +800,7 @@
           <option value="baunatal">Baunatal Extraction</option>
           <option value="parkhaus">Parkhaus Tactical</option>
           <option value="world">World Biomes &amp; Rift</option>
+          <option value="dungeon">Subterranean Dungeon (Step 19)</option>
         </select>
       </div>
       <div class="stage-row">
@@ -805,6 +810,7 @@
           <option value="parkhaus">Parkhaus 4-Floor GLB</option>
           <option value="baunatal">Baunatal ZOB (Real GLB)</option>
           <option value="world">World Biomes + Deep Rift (240m)</option>
+          <option value="dungeon">Subterranean Proving Dungeon (2F)</option>
         </select>
       </div>
       <div class="stage-row">
@@ -844,6 +850,7 @@
       <div id="step13-hint">9 Binos | 0 Drone | - Tripwire | = C4 | F9 / Shift+N Thermal | F10 Replay | F11 Contract | / Squad Orders</div>
       <div id="step17-hint">World Biomes: Home Cycles Season | E on Arcane Pad Teleports | Deep Rift Raid at Y=-14m</div>
       <div id="step18-hint"><strong>Step 18 Wildlife</strong> 8 forest species | Wind/Scent stealth | Seasonal snow tracks | [E] Field-Dress &amp; Village Hunter Trade</div>
+      <div id="step18-hint"><strong>Step 19 Dungeon</strong> Multi-Floor Shaft | [End] Enter/Descend | [Ins] Build Ghost | Bridge / Pylon / Barricade / Stove / Mesh Relay</div>
     </div>
   </aside>
 
@@ -875,7 +882,8 @@
       const defaultUrl = 'ws://127.0.0.1:27016';
 
       mapSelect.value = (initialMap === 'baunatal' || initialMap === 'parkhaus' ||
-                         initialMap === 'world' || initialMap === 'biomes')
+                         initialMap === 'world' || initialMap === 'biomes' ||
+                         initialMap === 'dungeon')
         ? ((initialMap === 'biomes') ? 'world' : initialMap)
         : 'range';
       modeSelect.value = (initialMode === 'extraction') ? 'extraction' : 'domination';
@@ -902,7 +910,9 @@
           ? 'Baunatal ZOB'
           : ((mapSelect.value === 'parkhaus')
               ? 'Parkhaus 4F'
-              : ((mapSelect.value === 'world') ? 'World Biomes & Rift' : 'Range'));
+              : ((mapSelect.value === 'world')
+                  ? 'World Biomes & Rift'
+                  : ((mapSelect.value === 'dungeon') ? 'Proving Dungeon' : 'Range')));
         const modeLabel = (modeSelect.value === 'extraction') ? 'Extraction' : 'Domination';
         if (existingConnect) {
           meta.textContent = 'Live: ' + existingConnect + ' | ' + mapLabel + ' / ' + modeLabel;
@@ -958,7 +968,8 @@
         'local-ws': { map: 'range', mode: 'extraction', url: 'ws://127.0.0.1:27016', connect: 'ws://127.0.0.1:27016' },
         'baunatal': { map: 'baunatal', mode: 'extraction', url: 'ws://eu-west.baunatal-ext.local:27016', connect: null },
         'parkhaus': { map: 'parkhaus', mode: 'domination', url: 'ws://parkhaus-arena.local:27016', connect: null },
-        'world': { map: 'world', mode: 'extraction', url: 'ws://127.0.0.1:27016', connect: null }
+        'world': { map: 'world', mode: 'extraction', url: 'ws://127.0.0.1:27016', connect: null },
+        'dungeon': { map: 'dungeon', mode: 'extraction', url: 'ws://127.0.0.1:27016', connect: null }
       };
 
       function applyRoom(roomId, navigate) {
@@ -980,7 +991,9 @@
               ? 'parkhaus'
               : ((initialMap === 'world' || initialMap === 'biomes')
                   ? 'world'
-                  : (existingConnect ? 'local-ws' : 'solo')));
+                  : ((initialMap === 'dungeon')
+                      ? 'dungeon'
+                      : (existingConnect ? 'local-ws' : 'solo'))));
         roomSelect.value = guessedRoom;
         roomSelect.addEventListener('change', function () {
           applyRoom(roomSelect.value, false);
@@ -1002,7 +1015,7 @@
        client binds its own keydown on window and reads `code`, so preventDefault()
        alone is enough: the event still reaches the game, the browser chrome does not. */
     (function functionKeyGuard() {
-      const swallowed = { F9: true, F10: true, F11: true };
+      const swallowed = { F9: true, F10: true, F11: true, Insert: true, End: true, PageUp: true, PageDown: true };
 
       function isTextEntry(el) {
         if (!el) return false;
@@ -1501,6 +1514,22 @@
         step16BestiaryBtn.addEventListener('click', function () {
           const tab = callStep16Export('_sh_open_bestiary');
           flashStep16(step16BestiaryBtn, tab === 7);
+        });
+      }
+
+      // Step 19: Multi-Level Dungeon & Tactical Building quick-action pills.
+      const step19DungeonBtn = document.getElementById('step19-dungeon');
+      const step19BuildBtn = document.getElementById('step19-build');
+      if (step19DungeonBtn) {
+        step19DungeonBtn.addEventListener('click', function () {
+          const fl = callStep16Export('_sh_enter_dungeon');
+          flashPill(step19DungeonBtn, typeof fl === 'number' && fl > 0);
+        });
+      }
+      if (step19BuildBtn) {
+        step19BuildBtn.addEventListener('click', function () {
+          const on = callStep16Export('_sh_toggle_dungeon_build_mode');
+          flashPill(step19BuildBtn, on === 1);
         });
       }
     })();

@@ -76,6 +76,7 @@ if(SH_WASM)
     src/gameplay/mobs_and_lairs.cpp
     src/gameplay/biomes_and_seasons.cpp
     src/gameplay/wildlife_and_hunting.cpp
+    src/gameplay/dungeon_system.cpp
     src/adapters/ecosystem_bridges.cpp
     src/render/combat_vfx.cpp
     src/render/combat_hud.cpp
@@ -84,6 +85,7 @@ if(SH_WASM)
     src/render/mob_3d_renderer.cpp
     src/render/hero_entity_renderer.cpp
     src/render/dungeon_prop_catalog.cpp
+    src/render/dungeon_3d_renderer.cpp
     src/render/biome_world_builder.cpp
     src/render/wildlife_3d_renderer.cpp
     src/render/pe_shooter_scene.cpp
@@ -208,6 +210,7 @@ add_library(shooter_core STATIC
   src/gameplay/mobs_and_lairs.cpp
   src/gameplay/biomes_and_seasons.cpp
   src/gameplay/wildlife_and_hunting.cpp
+  src/gameplay/dungeon_system.cpp
   src/adapters/ecosystem_bridges.cpp
   src/render/combat_vfx.cpp
   src/render/combat_hud.cpp
@@ -216,6 +219,7 @@ add_library(shooter_core STATIC
   src/render/mob_3d_renderer.cpp
   src/render/hero_entity_renderer.cpp
   src/render/dungeon_prop_catalog.cpp
+  src/render/dungeon_3d_renderer.cpp
   src/render/biome_world_builder.cpp
   src/render/wildlife_3d_renderer.cpp
   src/render/pe_shooter_scene.cpp
@@ -329,6 +333,7 @@ if(SH_TESTS)
       step16_mobs_render_test
       phase2_hero_models_render_test
       phase3_dungeon_props_test
+      step19_dungeon_building_test
       step17_biomes_world_test
       step18_wildlife_hunting_test
       step18_wildlife_render_test

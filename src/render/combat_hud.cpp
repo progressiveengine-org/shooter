@@ -2095,6 +2095,25 @@ void drawMinimapRadar(fs::Ctx2D& g, const CombatHudState& s, int w) {
   g.closePath();
   g.fill();
 
+  // Step 19: Deep subterranean radar jamming until a BaunaMesh Relay is built.
+  if (s.dungeon_hud_active && !s.dungeon_radar_online) {
+    g.fillStyle("rgba(10, 14, 18, 0.78)");
+    g.fillRect(rx, ry, radar_size, radar_size);
+    g.fillStyle("rgba(248, 113, 113, 0.14)");
+    for (double sy = ry; sy < ry + radar_size; sy += 5.0) {
+      g.fillRect(rx, sy, radar_size, 1.5);
+    }
+    g.font("700 9px ui-monospace, monospace");
+    g.textAlign("center");
+    g.textBaseline("middle");
+    g.fillStyle("rgba(252, 165, 165, 0.96)");
+    g.fillText("RADAR JAMMED", cx, cy - 6.0);
+    g.font("600 7.5px ui-monospace, monospace");
+    g.fillStyle("rgba(186, 230, 253, 0.92)");
+    g.fillText("BUILD MESH RELAY", cx, cy + 8.0);
+    g.textAlign("left");
+  }
+
   g.restore();
 
   // Outer radar ring stroke.
@@ -7099,6 +7118,22 @@ void drawMobStatusInterference(fs::Ctx2D& g, const CombatHudState& s, int w, int
     }
   }
 
+  // --- Step 19: -75 C Cryo frost edge vignette. ---
+  const double cryo = std::clamp(s.dungeon_cryo_vignette, 0.0, 1.0);
+  if (cryo > 0.02) {
+    const double cx = fw * 0.5;
+    const double cy = fh * 0.5;
+    const double outer_r = std::hypot(cx, cy);
+    const double inner_r = std::min(fw, fh) * (0.45 - 0.15 * cryo);
+    const fs::CanvasGradient frost =
+        g.createRadialGradient(cx, cy, inner_r, cx, cy, outer_r);
+    frost.addColorStop(0.0, "rgba(125, 211, 252, 0.0)");
+    frost.addColorStop(0.68, rgbaCss(125, 211, 252, 0.16 * cryo));
+    frost.addColorStop(1.0, rgbaCss(186, 230, 253, 0.56 * cryo));
+    g.fillStyle(frost);
+    g.fillRect(0.0, 0.0, fw, fh);
+  }
+
   // --- VoltPack EMP glitch bar: cyan horizontal scanline interference. ---
   const double emp = std::clamp(s.emp_disrupt_alpha, 0.0, 1.0);
   if (emp > 0.02) {
@@ -7556,6 +7591,61 @@ void drawLobbyScoreboardOverlay(fs::Ctx2D& g, const CombatHudState& s, int w,
  * workbench panels so nothing ever overlaps.
  */
 void drawContractAndSquadObjective(fs::Ctx2D& g, const CombatHudState& s, int w) {
+  // Step 19: right-column dungeon status strip + bottom-center tactical build bar.
+  if (s.dungeon_hud_active) {
+    const double fw = static_cast<double>(w);
+    const double right_reserve =
+        (s.gunsmith_inspect_open || s.map_editor_open) ? kRightPanelReserve : 0.0;
+    const double pw = std::min(250.0, std::max(190.0, fw * 0.24));
+    const double px = std::max(8.0, fw - pw - 16.0 - right_reserve);
+    const double py = kBiomeContractDockY + biomeHudPillReserve(s) + wildlifeHudPillReserve(s);
+    const double ph = 46.0;
+    const bool cold = (s.dungeon_temp_c <= -15.0 && !s.dungeon_warmed_by_stove);
+    const int ar = cold ? 125 : (s.dungeon_radar_online ? kGreenR : kAmberR);
+    const int ag = cold ? 211 : (s.dungeon_radar_online ? kGreenG : kAmberG);
+    const int ab = cold ? 252 : (s.dungeon_radar_online ? kGreenB : kAmberB);
+
+    g.fillStyle("rgba(10, 14, 18, 0.90)");
+    g.beginPath();
+    g.roundRect(px, py, pw, ph, 4.5);
+    g.fill();
+    g.strokeStyle(rgbaCss(ar, ag, ab, 0.72));
+    g.lineWidth(1.2);
+    g.beginPath();
+    g.roundRect(px, py, pw, ph, 4.5);
+    g.stroke();
+
+    g.fillStyle(rgbaCss(ar, ag, ab, 0.96));
+    g.beginPath();
+    g.roundRect(px + 4.0, py + 6.0, 3.5, ph - 12.0, 1.5);
+    g.fill();
+
+    g.font("700 8.5px ui-monospace, monospace");
+    g.textAlign("left");
+    g.textBaseline("middle");
+    g.fillStyle("rgba(236, 244, 250, 0.98)");
+    g.fillText(s.dungeon_floor_label.empty() ? "SUBTERRANEAN DUNGEON" : s.dungeon_floor_label,
+               px + 13.0, py + 12.0, pw - 20.0);
+
+    char env_buf[96];
+    std::snprintf(env_buf, sizeof(env_buf), "TEMP %.0fC | BAT %d%% | MESH %s",
+                  s.dungeon_temp_c,
+                  static_cast<int>(std::lround(std::clamp(s.dungeon_suit_battery, 0.0, 1.0) * 100.0)),
+                  s.dungeon_radar_online ? "OK" : "JAM");
+    g.font("600 7.5px ui-monospace, monospace");
+    g.fillStyle(cold ? "rgba(186, 230, 253, 0.98)" : rgbaCss(kMutedR, kMutedG, kMutedB, 0.96));
+    g.fillText(env_buf, px + 13.0, py + 24.5, pw - 20.0);
+
+    char bld_buf[96];
+    std::snprintf(bld_buf, sizeof(bld_buf), "SCRAP %u  ELEC %u  BUILT %u  [INS] BUILD",
+                  static_cast<unsigned>(s.dungeon_scrap_parts),
+                  static_cast<unsigned>(s.dungeon_electronics_parts),
+                  static_cast<unsigned>(s.dungeon_built_count));
+    g.fillStyle(rgbaCss(kAmberR, kAmberG, kAmberB, 0.95));
+    g.fillText(bld_buf, px + 13.0, py + 36.5, pw - 20.0);
+  }
+
+  // Main objective card.
   const bool has_contract = !s.contract_objective.empty();
   if (!has_contract && !s.killhouse_active) {
     return;
@@ -7568,11 +7658,10 @@ void drawContractAndSquadObjective(fs::Ctx2D& g, const CombatHudState& s, int w)
   // Docked 4 px under the radar footer; the top telemetry strip and the compass
   // live far above, so the widget never touches either of them. Step 17 slides the
   // whole cluster down by the biome pill's own reserved band so the two never
-  // overlap when the pill owns the right column, and Step 18 adds the wildlife
-  // hunting strip's band on top of that.
-  double wy = kBiomeContractDockY + biomeHudPillReserve(s) + wildlifeHudPillReserve(s);
-
-  // Main objective card.
+  // overlap when the pill owns the right column, Step 18 adds the wildlife
+  // hunting strip's band, and Step 19 adds the subterranean dungeon strip.
+  double wy = kBiomeContractDockY + biomeHudPillReserve(s) + wildlifeHudPillReserve(s) +
+              dungeonHudPillReserve(s);
   const double header_h = 18.0;
   const double body_h = 30.0;
   const double card_h = header_h + body_h + 10.0;
@@ -7687,6 +7776,13 @@ double wildlifeHudPillReserve(const CombatHudState& s) noexcept {
   }
   return kWildlifeStripHeight + kWildlifeStripGap +
          kWildlifeBagRowHeight * static_cast<double>(wildlifeHunterRowCountImpl(s));
+}
+
+double dungeonHudPillReserve(const CombatHudState& s) noexcept {
+  if (!s.dungeon_hud_active) {
+    return 0.0;
+  }
+  return 46.0 + 4.0;
 }
 
 void CombatHudState::triggerHitMarker(HitMarkerKind kind, double duration_s) {

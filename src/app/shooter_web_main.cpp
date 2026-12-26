@@ -59,6 +59,8 @@
 #include "gameplay/tactical_movement.hpp"
 #include "gameplay/vertical_and_breach.hpp"
 #include "gameplay/wildlife_and_hunting.hpp"
+#include "gameplay/dungeon_system.hpp"
+#include "render/dungeon_3d_renderer.hpp"
 #include "input/actionmap.h"
 #include "net/bitstream.hpp"
 #include "net/client_interp.hpp"
@@ -812,6 +814,18 @@ struct WebShooterApp {
   std::string wildlife_rangefinder_tag;
   double wildlife_rangefinder_tag_s = 0.0;
 
+  // Step 19: Multi-Level Subterranean Dungeon Framework & Tactical Building.
+  shooter::gameplay::DungeonSystem dungeon_sys;
+  shooter::gameplay::DungeonTickOutput last_dungeon_tick{};
+  bool is_dungeon_map = false;
+  bool dungeon_interact_latch = false;
+  bool dungeon_bvh_dirty = false;
+  std::uint32_t dungeon_last_floor_num = 0;
+  std::size_t dungeon_last_built_count = 0;
+  std::size_t dungeon_last_open_airlocks = 0;
+  std::size_t dungeon_last_broken_ice = 0;
+  bool dungeon_extra_props_requested = false;
+
   // Step 6 tactical survival state: snapshot interpolation, squad pings, utility, mod pack.
   shooter::net::SnapshotInterpolator interpolator;
   shooter::gameplay::SquadCoordinator squad;
@@ -1202,25 +1216,31 @@ struct WebShooterApp {
     // Day/night sky dome and weapon flashlight rig.
     if (pe_scene.scene) {
       // Mute legacy static hemisphere/sun/ambient lights while keeping PointLights intact.
-      for (const auto& child : pe_scene.scene->children) {
-        if (!child || child->type != fs::ObjectType::Light) {
-          continue;
+      if (is_dungeon_map) {
+        // Keep the dungeon's own subterranean base lighting and fog intact; attach flashlight only.
+        flashlight.attachToScene(pe_scene.scene);
+        flashlight.setEnabled(false);
+      } else {
+        for (const auto& child : pe_scene.scene->children) {
+          if (!child || child->type != fs::ObjectType::Light) {
+            continue;
+          }
+          auto* light = dynamic_cast<fs::Light*>(child.get());
+          if (!light) {
+            continue;
+          }
+          if (light->lightType == fs::LightType::Directional ||
+              light->lightType == fs::LightType::Hemisphere ||
+              light->lightType == fs::LightType::Ambient) {
+            light->intensity = 0.0;
+            light->visible = false;
+          }
         }
-        auto* light = dynamic_cast<fs::Light*>(child.get());
-        if (!light) {
-          continue;
-        }
-        if (light->lightType == fs::LightType::Directional ||
-            light->lightType == fs::LightType::Hemisphere ||
-            light->lightType == fs::LightType::Ambient) {
-          light->intensity = 0.0;
-          light->visible = false;
-        }
+        day_night.attachToScene(pe_scene.scene, 32.0, 160.0);
+        weather.attachToScene(pe_scene.scene);
+        flashlight.attachToScene(pe_scene.scene);
+        flashlight.setEnabled(false);
       }
-      day_night.attachToScene(pe_scene.scene, 32.0, 160.0);
-      weather.attachToScene(pe_scene.scene);
-      flashlight.attachToScene(pe_scene.scene);
-      flashlight.setEnabled(false);
     }
 
     // Trader, Warehouses, Crates, Mail, Gunsmith.
@@ -2549,6 +2569,9 @@ struct WebShooterApp {
     loadGlbAssetCoroutine("assets/models/dungeon_props/modular_pipes.glb", 5, "modular_pipes").detach();
     loadGlbAssetCoroutine("assets/models/dungeon_props/modular_chainlink_fence.glb", 5, "modular_chainlink_fence").detach();
     loadGlbAssetCoroutine("assets/models/dungeon_props/power_box_01.glb", 5, "power_box_01").detach();
+    if (is_dungeon_map) {
+      loadExtendedDungeonProps();
+    }
 
     // 3. Poly Haven CC0 world surface textures.
     loadTextureAssetCoroutine("assets/textures/concrete_floor.jpg", "concrete_floor", 6.0, 6.0).detach();
@@ -4227,7 +4250,10 @@ struct WebShooterApp {
     step16_codex_toast_s = 0.0;
     mobs_sys.setSafeZoneGuard(spawn_pos, 10.5);
     std::string mode_tag;
-    if (is_biome_world_map) {
+    if (is_dungeon_map) {
+      // Step 19: subterranean dungeon waves own all enemies & hazards on dungeon floors.
+      mode_tag = " Dungeon";
+    } else if (is_biome_world_map) {
       // Step 17: biome-native lairs, roaming guards, Rift raid bosses and hazards.
       mobs_sys.setSafeZoneGuard(oakridgeVillageCenter(), 24.0);
       populateBiomeWorldMobs();
@@ -4806,6 +4832,366 @@ struct WebShooterApp {
     }
   }
 
+  // -------------------------------------------------------------------------
+  // Step 19: Multi-Level Subterranean Dungeon Framework & Tactical Building
+  // -------------------------------------------------------------------------
+
+  void loadExtendedDungeonProps() {
+    if (dungeon_extra_props_requested) {
+      return;
+    }
+    dungeon_extra_props_requested = true;
+    static const char* kExtraProps[] = {
+        "ammo_box",
+        "barrel_01",
+        "barrel_02",
+        "caged_hanging_light",
+        "concrete_road_barrier_02",
+        "hanging_industrial_lamp",
+        "industrial_caged_sconce",
+        "medical_box",
+        "modular_airduct_circular_01",
+        "modular_airduct_rectangular_01",
+        "modular_electric_cables",
+        "modular_industrial_pipes_01",
+        "mountainside",
+        "old_gas_mask",
+        "overhead_crane",
+        "propane_tank",
+        "rock_face_02",
+        "utility_box_01",
+        "worn_metal_rack",
+    };
+    for (const char* key : kExtraProps) {
+      loadGlbAssetCoroutine(
+          std::string("assets/models/dungeon_props/") + key + ".glb", 5, key)
+          .detach();
+    }
+  }
+
+  shooter::ArenaGeometrySpec setupDungeonMap(
+      const std::string& dungeon_id_param,
+      std::uint32_t start_floor,
+      shooter::gameplay::DungeonDifficultyTier tier) {
+    (void)dungeon_id_param;
+    shooter::gameplay::DungeonDefinition def =
+        shooter::gameplay::makeStep19ProvingDungeon();
+    dungeon_sys.loadDungeon(std::move(def), tier, start_floor);
+    dungeon_sys.setResources(28u, 14u);
+
+    const shooter::ArenaGeometrySpec spec =
+        shooter::render::buildDungeonFloorArena(dungeon_sys, bvh, &pe_scene);
+    is_dungeon_map = true;
+    is_biome_world_map = false;
+    is_parkhaus_map = false;
+    is_baunatal_map = false;
+    dungeon_bvh_dirty = false;
+    dungeon_last_floor_num = dungeon_sys.currentFloorNumber();
+    dungeon_last_built_count = dungeon_sys.builtStructures().size();
+    dungeon_last_open_airlocks = 0u;
+    dungeon_last_broken_ice = 0u;
+    map_label = dungeon_sys.definition().title;
+
+    loadExtendedDungeonProps();
+    fs::plat::log("[shooter_web] Step-19 dungeon ready: floor=" +
+                  std::to_string(dungeon_sys.currentFloorNumber()) +
+                  " bvh_tris=" + std::to_string(spec.bvh_triangle_count) +
+                  " meshes=" + std::to_string(spec.pe_static_mesh_count));
+    return spec;
+  }
+
+  void rebuildActiveDungeonSceneAndTeleport() {
+    const shooter::ArenaGeometrySpec spec =
+        shooter::render::buildDungeonFloorArena(dungeon_sys, bvh, &pe_scene);
+    server.setWorldBvh(&bvh);
+    weapon_viewmodel.init(pe_scene.scene);
+    flashlight.attachToScene(pe_scene.scene);
+    flashlight.setEnabled(flashlight_on);
+    player_spawn_pos = spec.player_spawn_pos;
+    if (const auto* fl = dungeon_sys.currentFloor()) {
+      yaw_rad = static_cast<float>(fl->spawn_yaw_rad);
+    }
+    teleportLocalPlayer(spec.player_spawn_pos);
+    dungeon_last_floor_num = dungeon_sys.currentFloorNumber();
+    dungeon_last_built_count = dungeon_sys.builtStructures().size();
+    dungeon_bvh_dirty = false;
+  }
+
+  int enterOrDescendDungeon(int requested_floor = 0) {
+    if (!is_dungeon_map) {
+      const std::uint32_t target =
+          (requested_floor >= 1) ? static_cast<std::uint32_t>(requested_floor) : 1u;
+      (void)setupDungeonMap("proving", target, shooter::gameplay::DungeonDifficultyTier::Normal);
+      rebuildActiveDungeonSceneAndTeleport();
+      hud_state.pushKillFeed("[DUNGEON] ENTERED " + dungeon_sys.definition().title +
+                             " - FLOOR " + std::to_string(dungeon_sys.currentFloorNumber()));
+      playSfxTone("ui_click");
+      return static_cast<int>(dungeon_sys.currentFloorNumber());
+    }
+    const std::size_t total_floors = dungeon_sys.definition().floors.size();
+    if (total_floors == 0u) {
+      return 0;
+    }
+    std::uint32_t next_fl = 1u;
+    if (requested_floor >= 1 && static_cast<std::size_t>(requested_floor) <= total_floors) {
+      next_fl = static_cast<std::uint32_t>(requested_floor);
+    } else {
+      next_fl = (dungeon_sys.currentFloorNumber() % static_cast<std::uint32_t>(total_floors)) + 1u;
+    }
+    shooter::Vec3 dest{};
+    if (dungeon_sys.transitionToFloor(next_fl, &dest)) {
+      rebuildActiveDungeonSceneAndTeleport();
+      hud_state.pushKillFeed("[DUNGEON] FLOOR " + std::to_string(next_fl) + " LOADED");
+      playSfxTone("ui_click");
+    }
+    return static_cast<int>(dungeon_sys.currentFloorNumber());
+  }
+
+  bool toggleDungeonBuildMode() {
+    if (!is_dungeon_map) {
+      (void)enterOrDescendDungeon(1);
+    }
+    const bool next = !dungeon_sys.buildModeActive();
+    dungeon_sys.setBuildMode(next);
+    if (next) {
+      (void)dungeon_sys.updateGhostPreview(
+          currentLocalPlayerPos(), static_cast<double>(yaw_rad), 4.4);
+      const auto& sp = shooter::gameplay::buildableSpec(dungeon_sys.selectedBuildable());
+      hud_state.pushKillFeed(std::string("[BUILD] MODE ON: ") + sp.display_name +
+                             " ([PgUp/PgDn] Cycle | [Enter] Place)");
+    } else {
+      hud_state.pushKillFeed("[BUILD] MODE OFF");
+    }
+    playSfxTone("ui_click");
+    return next;
+  }
+
+  void cycleDungeonBuildable(int delta) {
+    if (!is_dungeon_map) {
+      return;
+    }
+    dungeon_sys.cycleBuildable(delta);
+    (void)dungeon_sys.updateGhostPreview(
+        currentLocalPlayerPos(), static_cast<double>(yaw_rad), 4.4);
+    const auto& sp = shooter::gameplay::buildableSpec(dungeon_sys.selectedBuildable());
+    hud_state.pushKillFeed(std::string("[BUILD] SELECTED: ") + sp.display_name +
+                           " (" + sp.counter_hint + ")");
+    playSfxTone("ui_click");
+  }
+
+  std::uint32_t placeDungeonSelectedStructure() {
+    if (!is_dungeon_map || !dungeon_sys.isActive()) {
+      return 0u;
+    }
+    if (!dungeon_sys.buildModeActive()) {
+      dungeon_sys.setBuildMode(true);
+    }
+    (void)dungeon_sys.updateGhostPreview(
+        currentLocalPlayerPos(), static_cast<double>(yaw_rad), 4.4);
+    std::string reason;
+    const std::uint32_t id = dungeon_sys.tryPlaceSelected(&reason);
+    if (id != 0u) {
+      const auto& sp = shooter::gameplay::buildableSpec(dungeon_sys.selectedBuildable());
+      hud_state.pushKillFeed(std::string("[BUILD] PLACED ") + sp.display_name +
+                             " #" + std::to_string(id));
+      dungeon_bvh_dirty = true;
+      playSfxTone("ui_click");
+    } else if (!reason.empty()) {
+      hud_state.pushKillFeed("[BUILD] BLOCKED: " + reason);
+    }
+    return id;
+  }
+
+  void applyDungeonBulletDamage(const shooter::Vec3& muzzle,
+                                const shooter::Vec3& dir,
+                                std::uint16_t weapon_id) {
+    if (!is_dungeon_map || !dungeon_sys.isActive()) {
+      return;
+    }
+    const shooter::weapons::WeaponSpec& spec = weaponSpecForId(weapon_id);
+    const float dmg = static_cast<float>(std::clamp(spec.base_damage, 10.0, 220.0));
+    const bool ap = (ammo_type == shooter::gameplay::AmmoType::AP);
+    const shooter::gameplay::DungeonShotResult hit =
+        dungeon_sys.fireShot(muzzle, dir, 140.0, dmg, ap);
+    if (!hit.hit) {
+      return;
+    }
+    if (hit.hit_barricade) {
+      pe_scene.vfx.spawnImpact(hit.hit_point, {0.0, 1.0, 0.0},
+                               shooter::MaterialSurfaceId::Concrete);
+      dungeon_bvh_dirty = true;
+      return;
+    }
+    if (hit.hit_enemy) {
+      pe_scene.vfx.spawnImpact(hit.hit_point, {0.0, 1.0, 0.0},
+                               shooter::MaterialSurfaceId::SoftTissue);
+      hud_state.triggerHitMarker(
+          hit.killed ? shooter::render::HitMarkerKind::Kill
+                     : shooter::render::HitMarkerKind::Body);
+      playSfxTone(hit.killed ? "hit_head" : "hit_body");
+      if (hit.credits_awarded > 0u) {
+        wallet_credits += hit.credits_awarded;
+        saveWalletPersistence();
+      }
+      if (!hit.message.empty()) {
+        hud_state.pushKillFeed(hit.message);
+      }
+    }
+  }
+
+  void stepStep19Dungeon(const shooter::Vec3& player_pos, bool ws_live, double dt_s) {
+    if (!is_dungeon_map || !dungeon_sys.isActive()) {
+      hud_state.dungeon_hud_active = false;
+      hud_state.dungeon_build_mode = false;
+      hud_state.dungeon_cryo_vignette = 0.0;
+      hud_state.dungeon_radar_online = true;
+      return;
+    }
+
+    if (dungeon_sys.buildModeActive()) {
+      (void)dungeon_sys.updateGhostPreview(player_pos, static_cast<double>(yaw_rad), 4.4);
+    }
+
+    shooter::gameplay::DungeonTickInput in{};
+    in.player_pos = player_pos;
+    in.player_yaw_rad = static_cast<double>(yaw_rad);
+    in.gas_mask_equipped = gas_mask.equipped;
+    in.gas_mask_filter_ratio = gas_mask.filter_ratio;
+    in.player_grounded = currentCharacterCopy().grounded;
+    in.interact_pressed = dungeon_interact_latch;
+    in.dt_s = dt_s;
+    dungeon_interact_latch = false;
+
+    last_dungeon_tick = dungeon_sys.step(in);
+
+    for (const auto& msg : last_dungeon_tick.log_messages) {
+      hud_state.pushKillFeed(msg);
+    }
+
+    if (last_dungeon_tick.floor_changed) {
+      rebuildActiveDungeonSceneAndTeleport();
+    } else if (last_dungeon_tick.teleport_player) {
+      teleportLocalPlayer(last_dungeon_tick.respawn_or_teleport_pos);
+    }
+
+    // Track dynamic topology changes (built bridges/barricades, opened airlocks, broken thin ice).
+    std::size_t open_airlocks = 0u;
+    std::size_t broken_ice = 0u;
+    if (const auto* fl = dungeon_sys.currentFloor()) {
+      for (const auto& d : fl->airlocks) {
+        if (d.is_open || d.open_progress > 0.78) {
+          ++open_airlocks;
+        }
+      }
+      for (const auto& hz : fl->hazards) {
+        if (hz.kind == shooter::gameplay::DungeonHazardKind::ThinIce && hz.ice_broken) {
+          ++broken_ice;
+        }
+      }
+    }
+    const std::size_t built_now = dungeon_sys.builtStructures().size();
+    if (dungeon_bvh_dirty ||
+        built_now != dungeon_last_built_count ||
+        open_airlocks != dungeon_last_open_airlocks ||
+        broken_ice != dungeon_last_broken_ice) {
+      (void)shooter::render::rebuildDungeonCollisionBvh(dungeon_sys, bvh);
+      server.setWorldBvh(&bvh);
+      dungeon_last_built_count = built_now;
+      dungeon_last_open_airlocks = open_airlocks;
+      dungeon_last_broken_ice = broken_ice;
+      dungeon_bvh_dirty = false;
+    }
+
+    // Sync 3D subterranean architecture, Poly Haven CC0 props, ghost & 5 buildables.
+    pe_scene.syncDungeon(dungeon_sys, sim_time_s);
+
+    // Sync active dungeon hero enemies & bosses into HeroEntity3DRenderer.
+    std::vector<shooter::render::HeroEntityVisualState> d_heroes;
+    for (const auto& en : dungeon_sys.activeEnemies()) {
+      if (!en.alive || !en.is_hero_entity) {
+        continue;
+      }
+      shooter::render::HeroEntityVisualState hv{};
+      hv.entity_id = 20000u + en.enemy_id;
+      hv.kind = en.hero_kind;
+      hv.position = en.position;
+      hv.yaw_rad = en.yaw_rad;
+      hv.scale = en.is_boss ? 1.0 : 0.96;
+      hv.anim_phase_rad = en.anim_phase_rad;
+      hv.attack_telegraph = en.attack_telegraph;
+      hv.boss_phase = en.boss_phase;
+      hv.alive = en.alive;
+      hv.hit_flash = (en.hit_flash_s > 0.01);
+      d_heroes.push_back(hv);
+    }
+    pe_scene.syncHeroEntities(d_heroes, hud_state.thermal_active, sim_time_s, dt_s);
+
+    // Apply dungeon environmental/enemy damage & safe-room healing to local operator.
+    const shooter::CharacterProxyState local_ch = currentCharacterCopy();
+    if (local_ch.alive && !dev_state.god_mode) {
+      if (last_dungeon_tick.player_damage > 0.0) {
+        const float dmg = static_cast<float>(last_dungeon_tick.player_damage);
+        if (ws_live) {
+          ws_consumable_state.health = std::max(0.1f, ws_consumable_state.health - dmg);
+        } else if (auto* slot = findLocalServerSlotMut()) {
+          slot->character.health = std::max(0.0f, slot->character.health - dmg);
+          if (slot->character.health <= 0.0f) {
+            slot->character.alive = false;
+          }
+        }
+      }
+      if (last_dungeon_tick.heal_amount > 0.0) {
+        const float heal = static_cast<float>(last_dungeon_tick.heal_amount);
+        if (!ws_live) {
+          if (auto* slot = findLocalServerSlotMut()) {
+            slot->character.health = std::min(100.0f, slot->character.health + heal);
+          }
+        }
+      }
+    }
+
+    // Update Step-19 HUD telemetry fields.
+    hud_state.dungeon_hud_active = true;
+    hud_state.dungeon_title = dungeon_sys.definition().title;
+    if (const auto* fl = dungeon_sys.currentFloor()) {
+      hud_state.dungeon_floor_label =
+          "F" + std::to_string(fl->floor_number) + ": " + fl->name;
+    }
+    hud_state.dungeon_difficulty_label =
+        shooter::gameplay::dungeonDifficultyName(dungeon_sys.difficultyTier());
+    hud_state.dungeon_temp_c = last_dungeon_tick.local_temp_c;
+    hud_state.dungeon_core_temp_c = last_dungeon_tick.core_body_temp_c;
+    hud_state.dungeon_suit_battery = last_dungeon_tick.suit_battery_ratio;
+    hud_state.dungeon_cryo_vignette = last_dungeon_tick.cryo_vignette_alpha;
+    hud_state.dungeon_radar_signal = last_dungeon_tick.radar_signal_strength;
+    hud_state.dungeon_radar_online = last_dungeon_tick.radar_online;
+    hud_state.dungeon_warmed_by_stove = last_dungeon_tick.warmed_by_stove;
+    hud_state.dungeon_build_mode = dungeon_sys.buildModeActive();
+    const auto& sel_spec = shooter::gameplay::buildableSpec(dungeon_sys.selectedBuildable());
+    hud_state.dungeon_selected_buildable = sel_spec.display_name;
+    hud_state.dungeon_build_hint = sel_spec.counter_hint;
+    hud_state.dungeon_ghost_valid = dungeon_sys.ghostPreview().valid;
+    hud_state.dungeon_ghost_reason = dungeon_sys.ghostPreview().reason;
+    hud_state.dungeon_scrap_parts = dungeon_sys.scrapParts();
+    hud_state.dungeon_electronics_parts = dungeon_sys.electronicsParts();
+    hud_state.dungeon_built_count = dungeon_sys.structuresBuiltCount();
+    hud_state.dungeon_run_timer_s = dungeon_sys.runElapsedSec();
+
+    hud_state.emp_disrupt_alpha = std::max(hud_state.emp_disrupt_alpha,
+                                           last_dungeon_tick.emp_disrupt_alpha);
+    hud_state.acid_pool_intensity = std::max(hud_state.acid_pool_intensity,
+                                             last_dungeon_tick.acid_vignette_alpha);
+    if (last_dungeon_tick.boss_active) {
+      hud_state.mob_boss_active = true;
+      hud_state.mob_boss_name = last_dungeon_tick.boss_name;
+      hud_state.mob_boss_hp_ratio = last_dungeon_tick.boss_hp_ratio;
+      hud_state.mob_boss_phase = last_dungeon_tick.boss_phase;
+    }
+    if (!last_dungeon_tick.warning_banner.empty()) {
+      hud_state.mob_warning_banner = last_dungeon_tick.warning_banner;
+    }
+  }
+
   /**
    * Step 16: scans mobs through every optical device - Binoculars (`9`), the FPV
    * drone downlink (`0`) and the Optiwand snake cam (`U`) - unlocking Bestiary
@@ -5167,8 +5553,9 @@ struct WebShooterApp {
     pe_scene.syncMobsAndLairs(
         mobs_sys, hud_state.thermal_active, sim_time_s, dt_s);
 
-    // Phase 2: Render Union Mech sentinel, hovering FPV fiber drone & Expedition hero staging.
-    if (pe_scene.hero_renderer.loadedHeroGlbCount() > 0u) {
+    // Phase 2: Render Union Mech sentinel, hovering FPV fiber drone & Expedition hero staging
+    // on non-dungeon maps (dungeon floors drive HeroEntity3DRenderer directly from active waves).
+    if (!is_dungeon_map && pe_scene.hero_renderer.loadedHeroGlbCount() > 0u) {
       std::vector<shooter::render::HeroEntityVisualState> hero_preview;
       hero_preview.reserve(7u);
       const auto add_hero = [&](std::uint32_t id,
@@ -5217,7 +5604,9 @@ struct WebShooterApp {
                0.0, 1.0, 0.35 + 0.25 * std::sin(sim_time_s * 1.2), 2u);
       pe_scene.syncHeroEntities(hero_preview, hud_state.thermal_active, sim_time_s, dt_s);
     }
-    pe_scene.syncExpeditionStagingProps(player_spawn_pos);
+    if (!is_dungeon_map) {
+      pe_scene.syncExpeditionStagingProps(player_spawn_pos);
+    }
 
     // Live Step-16 HUD telemetry.
     hud_state.psy_lock_progress = std::clamp(out.psy_lock_progress, 0.0, 1.0);
@@ -6133,6 +6522,8 @@ struct WebShooterApp {
     // 6) Step 18: the acoustic spook, then the round itself through the wildlife.
     notifyWildlifeGunshot(muzzle);
     applyWildlifeBulletDamage(muzzle, dir, activeLocalWeaponState().weapon_id);
+    // 7) Step 19: subterranean dungeon encounters & destructible barricades.
+    applyDungeonBulletDamage(muzzle, dir, activeLocalWeaponState().weapon_id);
   }
 
   /** True when static world geometry stops the muzzle -> hardware segment. */
@@ -7391,6 +7782,8 @@ struct WebShooterApp {
     double biome_h = 0.0;
     double wildlife_top = 0.0;
     double wildlife_h = 0.0;
+    double dungeon_top = 0.0;
+    double dungeon_h = 0.0;
     double squad_top = 0.0;
     double width = 164.0;
     double x = 0.0;
@@ -7423,6 +7816,11 @@ struct WebShooterApp {
     lane.wildlife_h = hud_state.wildlife_hud_active ? wildlifeStripHeight() : 0.0;
     if (lane.wildlife_h > 0.0) {
       cursor += lane.wildlife_h + kPillGap;
+    }
+    lane.dungeon_top = cursor;
+    lane.dungeon_h = hud_state.dungeon_hud_active ? 50.0 : 0.0;
+    if (lane.dungeon_h > 0.0) {
+      cursor += lane.dungeon_h + kPillGap;
     }
     lane.squad_top = cursor;
     return lane;
@@ -7881,6 +8279,35 @@ struct WebShooterApp {
           }
           ev.preventDefault();
           return;
+        }
+        // Step 19: End enters/descends the Subterranean Dungeon; Insert toggles
+        // Tactical Build Mode; PageUp/PageDown cycles the 5 buildables; Enter places.
+        if (ev.code == "End") {
+          (void)enterOrDescendDungeon();
+          ev.preventDefault();
+          return;
+        }
+        if (ev.code == "Insert") {
+          (void)toggleDungeonBuildMode();
+          ev.preventDefault();
+          return;
+        }
+        if (!replay_open && is_dungeon_map && dungeon_sys.buildModeActive()) {
+          if (ev.code == "PageUp") {
+            cycleDungeonBuildable(1);
+            ev.preventDefault();
+            return;
+          }
+          if (ev.code == "PageDown") {
+            cycleDungeonBuildable(-1);
+            ev.preventDefault();
+            return;
+          }
+          if (ev.code == "Enter" || ev.code == "NumpadEnter") {
+            (void)placeDungeonSelectedStructure();
+            ev.preventDefault();
+            return;
+          }
         }
         // Step 13: Backslash / Slash raises the Commo-Rose radial squad orders.
         if (ev.code == "Backslash" || ev.code == "Slash" || ev.code == "NumpadDivide") {
@@ -9590,6 +10017,8 @@ struct WebShooterApp {
     stepStep17Biomes(player_pos, ws_live, dt_s);
     // Step 18: wildlife ecology, wind/scent stealth, venom and 3D rig sync.
     stepStep18Wildlife(player_pos, ws_live, dt_s);
+    // Step 19: multi-level dungeon simulation, hazards, encounters & tactical building.
+    stepStep19Dungeon(player_pos, ws_live, dt_s);
     stepEditorArcanePortals(player_pos, currentCharacterCopy().alive, dt_s);
     if (mag_check_hold_s > 0.0) {
       mag_check_hold_s = std::max(0.0, mag_check_hold_s - dt_s);
@@ -9615,12 +10044,14 @@ struct WebShooterApp {
       // Step 17: an `E` tap next to an Arcane portal pad triggers the transfer
       // on the next biome fixed tick.
       biome_interact_latch = biome_interact_latch || is_biome_world_map;
+      dungeon_interact_latch = dungeon_interact_latch || is_dungeon_map;
     }
     if (e_tap_interact_pending) {
       e_tap_interact_pending = false;
       // Step 17: the resolved `E` tap (on key release) also latches a portal
       // transfer, so it works even though `interact` has no raw action binding.
       biome_interact_latch = biome_interact_latch || is_biome_world_map;
+      dungeon_interact_latch = dungeon_interact_latch || is_dungeon_map;
       // Step 18: the Village butcher trade owns the `E` tap inside the hub, so the
       // whole hunting loop pays out before any door / crate / NPC target resolves.
       if (trySellHuntingHaulAtVillage(player_pos)) {
@@ -10954,6 +11385,27 @@ struct WebShooterApp {
     g.closePath();
     g.fill();
 
+    // Step 19: subterranean depth jams radar until the squad builds a BaunaMesh Relay.
+    if (hud_state.dungeon_hud_active && !hud_state.dungeon_radar_online) {
+      g.fillStyle("rgba(10, 14, 18, 0.78)");
+      g.beginPath();
+      g.arc(mcx, mcy, max_r + 2.0, 0.0, kPi * 2.0, false);
+      g.fill();
+      g.fillStyle("rgba(248, 113, 113, 0.16)");
+      for (double sy = mcy - max_r; sy < mcy + max_r; sy += 5.0) {
+        g.fillRect(mcx - max_r * 0.85, sy, max_r * 1.7, 1.5);
+      }
+      g.font("700 8.5px ui-monospace, monospace");
+      g.textAlign("center");
+      g.textBaseline("middle");
+      g.fillStyle("rgba(252, 165, 165, 0.98)");
+      g.fillText("RADAR JAMMED", mcx, mcy - 6.0);
+      g.font("600 7px ui-monospace, monospace");
+      g.fillStyle("rgba(186, 230, 253, 0.95)");
+      g.fillText("BUILD MESH RELAY", mcx, mcy + 7.0);
+      g.textAlign("left");
+    }
+
     // Footer: CELL 0 | RTT | FPS
     const std::string footer =
         hud_state.cluster_cell_label + " | " +
@@ -11169,6 +11621,59 @@ struct WebShooterApp {
                      "s",
                  px + 7.0, row_y, pw - 14.0);
     }
+  }
+
+  /** Step 19: right-column subterranean dungeon status card docked cleanly under radar. */
+  void drawDungeonStrip(fs::Ctx2D& g, const RightColumnLane& lane) {
+    if (!hud_state.dungeon_hud_active || lane.dungeon_h <= 0.0) {
+      return;
+    }
+    const double px = lane.x;
+    const double py = lane.dungeon_top;
+    const double pw = lane.width;
+    const double ph = lane.dungeon_h;
+    const bool cold = (hud_state.dungeon_temp_c <= -15.0 && !hud_state.dungeon_warmed_by_stove);
+    const int ar = cold ? 125 : (hud_state.dungeon_radar_online ? 84 : 216);
+    const int ag = cold ? 211 : (hud_state.dungeon_radar_online ? 214 : 169);
+    const int ab = cold ? 252 : (hud_state.dungeon_radar_online ? 132 : 72);
+
+    g.fillStyle("rgba(10, 14, 18, 0.90)");
+    g.beginPath();
+    g.roundRect(px, py, pw, ph, 4.0);
+    g.fill();
+    g.strokeStyle(rgbaCss(ar, ag, ab, 0.72));
+    g.lineWidth(1.1);
+    g.beginPath();
+    g.roundRect(px, py, pw, ph, 4.0);
+    g.stroke();
+
+    g.fillStyle(rgbaCss(ar, ag, ab, 0.96));
+    g.beginPath();
+    g.roundRect(px + 3.0, py + 5.0, 3.0, ph - 10.0, 1.5);
+    g.fill();
+
+    g.textAlign("left");
+    g.textBaseline("middle");
+    g.font("700 8px ui-monospace, monospace");
+    g.fillStyle("rgba(236, 244, 250, 0.98)");
+    g.fillText(fitTextLabel(hud_state.dungeon_floor_label, 22u), px + 10.0, py + 11.0, pw - 14.0);
+
+    char env_buf[64];
+    std::snprintf(env_buf, sizeof(env_buf), "T %.0fC | BAT %d%% | %s",
+                  hud_state.dungeon_temp_c,
+                  static_cast<int>(std::lround(std::clamp(hud_state.dungeon_suit_battery, 0.0, 1.0) * 100.0)),
+                  hud_state.dungeon_radar_online ? "MESH OK" : "RADAR JAM");
+    g.font("600 7.2px ui-monospace, monospace");
+    g.fillStyle(cold ? "rgba(186, 230, 253, 0.98)" : "rgba(196, 212, 198, 0.94)");
+    g.fillText(env_buf, px + 10.0, py + 24.5, pw - 14.0);
+
+    char bld_buf[64];
+    std::snprintf(bld_buf, sizeof(bld_buf), "S:%u E:%u BUILT:%u [INS]",
+                  static_cast<unsigned>(hud_state.dungeon_scrap_parts),
+                  static_cast<unsigned>(hud_state.dungeon_electronics_parts),
+                  static_cast<unsigned>(hud_state.dungeon_built_count));
+    g.fillStyle("rgba(236, 196, 108, 0.96)");
+    g.fillText(bld_buf, px + 10.0, py + 38.0, pw - 14.0);
   }
 
   void drawChatLogBox(fs::Ctx2D& g, int w, int h) {
@@ -15375,6 +15880,124 @@ struct WebShooterApp {
     g.textAlign("left");
   }
 
+  /** Step 19: -75 C cryo frost vignette, dungeon interact prompt & tactical build bar. */
+  void drawStep19Hud(fs::Ctx2D& g, int w, int h) {
+    if (!hud_state.dungeon_hud_active) {
+      return;
+    }
+    const double fw = static_cast<double>(w);
+    const double fh = static_cast<double>(h);
+    const double cx = fw * 0.5;
+    const bool hide_gameplay =
+        hud_state.inventory_open || online_ux.lobby().overlay_open || replay_open;
+
+    // 1) Sub-zero Cryo frost radial edge vignette.
+    if (hud_state.dungeon_cryo_vignette > 0.02) {
+      const double cryo = std::clamp(hud_state.dungeon_cryo_vignette, 0.0, 1.0);
+      const double outer_r = std::hypot(cx, fh * 0.5);
+      const double inner_r = std::min(fw, fh) * (0.46 - 0.14 * cryo);
+      const fs::CanvasGradient frost =
+          g.createRadialGradient(cx, fh * 0.5, inner_r, cx, fh * 0.5, outer_r);
+      frost.addColorStop(0.0, "rgba(125, 211, 252, 0.00)");
+      frost.addColorStop(0.68, rgbaCss(125, 211, 252, 0.16 * cryo));
+      frost.addColorStop(1.0, rgbaCss(186, 230, 253, 0.54 * cryo));
+      g.fillStyle(frost);
+      g.fillRect(0.0, 0.0, fw, fh);
+    }
+
+    if (hide_gameplay) {
+      return;
+    }
+
+    // 2) Contextual dungeon interact chip (switches, airlocks, caches, vertical lifts).
+    if (!last_dungeon_tick.interact_prompt.empty()) {
+      const double iy = fh * 0.5 + 40.0;
+      const double iw = std::min(fw - 28.0, 316.0);
+      g.fillStyle("rgba(10, 18, 24, 0.90)");
+      g.beginPath();
+      g.roundRect(cx - iw * 0.5, iy, iw, 24.0, 5.0);
+      g.fill();
+      g.strokeStyle("rgba(56, 189, 248, 0.92)");
+      g.lineWidth(1.2);
+      g.beginPath();
+      g.roundRect(cx - iw * 0.5, iy, iw, 24.0, 5.0);
+      g.stroke();
+      g.font("700 10px ui-monospace, monospace");
+      g.textAlign("center");
+      g.textBaseline("middle");
+      g.fillStyle("rgba(224, 242, 254, 0.99)");
+      g.fillText(fitTextLabel(last_dungeon_tick.interact_prompt, 42u), cx, iy + 12.5, iw - 12.0);
+      g.textAlign("left");
+    }
+
+    // 3) Interactive 3D Tactical Build Bar docked cleanly above the bottom chat/hotbar band.
+    if (hud_state.dungeon_build_mode) {
+      const double bw = std::min(fw - 28.0, 540.0);
+      const double bh = 54.0;
+      const double bx = cx - bw * 0.5;
+      const double by = std::max(80.0, fh - 178.0);
+      const bool ok = hud_state.dungeon_ghost_valid;
+      const int sr = ok ? 34 : 239;
+      const int sg = ok ? 197 : 68;
+      const int sb = ok ? 94 : 68;
+
+      g.fillStyle("rgba(10, 15, 18, 0.92)");
+      g.beginPath();
+      g.roundRect(bx, by, bw, bh, 6.0);
+      g.fill();
+      g.strokeStyle(rgbaCss(sr, sg, sb, 0.88));
+      g.lineWidth(1.5);
+      g.beginPath();
+      g.roundRect(bx, by, bw, bh, 6.0);
+      g.stroke();
+
+      g.textAlign("left");
+      g.textBaseline("middle");
+      g.font("700 10px ui-monospace, monospace");
+      g.fillStyle(rgbaCss(sr, sg, sb, 0.98));
+      const std::string status_tag = ok ? "[VALID - ENTER TO PLACE]" : ("[BLOCKED: " + hud_state.dungeon_ghost_reason + "]");
+      g.fillText("TACTICAL BUILD: " + hud_state.dungeon_selected_buildable, bx + 10.0, by + 13.0, bw * 0.55);
+
+      g.textAlign("right");
+      g.font("700 9px ui-monospace, monospace");
+      g.fillText(fitTextLabel(status_tag, 32u), bx + bw - 10.0, by + 13.0, bw * 0.44);
+
+      // 5 buildable pill chips across the lower row.
+      static const char* kShortNames[5] = {"BRIDGE", "PYLON", "BARRICADE", "STOVE", "RELAY"};
+      const double pad = 10.0;
+      const double gap = 5.0;
+      const double cw = (bw - pad * 2.0 - gap * 4.0) / 5.0;
+      const double cy = by + 24.0;
+      const int sel_idx = static_cast<int>(dungeon_sys.selectedBuildable());
+      for (int i = 0; i < 5; ++i) {
+        const double rx = bx + pad + static_cast<double>(i) * (cw + gap);
+        const bool active = (i == sel_idx);
+        const auto& sp = shooter::gameplay::buildableSpec(
+            static_cast<shooter::gameplay::BuildableKind>(i));
+        g.fillStyle(active ? rgbaCss(sr, sg, sb, 0.28) : "rgba(22, 30, 34, 0.82)");
+        g.beginPath();
+        g.roundRect(rx, cy, cw, 22.0, 3.5);
+        g.fill();
+        g.strokeStyle(active ? rgbaCss(sr, sg, sb, 0.95) : "rgba(116, 134, 102, 0.45)");
+        g.lineWidth(active ? 1.4 : 0.9);
+        g.beginPath();
+        g.roundRect(rx, cy, cw, 22.0, 3.5);
+        g.stroke();
+
+        g.textAlign("center");
+        g.font("700 8px ui-monospace, monospace");
+        g.fillStyle(active ? "rgba(244, 252, 246, 0.99)" : "rgba(182, 198, 188, 0.92)");
+        char chip_buf[32];
+        std::snprintf(chip_buf, sizeof(chip_buf), "%s %uS/%uE",
+                      kShortNames[i],
+                      static_cast<unsigned>(sp.scrap_cost),
+                      static_cast<unsigned>(sp.electronics_cost));
+        g.fillText(chip_buf, rx + cw * 0.5, cy + 11.5, cw - 4.0);
+      }
+      g.textAlign("left");
+    }
+  }
+
   void drawCustomHud(fs::Ctx2D& g, int w, int h) {
     drawDevEspMarkers(g, w, h);
     drawStep11Hud(g, w, h);
@@ -15385,6 +16008,7 @@ struct WebShooterApp {
     drawStep16Hud(g, w, h);
     drawStep17Hud(g, w, h);
     drawStep18Hud(g, w, h);
+    drawStep19Hud(g, w, h);
     drawDevSandboxOverlay(g, w, h);
   }
 
@@ -15407,12 +16031,13 @@ struct WebShooterApp {
     drawObjectiveBar(hud_ctx, w);
     drawSquadFrame(hud_ctx, w, h);
     drawTacticalRadar(hud_ctx, w, h);
-    // Step 17/18: biome pill then wind/hunting strip, docked under the radar with the
-    // ALPHA-2 card pushed clear of both by `resolveRightColumnLane`.
+    // Step 17/18/19: biome pill, wind/hunting strip, then dungeon strip docked under
+    // the radar with the ALPHA-2 card pushed clear of all of them.
     {
       const RightColumnLane column = resolveRightColumnLane(w, h);
       drawBiomePill(hud_ctx, column);
       drawWildlifeStrip(hud_ctx, column);
+      drawDungeonStrip(hud_ctx, column);
     }
     if (!hud_state.scope_4x_overlay &&
         !(dev_state.third_person && dev_state.free_orbit_cam) &&
@@ -16565,11 +17190,13 @@ struct WebShooterApp {
           static_cast<float>(latest_ch.position.x),
           static_cast<float>(latest_ch.position.y),
           static_cast<float>(latest_ch.position.z));
-      day_night.follow(*pe_scene.camera, player_pos_vec3);
+      if (!is_dungeon_map) {
+        day_night.follow(*pe_scene.camera, player_pos_vec3);
 
-      // Step 11: update dynamic weather, fog modulation, rain streaks, lightning & thunder.
-      weather_audio = fs::env::WeatherAudioEvent{};
-      weather.update(scaled_dt, *pe_scene.camera, &day_night, &weather_audio);
+        // Step 11: update dynamic weather, fog modulation, rain streaks, lightning & thunder.
+        weather_audio = fs::env::WeatherAudioEvent{};
+        weather.update(scaled_dt, *pe_scene.camera, &day_night, &weather_audio);
+      }
       if (weather_audio.thunder_now) {
         if (audio && audio->initialized() && audio->hasClip("sfx_thunder_boom")) {
           fs::audio::SpatialSourceParams th{};
@@ -16797,22 +17424,28 @@ struct WebShooterApp {
       fs::plat::warn("[shooter_web] SpatialAudioEngine unavailable; running silent");
     }
 
-    // Parse query string: ?connect=ws://...&map=world|biomes|baunatal|parkhaus|range
-    //&mode=domination|extraction&time=dawn|noon|dusk|night&season=spring|summer|autumn|winter
+    // Parse query string: ?connect=ws://...&map=dungeon|world|biomes|baunatal|parkhaus|range
+    //&mode=domination|extraction&time=dawn|noon|dusk|night&season=spring|summer|autumn|winter&floor=1..5
     const std::string search = fs::plat::locationSearch();
     const std::string map_param = toLowerAscii(extractQueryParam(search, "map"));
     const std::string mode_param = toLowerAscii(extractQueryParam(search, "mode"));
     const std::string time_param = extractQueryParam(search, "time");
     const std::string season_param = toLowerAscii(extractQueryParam(search, "season"));
+    const std::string dungeon_param = toLowerAscii(extractQueryParam(search, "dungeon"));
+    const std::string floor_param = extractQueryParam(search, "floor");
+    const std::string tier_param = toLowerAscii(extractQueryParam(search, "tier"));
     ws_url = extractQueryParam(search, "connect");
     is_baunatal_map = (map_param == "baunatal");
     const bool world_map_param = (map_param == "world" || map_param == "biomes");
+    const bool dungeon_map_param = (map_param == "dungeon");
     is_parkhaus_map = (map_param == "parkhaus" || is_baunatal_map);
     map_label = is_baunatal_map ? "BAUNATAL ZOB"
                                 : (is_parkhaus_map
                                        ? "PARKHAUS 4F"
-                                       : (world_map_param ? "WORLD BIOMES & RIFT"
-                                                          : "RANGE"));
+                                       : (world_map_param
+                                              ? "WORLD BIOMES & RIFT"
+                                              : (dungeon_map_param ? "PROVING DUNGEON"
+                                                                   : "RANGE")));
     const bool start_extraction = (mode_param == "extraction");
     current_time_preset = timePresetFromParam(time_param);
 
@@ -16821,7 +17454,23 @@ struct WebShooterApp {
     shooter::spatial::ParkhausArenaInfo* parkhaus_info_ptr = nullptr;
     shooter::spatial::ParkhausArenaInfo parkhaus_info{};
 
-    if (world_map_param) {
+    if (dungeon_map_param) {
+      std::uint32_t start_floor = 1u;
+      if (!floor_param.empty()) {
+        const int parsed = std::atoi(floor_param.c_str());
+        if (parsed >= 1 && parsed <= 8) {
+          start_floor = static_cast<std::uint32_t>(parsed);
+        }
+      }
+      auto tier = shooter::gameplay::DungeonDifficultyTier::Normal;
+      if (tier_param == "hard") {
+        tier = shooter::gameplay::DungeonDifficultyTier::Hard;
+      } else if (tier_param == "surge" || tier_param == "anomaly_surge") {
+        tier = shooter::gameplay::DungeonDifficultyTier::AnomalySurge;
+      }
+      range_spec = setupDungeonMap(dungeon_param, start_floor, tier);
+      spawn_pos = range_spec.player_spawn_pos;
+    } else if (world_map_param) {
       setupBiomeWorldMap();
       applyInitialBiomeSeason(season_param);
       spawn_pos = biome_world.villageSpawnPos();
@@ -16944,16 +17593,18 @@ struct WebShooterApp {
     setupStep8Systems(spawn_pos, step8_extra_crates);
     // Step 10: spawn the developer sandbox arena (vault fences, ground weapons, 3P rig).
     setupStep10DevArena(spawn_pos);
-    // Step 11: spawn weather, portal culling, interactive doors/breakers/hazards, and editors.
-    setupStep11World(spawn_pos);
-    // Step 12: PBR wetness, power-linked cameras/turrets, Post-FX and acoustics.
-    setupStep12Systems(spawn_pos);
-    // Step 13: ceiling lights, ALPHA-2, Raid Contract anchors and LOD streaming.
-    setupStep13Systems(spawn_pos);
-    // Step 14: fortified concrete window frames, sills, jambs and breakable glass.
-    setupStep14CoverWindows(spawn_pos);
-    // Step 15: Optics 2.0, vertical traversal, Optiwand, Squad AI 2.0 & Raid UX.
-    setupStep15Systems(spawn_pos, arena_floor_ys);
+    if (!is_dungeon_map) {
+      // Step 11: spawn weather, portal culling, interactive doors/breakers/hazards, and editors.
+      setupStep11World(spawn_pos);
+      // Step 12: PBR wetness, power-linked cameras/turrets, Post-FX and acoustics.
+      setupStep12Systems(spawn_pos);
+      // Step 13: ceiling lights, ALPHA-2, Raid Contract anchors and LOD streaming.
+      setupStep13Systems(spawn_pos);
+      // Step 14: fortified concrete window frames, sills, jambs and breakable glass.
+      setupStep14CoverWindows(spawn_pos);
+      // Step 15: Optics 2.0, vertical traversal, Optiwand, Squad AI 2.0 & Raid UX.
+      setupStep15Systems(spawn_pos, arena_floor_ys);
+    }
     // Step 16: Safe-Zone-guarded mobs, dynamic lairs and the Bestiary codex.
     setupStep16Mobs(spawn_pos, arena_floor_ys);
     // Step 18: seed the natural-wildlife ecology (all eight species on the open
@@ -17306,6 +17957,70 @@ SH_WASM_EXPORT int sh_hunting_bag_value() {
   }
   return static_cast<int>(std::min<std::uint32_t>(
       g_web_app->huntingBagValueCredits(), 2000000000u));
+}
+
+// ---------------------------------------------------------------------------
+// Step-19 WebAssembly bridge: Multi-Level Subterranean Dungeon & Tactical Building
+// ---------------------------------------------------------------------------
+
+/** Enters the Step-19 Subterranean Dungeon (or cycles floors if already inside). */
+SH_WASM_EXPORT int sh_enter_dungeon() {
+  if (g_web_app == nullptr) {
+    return 0;
+  }
+  g_web_app->unlockAudio();
+  return g_web_app->enterOrDescendDungeon(0);
+}
+
+/** Toggles interactive 3D Tactical Build Mode (green/red ghost preview). */
+SH_WASM_EXPORT int sh_toggle_dungeon_build_mode() {
+  if (g_web_app == nullptr) {
+    return 0;
+  }
+  g_web_app->unlockAudio();
+  return g_web_app->toggleDungeonBuildMode() ? 1 : 0;
+}
+
+/** Cycles the 5 tactical dungeon buildables (+1 / -1). */
+SH_WASM_EXPORT int sh_cycle_dungeon_buildable(int delta) {
+  if (g_web_app == nullptr) {
+    return 0;
+  }
+  g_web_app->cycleDungeonBuildable(delta == 0 ? 1 : delta);
+  return static_cast<int>(g_web_app->dungeon_sys.selectedBuildable());
+}
+
+/** Places the currently selected tactical dungeon buildable at the ghost pose. */
+SH_WASM_EXPORT int sh_place_dungeon_structure() {
+  if (g_web_app == nullptr) {
+    return 0;
+  }
+  g_web_app->unlockAudio();
+  return static_cast<int>(g_web_app->placeDungeonSelectedStructure());
+}
+
+/** Returns active dungeon floor number (0 if not in a dungeon). */
+SH_WASM_EXPORT int sh_dungeon_floor_number() {
+  if (g_web_app == nullptr || !g_web_app->is_dungeon_map) {
+    return 0;
+  }
+  return static_cast<int>(g_web_app->dungeon_sys.currentFloorNumber());
+}
+
+/** Returns count of player-built tactical structures in the active dungeon. */
+SH_WASM_EXPORT int sh_dungeon_built_count() {
+  if (g_web_app == nullptr) {
+    return 0;
+  }
+  return static_cast<int>(g_web_app->dungeon_sys.structuresBuiltCount());
+}
+
+/** Returns 1 when subterranean radar is online (BaunaMesh Relay active), else 0. */
+SH_WASM_EXPORT int sh_dungeon_radar_online() {
+  if (g_web_app == nullptr) {
+    return 1;
+  }
+  return g_web_app->hud_state.dungeon_radar_online ? 1 : 0;
 }
 
 #else

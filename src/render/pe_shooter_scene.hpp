@@ -44,6 +44,7 @@
 #include "render/mob_3d_renderer.hpp"
 #include "render/hero_entity_renderer.hpp"
 #include "render/dungeon_prop_catalog.hpp"
+#include "render/dungeon_3d_renderer.hpp"
 #include "net/net_protocol.hpp"
 #include "platform/audio.h"
 #include "render/third_person_rig.hpp"
@@ -175,6 +176,8 @@ struct ShooterPeScene {
   render::HeroEntity3DRenderer hero_renderer;
   // Phase 3: Poly Haven CC0 Subterranean / Industrial / Cave Dungeon-Only Prop Library (48 GLBs).
   render::DungeonPropLibrary dungeon_props;
+  // Step 19: Multi-Level Subterranean Dungeon & Tactical Building 3D Renderer (zero dynamic fs::Light).
+  render::Dungeon3DRenderer dungeon_renderer;
   GroupPtr expedition_staging_group;
   const fs::Scene* expedition_staging_scene_ptr = nullptr;
   std::size_t expedition_staging_prop_count = 0u;
@@ -357,6 +360,9 @@ struct ShooterPeScene {
 
   /** Phase 3: Places a grounded CC0 Expedition Staging Depot (crate, stove, floodlight, generator). */
   void syncExpeditionStagingProps(const Vec3& anchor_pos);
+
+  /** Step 19: Synchronizes multi-level dungeon architecture, CC0 props, ghost preview & 5 buildables. */
+  void syncDungeon(const gameplay::DungeonSystem& dungeon, double elapsed_s);
 
   /** Step 17: Registers 7 biome atmosphere profiles + zone volumes and attaches zero-light particle mesh. */
   void initBiomeAtmosphere(const gameplay::BiomeWorldSystem& biomes);

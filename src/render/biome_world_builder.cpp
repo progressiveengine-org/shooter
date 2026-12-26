@@ -203,6 +203,7 @@ struct BiomeArenaBuilder {
       pe_scene->radio_ping_groups.clear();
       pe_scene->mob_renderer.clear();
       pe_scene->hero_renderer.clear();
+      pe_scene->dungeon_renderer.clear();
       if (pe_scene->expedition_staging_group) {
         pe_scene->expedition_staging_group->removeFromParent();
         pe_scene->expedition_staging_group.reset();
