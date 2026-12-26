@@ -4990,6 +4990,27 @@ struct WebShooterApp {
     return static_cast<int>(dungeon_sys.currentFloorNumber());
   }
 
+  void cycleDungeonDifficultyTier() {
+    if (!is_dungeon_map || !dungeon_sys.isActive()) {
+      return;
+    }
+    const auto cur = dungeon_sys.difficultyTier();
+    const auto next =
+        (cur == shooter::gameplay::DungeonDifficultyTier::Normal)
+            ? shooter::gameplay::DungeonDifficultyTier::Hard
+            : ((cur == shooter::gameplay::DungeonDifficultyTier::Hard)
+                   ? shooter::gameplay::DungeonDifficultyTier::AnomalySurge
+                   : shooter::gameplay::DungeonDifficultyTier::Normal);
+    const std::string id = dungeon_sys.definition().dungeon_id;
+    const std::uint32_t fl = dungeon_sys.currentFloorNumber();
+    (void)setupDungeonMap(id, fl, next);
+    rebuildActiveDungeonSceneAndTeleport();
+    hud_state.pushKillFeed(
+        "[MUTATORS] TIER: " + std::string(shooter::gameplay::dungeonDifficultyName(next)) +
+        " | " + shooter::gameplay::formatActiveMutatorsLabel(dungeon_sys.activeMutators()));
+    playSfxTone("ui_click");
+  }
+
   bool toggleDungeonBuildMode() {
     if (!is_dungeon_map) {
       (void)enterOrDescendDungeon(1);
@@ -8428,8 +8449,10 @@ struct WebShooterApp {
         if (ev.code == "Home") {
           if (is_biome_world_map) {
             cycleBiomeSeason();
+          } else if (is_dungeon_map && dungeon_sys.isActive()) {
+            cycleDungeonDifficultyTier();
           } else {
-            hud_state.pushKillFeed("[SEASON] OPEN ?map=world TO CYCLE SEASONS");
+            hud_state.pushKillFeed("[MODE] OPEN ?map=world (SEASONS) OR ?map=dungeon (MUTATOR TIER)");
           }
           ev.preventDefault();
           return;

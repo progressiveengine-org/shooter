@@ -224,9 +224,9 @@ struct ThemePalette {
     case gameplay::DungeonRoomTheme::TungstenArena:
       return {0x444a58u, 0x333946u, 0x9c6e4bu, 0x20242eu, 0xe879f9u, 62.0};
     case gameplay::DungeonRoomTheme::IndustrialSubstation:
-      return {0x4c535bu, 0x3a414au, 0x786544u, 0x21272eu, 0xfbbf24u, 30.0};
+      return {0x525a64u, 0x5c6672u, 0x9b8258u, 0x21272eu, 0xfbbf24u, 32.0};
     case gameplay::DungeonRoomTheme::PipeMaze:
-      return {0x424b52u, 0x313a41u, 0x665445u, 0x1e252bu, 0x34d399u, 34.0};
+      return {0x48545cu, 0x4d5d66u, 0x8a725du, 0x1e252bu, 0x34d399u, 36.0};
     case gameplay::DungeonRoomTheme::CryoVault:
       return {0x2c4860u, 0x3c6482u, 0x9bd2f2u, 0x192f42u, 0x38bdf8u, 92.0};
     case gameplay::DungeonRoomTheme::SafeRoom:
@@ -1358,11 +1358,40 @@ void Dungeon3DRenderer::rebuildFloor(
         }
         stats_.static_arch_mesh_count += 3u;
       }
+      // High-voltage warning chevron beam & twin ceramic isolator stacks across the North portal.
+      addBoxMesh(arch_group_, room.half_extents.x * 1.15, 0.12, 0.24,
+                 {room.center.x, fy + std::min(3.55, ch - 1.15), room.center.z - room.half_extents.z + 0.35},
+                 amber_bus_mat, "substation_hv_header");
+      ++stats_.static_arch_mesh_count;
     } else if (room.theme == gameplay::DungeonRoomTheme::PipeMaze) {
-      // Multi-tier subterranean overhead coolant pipe mains, transverse flanged pipe bridges & risers.
-      auto pipe_steel_mat = makeSurfaceMat(0x3f545cu, 56.0, "pipemaze_coolant_main");
-      auto pipe_copper_mat = makeSurfaceMat(0x9a5b38u, 74.0, "pipemaze_copper_pipe");
+      // Multi-tier subterranean overhead coolant pipe mains, wall triple-pipe manifolds & bridges.
+      auto pipe_steel_mat = makeSurfaceMat(0x4b6570u, 62.0, "pipemaze_coolant_main");
+      auto pipe_copper_mat = makeSurfaceMat(0xb0683eu, 78.0, "pipemaze_copper_pipe");
+      auto pipe_flange_mat = makeSurfaceMat(0x273238u, 48.0, "pipemaze_pipe_flange");
       auto valve_glow_mat = makeEmissiveMat(0x34d399u, 1.35, "pipemaze_pressure_gauge");
+      // Horizontal triple-pipe industrial manifolds running along both East & West walls!
+      for (int sx : {-1, 1}) {
+        const double wx_p = room.center.x + static_cast<double>(sx) * (room.half_extents.x - 0.52);
+        const double pipe_ys[3] = {1.55, 2.02, 2.48};
+        for (int wi = 0; wi < 3; ++wi) {
+          auto wp = fs::make<fs::Mesh>(
+              fs::cylinderGeometry(0.11, 0.11, room.half_extents.z * 1.84, 10),
+              (wi == 1) ? pipe_copper_mat : pipe_steel_mat);
+          wp->rotation.x = kHalfPi;
+          wp->position.set(wx_p, fy + pipe_ys[wi], room.center.z);
+          arch_group_->add(wp);
+          ++stats_.static_arch_mesh_count;
+        }
+        // Dark steel wall clamp brackets every 4.5 m along the wall pipe manifold.
+        const int clamps = std::max(2, static_cast<int>(std::floor((room.half_extents.z * 2.0) / 4.5)));
+        for (int ci = 1; ci < clamps; ++ci) {
+          const double cz = (room.center.z - room.half_extents.z) +
+                            (room.half_extents.z * 2.0) * (static_cast<double>(ci) / static_cast<double>(clamps));
+          addBoxMesh(arch_group_, 0.28, 1.18, 0.16, {wx_p, fy + 2.02, cz},
+                     pipe_flange_mat, "pipemaze_wall_clamp_" + std::to_string(ci));
+          ++stats_.static_arch_mesh_count;
+        }
+      }
       for (int pi = 0; pi < 3; ++pi) {
         const double px = room.center.x + (static_cast<double>(pi) - 1.0) * (room.half_extents.x * 0.56);
         const double py = fy + ch - (0.72 + static_cast<double>(pi % 2) * 0.34);
@@ -1475,15 +1504,38 @@ void Dungeon3DRenderer::rebuildFloor(
         ++stats_.static_arch_mesh_count;
       }
       if (room.half_extents.z >= 9.0) {
-        // Subtle glacier frost vapor blanket + glowing vault crest over the North Airlock!
+        // Subtle glacier frost vapor blanket + glowing vault crest & twin cryo columns flanking North Airlock!
         auto mist_mat = makeEmissiveMat(0xbae6fdu, 0.65, "cryo_floor_mist", true, 0.08);
+        auto gold_crest_mat = makeEmissiveMat(0xfbbf24u, 1.50, "cryo_vault_gold_trim");
         addBoxMesh(arch_group_, room.half_extents.x * 1.75, 0.22, room.half_extents.z * 1.50,
                    {room.center.x, fy + 0.14, room.center.z}, mist_mat, "cryo_specimen_vapor");
         auto crest_geo = fs::torusGeometry(1.85, 0.07, 8, 28);
         auto crest = fs::make<fs::Mesh>(crest_geo, pod_core_mat);
         crest->position.set(room.center.x, fy + 4.45, room.center.z - room.half_extents.z + 0.38);
         arch_group_->add(crest);
-        stats_.static_arch_mesh_count += 2u;
+        // Twin illuminated cryogenic coolant columns + golden artifact vault lintel flanking the North Airlock.
+        addBoxMesh(arch_group_, 4.8, 0.10, 0.22,
+                   {room.center.x, fy + 3.82, room.center.z - room.half_extents.z + 0.42},
+                   gold_crest_mat, "cryo_vault_gold_lintel");
+        for (int sx : {-1, 1}) {
+          auto col_tube = fs::make<fs::Mesh>(fs::cylinderGeometry(0.18, 0.18, 3.6, 12), pod_glass_mat);
+          col_tube->position.set(room.center.x + static_cast<double>(sx) * 2.85, fy + 1.80,
+                                 room.center.z - room.half_extents.z + 0.48);
+          arch_group_->add(col_tube);
+          auto col_core = fs::make<fs::Mesh>(fs::cylinderGeometry(0.07, 0.07, 3.4, 8), pod_core_mat);
+          col_core->position.set(room.center.x + static_cast<double>(sx) * 2.85, fy + 1.80,
+                                 room.center.z - room.half_extents.z + 0.48);
+          arch_group_->add(col_core);
+        }
+        stats_.static_arch_mesh_count += 7u;
+      }
+      // Subtle horizontal frosted architectural seam rails along CryoVault walls for panel relief.
+      for (int sx : {-1, 1}) {
+        addBoxMesh(arch_group_, 0.14, 0.10, room.half_extents.z * 1.86,
+                   {room.center.x + static_cast<double>(sx) * (room.half_extents.x - 0.32),
+                    fy + 2.45, room.center.z},
+                   pod_cap_mat, "cryo_wall_seam_rib");
+        ++stats_.static_arch_mesh_count;
       }
     }
 
@@ -1650,9 +1702,9 @@ void Dungeon3DRenderer::rebuildFloor(
       hv.surface_mat = makeEmissiveMat(0x4ade80u, 1.45, "acid_surface", true, 0.86);
       hv.surface_mesh = addBoxMesh(arch_group_, wx - 0.12, 0.14, wz - 0.12,
                                    {hz.center.x, fy - 0.52, hz.center.z}, hv.surface_mat, "acid_pool_fluid");
-      auto vapor_mat = makeEmissiveMat(0x84cc16u, 0.90, "acid_vapor", true, 0.14);
-      addBoxMesh(arch_group_, wx - 0.3, 0.42, wz - 0.3,
-                 {hz.center.x, fy - 0.16, hz.center.z}, vapor_mat, "acid_toxic_haze");
+      auto vapor_mat = makeEmissiveMat(0x84cc16u, 1.05, "acid_vapor", true, 0.20);
+      addBoxMesh(arch_group_, wx - 0.3, 0.44, wz - 0.3,
+                 {hz.center.x, fy - 0.04, hz.center.z}, vapor_mat, "acid_toxic_haze");
       hv.base_y = fy - 0.52;
       stats_.static_arch_mesh_count += 14u;
     } else if (hz.kind == gameplay::DungeonHazardKind::ElectricArc) {

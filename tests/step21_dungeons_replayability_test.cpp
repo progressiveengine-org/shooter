@@ -330,6 +330,27 @@ void testCryoVaultAllThreeFloorsRenderZeroDynamicLights() {
            "Cryo Vault floor places Poly Haven CC0 dungeon prop slots");
     expect(st.dynamic_light_count == 0u && pe_scene.dungeon_renderer.countLightsUnderRoot() == 0u,
            "Cryo Vault 3D renderer adds strictly ZERO dynamic fs::Light objects");
+    if (floor_num == 3u) {
+      // Regression check: real Poly Haven rusty_metal/concrete world textures must NEVER
+      // overwrite cryo_* glacier steel materials on Floor 3 Frozen Cryo Vault!
+      pe_scene.loadPolyHavenTexturesFromDir(std::string(SH_SOURCE_DIR) + "/assets/textures");
+      int leaked_cryo_maps = 0;
+      int seen_cryo_mats = 0;
+      pe_scene.scene->traverse([&](fs::Object3D& obj) {
+        if (!obj.isMesh()) {
+          return;
+        }
+        auto* m = dynamic_cast<fs::Mesh*>(&obj);
+        if (m && m->material && m->material->name.rfind("cryo_", 0) == 0) {
+          ++seen_cryo_mats;
+          if (m->material->map != nullptr) {
+            ++leaked_cryo_maps;
+          }
+        }
+      });
+      expect(seen_cryo_mats >= 4 && leaked_cryo_maps == 0,
+             "CryoVault cryo_* materials stay immune to rusty_metal/concrete world-texture overrides");
+    }
 #else
     const std::size_t tris = shooter::render::rebuildDungeonCollisionBvh(sys, bvh);
     expect(tris >= 40u, "Cryo Vault floor generates non-trivial walkable BVH geometry");

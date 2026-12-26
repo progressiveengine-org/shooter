@@ -781,7 +781,7 @@
       <span><strong>Map Editor</strong> Wildlife Prey Zone / Predator Den Brushes Spawn Native Herds</span>
       <span><strong>Rift Ladders / Zips</strong> [E] Climb 14m Cliff Ladder / Ride Abyss Zipline</span>
       <span><strong>EMP / Spore</strong> Shoot Power Station Transformer (15m Blue Ring) / Rupture Spore Pod</span>
-      <span><strong>Dungeons (Step 21)</strong> ?map=dungeon&amp;dungeon=deep_rift|cryo_vault&amp;floor=1..5&amp;tier=normal|hard|surge | [End] Descend | [E] Switches/Lifts</span>
+      <span><strong>Dungeons (Step 21)</strong> ?map=dungeon&amp;dungeon=deep_rift|cryo_vault&amp;floor=1..5&amp;tier=normal|hard|surge | [End] Descend | [Home] Mutator Tier | [E] Switches/Lifts</span>
       <span><strong>Tactical Build</strong> [Ins] Build Ghost (Green/Red) | [PgUp/PgDn] 5 Buildables | [Enter] Place</span>
     </div>
   </details>
@@ -1057,7 +1057,7 @@
        client binds its own keydown on window and reads `code`, so preventDefault()
        alone is enough: the event still reaches the game, the browser chrome does not. */
     (function functionKeyGuard() {
-      const swallowed = { F9: true, F10: true, F11: true, Insert: true, End: true, PageUp: true, PageDown: true };
+      const swallowed = { F9: true, F10: true, F11: true, Home: true, Insert: true, End: true, PageUp: true, PageDown: true };
 
       function isTextEntry(el) {
         if (!el) return false;

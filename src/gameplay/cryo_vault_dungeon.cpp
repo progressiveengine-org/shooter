@@ -326,8 +326,8 @@ DungeonDefinition makeCryoVaultDungeon() {
     r301.is_safe_room = true;
     r301.connected_rooms = {302u};
     r301.props = {
-        {render::DungeonPropKind::BarrelStove, {-3.4, -42.0, 17.5}, 0.25, 1.05},
-        {render::DungeonPropKind::PropaneTank, {-4.8, -42.0, 18.2}, 0.15, 1.0},
+        {render::DungeonPropKind::BarrelStove, {-5.8, -42.0, 17.5}, 0.25, 1.05},
+        {render::DungeonPropKind::PropaneTank, {-7.1, -42.0, 18.2}, 0.15, 1.0},
         {render::DungeonPropKind::FloodLights, {4.4, -42.0, 16.0}, -0.55, 1.0},
         {render::DungeonPropKind::MedicalBox, {3.8, -42.0, 18.4}, -0.2, 1.0},
         {render::DungeonPropKind::OldMilitaryCrate, {-6.2, -42.0, 14.5}, 0.35, 1.0},
@@ -387,7 +387,7 @@ DungeonDefinition makeCryoVaultDungeon() {
         Vec3{0.0, -42.0, -9.2}, Vec3{9.2, 1.2, 2.0}, 28.0, -75.0, 2.0, 0.0, 1.0, false, false, true});
 
     f3.checkpoints.push_back(SquadCheckpoint{
-        3401u, "CRYO STAGING HEATER", Vec3{-4.0, -42.0, 17.5}, 3.6, true, true, 20.0});
+        3401u, "CRYO STAGING HEATER", Vec3{-6.2, -42.0, 17.5}, 2.8, true, true, 20.0});
 
     // Hold-the-line Vault Airlock puzzle protecting the Rare Artifact Vault!
     f3.airlocks.push_back(AirlockDoor{
