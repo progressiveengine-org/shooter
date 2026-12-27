@@ -99,6 +99,18 @@
       gap: 8px;
     }
 
+    a.nav-link.accent-zip {
+      background: rgba(216, 169, 72, 0.24);
+      border-color: rgba(216, 169, 72, 0.88);
+      color: #fff1c2;
+    }
+
+    a.nav-link.accent-zip:hover {
+      background: rgba(216, 169, 72, 0.42);
+      border-color: var(--accent-hover);
+      color: #ffffff;
+    }
+
     .nav-link {
       display: inline-flex;
       align-items: center;
@@ -456,6 +468,58 @@
       color: #7f8d84;
     }
 
+    .tile-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      margin-top: 8px;
+    }
+
+    .dl-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 4px 8px;
+      border-radius: 5px;
+      background: rgba(216, 169, 72, 0.16);
+      border: 1px solid rgba(216, 169, 72, 0.72);
+      color: #f6e2b0;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 10.5px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      text-decoration: none;
+      white-space: nowrap;
+      cursor: pointer;
+      transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+    }
+
+    .dl-btn:hover {
+      background: rgba(216, 169, 72, 0.34);
+      border-color: var(--accent-hover);
+      color: #fff3d2;
+      text-decoration: none;
+    }
+
+    .dl-btn.subtle {
+      background: rgba(116, 134, 102, 0.16);
+      border-color: var(--panel-border);
+      color: var(--text);
+    }
+
+    .dl-btn.subtle:hover {
+      background: rgba(60, 80, 67, 0.85);
+      border-color: var(--accent);
+      color: #fff3d2;
+    }
+
+    .dl-btn.zip-btn {
+      padding: 6px 11px;
+      font-size: 11px;
+      background: rgba(216, 169, 72, 0.22);
+    }
+
     .empty {
       padding: 40px 20px;
       text-align: center;
@@ -654,6 +718,8 @@
       <h1>Concept Art Archive</h1>
     </div>
     <div class="top-actions">
+      <a class="nav-link accent-zip" id="top-zip-link" href="https://github.com/progressiveengine-org/shooter/releases/download/concepts-hannah-v1/hannah_weber_moeller_originals.zip" download="hannah_weber_moeller_originals.zip">&#11015; Download All Originals (ZIP 289.2 MiB)</a>
+      <a class="nav-link" id="top-release-link" href="https://github.com/progressiveengine-org/shooter/releases/tag/concepts-hannah-v1" target="_blank" rel="noopener">Release Page</a>
       <a class="nav-link accent" href="../">&#9664; Shooter Lab</a>
       <a class="nav-link" href="https://github.com/progressiveengine-org/shooter/blob/main/docs/design/08-key-characters.md" target="_blank" rel="noopener">Character Lore</a>
     </div>
@@ -702,6 +768,7 @@
       <div class="pill-row" id="group-pills"></div>
       <input id="search-input" class="search-box" type="search" placeholder="Filter by file, title, or tag..." spellcheck="false" autocomplete="off" aria-label="Search concepts" />
       <div class="controls-right">
+        <a class="dl-btn zip-btn" id="ctrl-zip-link" href="https://github.com/progressiveengine-org/shooter/releases/download/concepts-hannah-v1/hannah_weber_moeller_originals.zip" download="hannah_weber_moeller_originals.zip">&#11015; Download All Originals (ZIP 289.2 MiB)</a>
         <div class="pill-row" id="filter-pills">
           <button type="button" class="pill active" data-extra="all">All Formats</button>
           <button type="button" class="pill" data-extra="rgba">RGBA Cutout</button>
@@ -735,9 +802,9 @@
         <div class="lb-sub" id="lb-sub"></div>
       </div>
       <div class="lb-actions">
+        <a class="dl-btn zip-btn" id="lb-orig-dl" href="#" download>&#11015; Download Original</a>
         <button type="button" class="nav-link" id="lb-bg-btn" title="Toggle checkerboard transparency background">Checker BG</button>
         <button type="button" class="nav-link" id="lb-zoom-btn" title="Toggle 1:1 actual pixels zoom">1:1 Zoom</button>
-        <a class="nav-link" id="lb-raw-link" href="#" target="_blank" rel="noopener">Open Image</a>
         <button type="button" class="nav-link accent" id="lb-close-btn">Close [Esc]</button>
       </div>
     </div>
@@ -781,7 +848,7 @@
       const lbSub = document.getElementById('lb-sub');
       const lbDesc = document.getElementById('lb-desc');
       const lbStrip = document.getElementById('lb-strip');
-      const lbRawLink = document.getElementById('lb-raw-link');
+      const lbOrigDl = document.getElementById('lb-orig-dl');
       const lbBgBtn = document.getElementById('lb-bg-btn');
       const lbZoomBtn = document.getElementById('lb-zoom-btn');
 
@@ -917,11 +984,34 @@
           dsc.textContent = it.desc;
           const dims = document.createElement('div');
           dims.className = 'tile-dims';
-          dims.textContent = 'Master ' + it.orig_w + 'x' + it.orig_h + '  ->  Web ' + it.web_w + 'x' + it.web_h + '  (' + Math.round(it.bytes / 1024) + ' KiB)';
+          dims.textContent = 'Original ' + it.orig_w + 'x' + it.orig_h + ' ' + (it.orig_ext || 'IMG') + ' (' + (it.orig_mib || '?') + ' MiB)  ->  WebP ' + it.web_w + 'x' + it.web_h + ' (' + Math.round(it.bytes / 1024) + ' KiB)';
+
+          const actions = document.createElement('div');
+          actions.className = 'tile-actions';
+          const dlOrig = document.createElement('a');
+          dlOrig.className = 'dl-btn';
+          dlOrig.href = it.orig_download_url || BASE + it.file;
+          dlOrig.setAttribute('download', it.orig_file || it.file);
+          dlOrig.textContent = '\u2B07 Original (' + (it.orig_mib || '?') + ' MiB)';
+          dlOrig.target = '_blank';
+          dlOrig.rel = 'noopener';
+          dlOrig.title = 'Download untouched original file: ' + (it.orig_file || it.file);
+          dlOrig.addEventListener('click', function (ev) { ev.stopPropagation(); });
+          const dlWebp = document.createElement('a');
+          dlWebp.className = 'dl-btn subtle';
+          dlWebp.href = BASE + it.file;
+          dlWebp.setAttribute('download', it.file);
+          dlWebp.textContent = '\u2B07 WebP';
+          dlWebp.title = 'Download web-optimized WebP';
+          dlWebp.addEventListener('click', function (ev) { ev.stopPropagation(); });
+          actions.appendChild(dlOrig);
+          actions.appendChild(dlWebp);
+
           body.appendChild(grp);
           body.appendChild(ttl);
           body.appendChild(dsc);
           body.appendChild(dims);
+          body.appendChild(actions);
 
           tile.appendChild(thumb);
           tile.appendChild(body);
@@ -949,10 +1039,12 @@
         lbImg.src = BASE + it.file;
         lbImg.alt = it.title;
         lbTitle.textContent = '#' + String(it.idx).padStart(2, '0') + '  ' + it.title;
-        lbSub.textContent = it.tag + '  |  ' + it.res_label + '  |  Master ' + it.orig_w + 'x' + it.orig_h
-          + '  ->  Web ' + it.web_w + 'x' + it.web_h + (it.transparent ? '  |  RGBA alpha' : '');
-        lbDesc.textContent = it.desc + '  (Source: ' + it.src + ')';
-        lbRawLink.href = BASE + it.file;
+        lbSub.textContent = it.tag + '  |  ' + it.res_label + '  |  Original ' + it.orig_w + 'x' + it.orig_h + ' ' + (it.orig_ext || '') + ' (' + (it.orig_mib || '?') + ' MiB)'
+          + '  ->  WebP ' + it.web_w + 'x' + it.web_h + (it.transparent ? '  |  RGBA alpha' : '');
+        lbDesc.textContent = it.desc + '  (Source: ' + it.src + ')'; 
+        lbOrigDl.href = it.orig_download_url || BASE + it.file;
+        lbOrigDl.setAttribute('download', it.orig_file || it.file);
+        lbOrigDl.textContent = '\u2B07 Download Original ' + (it.orig_ext || 'IMG') + ' (' + (it.orig_mib || '?') + ' MiB)';
         lbBgBtn.classList.toggle('active', lbChecker);
         lbZoomBtn.classList.toggle('active', lbZoom);
 
@@ -1063,7 +1155,7 @@
         if (idx >= 0) openLightbox(idx);
       });
 
-      fetch(BASE + 'manifest.json')
+      fetch(BASE + 'manifest.json?v=2')
         .then(function (r) {
           if (!r.ok) throw new Error('HTTP ' + r.status);
           return r.json();

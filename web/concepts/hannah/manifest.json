@@ -53,7 +53,12 @@
       "web_h": 1152,
       "transparent": false,
       "bytes": 89648,
-      "src": "main concept/char_07_hannah_moeller_png_1798237897943_original_accepted_generation_864p.jpg"
+      "src": "main concept/char_07_hannah_moeller_png_1798237897943_original_accepted_generation_864p.jpg",
+      "orig_file": "char_07_hannah_moeller_png_1798237897943_original_accepted_generation_864p.jpg",
+      "orig_ext": "JPG",
+      "orig_bytes": 589488,
+      "orig_mib": 0.56,
+      "orig_download_url": "https://github.com/progressiveengine-org/shooter/releases/download/concepts-hannah-v1/char_07_hannah_moeller_png_1798237897943_original_accepted_generation_864p.jpg"
     },
     {
       "idx": 2,
@@ -70,7 +75,12 @@
       "web_h": 1526,
       "transparent": false,
       "bytes": 210270,
-      "src": "main concept/Iris JPG 2k+8k/iris_2k.jpg"
+      "src": "main concept/Iris JPG 2k+8k/iris_2k.jpg",
+      "orig_file": "iris_2k.jpg",
+      "orig_ext": "JPG",
+      "orig_bytes": 1720561,
+      "orig_mib": 1.64,
+      "orig_download_url": "https://github.com/progressiveengine-org/shooter/releases/download/concepts-hannah-v1/iris_2k.jpg"
     },
     {
       "idx": 3,
@@ -87,7 +97,12 @@
       "web_h": 1526,
       "transparent": false,
       "bytes": 154640,
-      "src": "main concept/Iris JPG 2k+8k/iris_8k.jpg"
+      "src": "main concept/Iris JPG 2k+8k/iris_8k.jpg",
+      "orig_file": "iris_8k.jpg",
+      "orig_ext": "JPG",
+      "orig_bytes": 3597192,
+      "orig_mib": 3.43,
+      "orig_download_url": "https://github.com/progressiveengine-org/shooter/releases/download/concepts-hannah-v1/iris_8k.jpg"
     },
     {
       "idx": 4,
@@ -104,7 +119,12 @@
       "web_h": 1350,
       "transparent": false,
       "bytes": 120826,
-      "src": "main concept/eyebrow JPG 2k+8k/eyebrow_original_crop_2k.png"
+      "src": "main concept/eyebrow JPG 2k+8k/eyebrow_original_crop_2k.png",
+      "orig_file": "eyebrow_original_crop_2k.png",
+      "orig_ext": "PNG",
+      "orig_bytes": 5411034,
+      "orig_mib": 5.16,
+      "orig_download_url": "https://github.com/progressiveengine-org/shooter/releases/download/concepts-hannah-v1/eyebrow_original_crop_2k.png"
     },
     {
       "idx": 5,
@@ -121,7 +141,12 @@
       "web_h": 1350,
       "transparent": false,
       "bytes": 124352,
-      "src": "main concept/eyebrow JPG 2k+8k/eyebrow+rheum_2k.jpg"
+      "src": "main concept/eyebrow JPG 2k+8k/eyebrow+rheum_2k.jpg",
+      "orig_file": "eyebrow+rheum_2k.jpg",
+      "orig_ext": "JPG",
+      "orig_bytes": 1493553,
+      "orig_mib": 1.42,
+      "orig_download_url": "https://github.com/progressiveengine-org/shooter/releases/download/concepts-hannah-v1/eyebrow+rheum_2k.jpg"
     },
     {
       "idx": 6,
@@ -138,7 +163,12 @@
       "web_h": 1350,
       "transparent": false,
       "bytes": 92118,
-      "src": "main concept/eyebrow JPG 2k+8k/eyebrow+rheum_8k.jpg"
+      "src": "main concept/eyebrow JPG 2k+8k/eyebrow+rheum_8k.jpg",
+      "orig_file": "eyebrow+rheum_8k.jpg",
+      "orig_ext": "JPG",
+      "orig_bytes": 3212095,
+      "orig_mib": 3.06,
+      "orig_download_url": "https://github.com/progressiveengine-org/shooter/releases/download/concepts-hannah-v1/eyebrow+rheum_8k.jpg"
     },
     {
       "idx": 7,
@@ -155,7 +185,12 @@
       "web_h": 2336,
       "transparent": false,
       "bytes": 140506,
-      "src": "main concept/head natural+transparent+red backgroung PNG+JPG 2k+8k/head_natural_background.png"
+      "src": "main concept/head natural+transparent+red backgroung PNG+JPG 2k+8k/head_natural_background.png",
+      "orig_file": "head_natural_background.png",
+      "orig_ext": "PNG",
+      "orig_bytes": 1896327,
+      "orig_mib": 1.81,
+      "orig_download_url": "https://github.com/progressiveengine-org/shooter/releases/download/concepts-hannah-v1/head_natural_background.png"
     },
     {
       "idx": 8,
@@ -172,7 +207,12 @@
       "web_h": 2400,
       "transparent": false,
       "bytes": 271684,
-      "src": "main concept/head natural+transparent+red backgroung PNG+JPG 2k+8k/head_red_background_8k_90.jpg"
+      "src": "main concept/head natural+transparent+red backgroung PNG+JPG 2k+8k/head_red_background_8k_90.jpg",
+      "orig_file": "head_red_background_8k_90.jpg",
+      "orig_ext": "JPG",
+      "orig_bytes": 6795708,
+      "orig_mib": 6.48,
+      "orig_download_url": "https://github.com/progressiveengine-org/shooter/releases/download/concepts-hannah-v1/head_red_background_8k_90.jpg"
     },
     {
       "idx": 9,
@@ -189,7 +229,12 @@
       "web_h": 2400,
       "transparent": false,
       "bytes": 271502,
-      "src": "main concept/head natural+transparent+red backgroung PNG+JPG 2k+8k/head_red_background_8k_94.jpg"
+      "src": "main concept/head natural+transparent+red backgroung PNG+JPG 2k+8k/head_red_background_8k_94.jpg",
+      "orig_file": "head_red_background_8k_94.jpg",
+      "orig_ext": "JPG",
+      "orig_bytes": 10059458,
+      "orig_mib": 9.59,
+      "orig_download_url": "https://github.com/progressiveengine-org/shooter/releases/download/concepts-hannah-v1/head_red_background_8k_94.jpg"
     },
     {
       "idx": 10,
@@ -206,7 +251,12 @@
       "web_h": 2400,
       "transparent": false,
       "bytes": 270400,
-      "src": "main concept/head natural+transparent+red backgroung PNG+JPG 2k+8k/head_red_background_8k_95.jpg"
+      "src": "main concept/head natural+transparent+red backgroung PNG+JPG 2k+8k/head_red_background_8k_95.jpg",
+      "orig_file": "head_red_background_8k_95.jpg",
+      "orig_ext": "JPG",
+      "orig_bytes": 11551103,
+      "orig_mib": 11.02,
+      "orig_download_url": "https://github.com/progressiveengine-org/shooter/releases/download/concepts-hannah-v1/head_red_background_8k_95.jpg"
     },
     {
       "idx": 11,
@@ -223,7 +273,12 @@
       "web_h": 2400,
       "transparent": false,
       "bytes": 270766,
-      "src": "main concept/head natural+transparent+red backgroung PNG+JPG 2k+8k/head_red_background_8k_100.jpg"
+      "src": "main concept/head natural+transparent+red backgroung PNG+JPG 2k+8k/head_red_background_8k_100.jpg",
+      "orig_file": "head_red_background_8k_100.jpg",
+      "orig_ext": "JPG",
+      "orig_bytes": 45848676,
+      "orig_mib": 43.72,
+      "orig_download_url": "https://github.com/progressiveengine-org/shooter/releases/download/concepts-hannah-v1/head_red_background_8k_100.jpg"
     },
     {
       "idx": 12,
@@ -240,7 +295,12 @@
       "web_h": 2336,
       "transparent": true,
       "bytes": 602662,
-      "src": "main concept/head natural+transparent+red backgroung PNG+JPG 2k+8k/head_transparent_background_2k.png"
+      "src": "main concept/head natural+transparent+red backgroung PNG+JPG 2k+8k/head_transparent_background_2k.png",
+      "orig_file": "head_transparent_background_2k.png",
+      "orig_ext": "PNG",
+      "orig_bytes": 11427110,
+      "orig_mib": 10.9,
+      "orig_download_url": "https://github.com/progressiveengine-org/shooter/releases/download/concepts-hannah-v1/head_transparent_background_2k.png"
     },
     {
       "idx": 13,
@@ -257,7 +317,12 @@
       "web_h": 2400,
       "transparent": true,
       "bytes": 568836,
-      "src": "main concept/head natural+transparent+red backgroung PNG+JPG 2k+8k/head_transparent_background_8k.png"
+      "src": "main concept/head natural+transparent+red backgroung PNG+JPG 2k+8k/head_transparent_background_8k.png",
+      "orig_file": "head_transparent_background_8k.png",
+      "orig_ext": "PNG",
+      "orig_bytes": 88563575,
+      "orig_mib": 84.46,
+      "orig_download_url": "https://github.com/progressiveengine-org/shooter/releases/download/concepts-hannah-v1/head_transparent_background_8k.png"
     },
     {
       "idx": 14,
@@ -274,7 +339,12 @@
       "web_h": 2400,
       "transparent": true,
       "bytes": 568836,
-      "src": "main concept/head natural+transparent+red backgroung PNG+JPG 2k+8k/head_transparent_background_8k_9.png"
+      "src": "main concept/head natural+transparent+red backgroung PNG+JPG 2k+8k/head_transparent_background_8k_9.png",
+      "orig_file": "head_transparent_background_8k_9.png",
+      "orig_ext": "PNG",
+      "orig_bytes": 77994533,
+      "orig_mib": 74.38,
+      "orig_download_url": "https://github.com/progressiveengine-org/shooter/releases/download/concepts-hannah-v1/head_transparent_background_8k_9.png"
     },
     {
       "idx": 15,
@@ -291,7 +361,12 @@
       "web_h": 2336,
       "transparent": false,
       "bytes": 226778,
-      "src": "main concept/with name on the wall JPG 2k+8k/char_07_hannah_moeller_name_on_the_wall_2k_first_try.jpeg"
+      "src": "main concept/with name on the wall JPG 2k+8k/char_07_hannah_moeller_name_on_the_wall_2k_first_try.jpeg",
+      "orig_file": "char_07_hannah_moeller_name_on_the_wall_2k_first_try.jpeg",
+      "orig_ext": "JPEG",
+      "orig_bytes": 1850177,
+      "orig_mib": 1.76,
+      "orig_download_url": "https://github.com/progressiveengine-org/shooter/releases/download/concepts-hannah-v1/char_07_hannah_moeller_name_on_the_wall_2k_first_try.jpeg"
     },
     {
       "idx": 16,
@@ -308,7 +383,12 @@
       "web_h": 2336,
       "transparent": false,
       "bytes": 255144,
-      "src": "main concept/with name on the wall JPG 2k+8k/char_07_hannah_moeller_name_on_the_wall_2k.jpg"
+      "src": "main concept/with name on the wall JPG 2k+8k/char_07_hannah_moeller_name_on_the_wall_2k.jpg",
+      "orig_file": "char_07_hannah_moeller_name_on_the_wall_2k.jpg",
+      "orig_ext": "JPG",
+      "orig_bytes": 2062523,
+      "orig_mib": 1.97,
+      "orig_download_url": "https://github.com/progressiveengine-org/shooter/releases/download/concepts-hannah-v1/char_07_hannah_moeller_name_on_the_wall_2k.jpg"
     },
     {
       "idx": 17,
@@ -325,7 +405,12 @@
       "web_h": 2400,
       "transparent": false,
       "bytes": 214354,
-      "src": "main concept/with name on the wall JPG 2k+8k/char_07_hannah_moeller_name_on_the_wall_8k.jpg"
+      "src": "main concept/with name on the wall JPG 2k+8k/char_07_hannah_moeller_name_on_the_wall_8k.jpg",
+      "orig_file": "char_07_hannah_moeller_name_on_the_wall_8k.jpg",
+      "orig_ext": "JPG",
+      "orig_bytes": 3013107,
+      "orig_mib": 2.87,
+      "orig_download_url": "https://github.com/progressiveengine-org/shooter/releases/download/concepts-hannah-v1/char_07_hannah_moeller_name_on_the_wall_8k.jpg"
     },
     {
       "idx": 18,
@@ -342,7 +427,12 @@
       "web_h": 756,
       "transparent": false,
       "bytes": 272228,
-      "src": "does sports bad quality/hannah_baunatal_terrace_01_1798335179935.jpg"
+      "src": "does sports bad quality/hannah_baunatal_terrace_01_1798335179935.jpg",
+      "orig_file": "hannah_baunatal_terrace_01_1798335179935.jpg",
+      "orig_ext": "JPG",
+      "orig_bytes": 987953,
+      "orig_mib": 0.94,
+      "orig_download_url": "https://github.com/progressiveengine-org/shooter/releases/download/concepts-hannah-v1/hannah_baunatal_terrace_01_1798335179935.jpg"
     },
     {
       "idx": 19,
@@ -359,7 +449,12 @@
       "web_h": 756,
       "transparent": false,
       "bytes": 285368,
-      "src": "does sports bad quality/hannah_baunsberg_ride_01_1798333322638.jpg"
+      "src": "does sports bad quality/hannah_baunsberg_ride_01_1798333322638.jpg",
+      "orig_file": "hannah_baunsberg_ride_01_1798333322638.jpg",
+      "orig_ext": "JPG",
+      "orig_bytes": 1000557,
+      "orig_mib": 0.95,
+      "orig_download_url": "https://github.com/progressiveengine-org/shooter/releases/download/concepts-hannah-v1/hannah_baunsberg_ride_01_1798333322638.jpg"
     },
     {
       "idx": 20,
@@ -376,7 +471,12 @@
       "web_h": 756,
       "transparent": false,
       "bytes": 376196,
-      "src": "does sports bad quality/hannah_baunsberg_trail_run_01_1798334338141.jpg"
+      "src": "does sports bad quality/hannah_baunsberg_trail_run_01_1798334338141.jpg",
+      "orig_file": "hannah_baunsberg_trail_run_01_1798334338141.jpg",
+      "orig_ext": "JPG",
+      "orig_bytes": 1213737,
+      "orig_mib": 1.16,
+      "orig_download_url": "https://github.com/progressiveengine-org/shooter/releases/download/concepts-hannah-v1/hannah_baunsberg_trail_run_01_1798334338141.jpg"
     },
     {
       "idx": 21,
@@ -393,7 +493,12 @@
       "web_h": 2400,
       "transparent": false,
       "bytes": 353786,
-      "src": "does sports bad quality/Gemini_Generated_Image_72e1d3734fe6792b.jpeg"
+      "src": "does sports bad quality/Gemini_Generated_Image_72e1d3734fe6792b.jpeg",
+      "orig_file": "Gemini_Generated_Image_72e1d3734fe6792b.jpeg",
+      "orig_ext": "JPEG",
+      "orig_bytes": 2499099,
+      "orig_mib": 2.38,
+      "orig_download_url": "https://github.com/progressiveengine-org/shooter/releases/download/concepts-hannah-v1/Gemini_Generated_Image_72e1d3734fe6792b.jpeg"
     },
     {
       "idx": 22,
@@ -410,7 +515,12 @@
       "web_h": 2400,
       "transparent": false,
       "bytes": 488252,
-      "src": "does sports bad quality/d105a2bf-6e00-4022-90df-d933b4f0bfff.webp"
+      "src": "does sports bad quality/d105a2bf-6e00-4022-90df-d933b4f0bfff.webp",
+      "orig_file": "d105a2bf-6e00-4022-90df-d933b4f0bfff.webp",
+      "orig_ext": "WEBP",
+      "orig_bytes": 630928,
+      "orig_mib": 0.6,
+      "orig_download_url": "https://github.com/progressiveengine-org/shooter/releases/download/concepts-hannah-v1/d105a2bf-6e00-4022-90df-d933b4f0bfff.webp"
     },
     {
       "idx": 23,
@@ -427,7 +537,12 @@
       "web_h": 1600,
       "transparent": false,
       "bytes": 353692,
-      "src": "does sports bad quality/background_buga_kassel_1200x1600.jpg"
+      "src": "does sports bad quality/background_buga_kassel_1200x1600.jpg",
+      "orig_file": "background_buga_kassel_1200x1600.jpg",
+      "orig_ext": "JPG",
+      "orig_bytes": 521711,
+      "orig_mib": 0.5,
+      "orig_download_url": "https://github.com/progressiveengine-org/shooter/releases/download/concepts-hannah-v1/background_buga_kassel_1200x1600.jpg"
     },
     {
       "idx": 24,
@@ -444,7 +559,12 @@
       "web_h": 630,
       "transparent": false,
       "bytes": 60404,
-      "src": "does sports bad quality/beach_bugasee_seen_1200x630.jpg"
+      "src": "does sports bad quality/beach_bugasee_seen_1200x630.jpg",
+      "orig_file": "beach_bugasee_seen_1200x630.jpg",
+      "orig_ext": "JPG",
+      "orig_bytes": 84869,
+      "orig_mib": 0.08,
+      "orig_download_url": "https://github.com/progressiveengine-org/shooter/releases/download/concepts-hannah-v1/beach_bugasee_seen_1200x630.jpg"
     },
     {
       "idx": 25,
@@ -461,7 +581,12 @@
       "web_h": 1047,
       "transparent": false,
       "bytes": 679210,
-      "src": "does sports bad quality/bugasee_aerial_kassel_de.jpg"
+      "src": "does sports bad quality/bugasee_aerial_kassel_de.jpg",
+      "orig_file": "bugasee_aerial_kassel_de.jpg",
+      "orig_ext": "JPG",
+      "orig_bytes": 685668,
+      "orig_mib": 0.65,
+      "orig_download_url": "https://github.com/progressiveengine-org/shooter/releases/download/concepts-hannah-v1/bugasee_aerial_kassel_de.jpg"
     },
     {
       "idx": 26,
@@ -478,7 +603,12 @@
       "web_h": 533,
       "transparent": false,
       "bytes": 118008,
-      "src": "does sports bad quality/bugasee_buga2_weber.jpg"
+      "src": "does sports bad quality/bugasee_buga2_weber.jpg",
+      "orig_file": "bugasee_buga2_weber.jpg",
+      "orig_ext": "JPG",
+      "orig_bytes": 125922,
+      "orig_mib": 0.12,
+      "orig_download_url": "https://github.com/progressiveengine-org/shooter/releases/download/concepts-hannah-v1/bugasee_buga2_weber.jpg"
     },
     {
       "idx": 27,
@@ -495,7 +625,12 @@
       "web_h": 240,
       "transparent": false,
       "bytes": 61766,
-      "src": "does sports bad quality/bugasee_luftbild_2.jpg"
+      "src": "does sports bad quality/bugasee_luftbild_2.jpg",
+      "orig_file": "bugasee_luftbild_2.jpg",
+      "orig_ext": "JPG",
+      "orig_bytes": 61606,
+      "orig_mib": 0.06,
+      "orig_download_url": "https://github.com/progressiveengine-org/shooter/releases/download/concepts-hannah-v1/bugasee_luftbild_2.jpg"
     },
     {
       "idx": 28,
@@ -512,7 +647,12 @@
       "web_h": 1272,
       "transparent": false,
       "bytes": 280404,
-      "src": "does sports bad quality/bugasee_public_7_1034.jpg"
+      "src": "does sports bad quality/bugasee_public_7_1034.jpg",
+      "orig_file": "bugasee_public_7_1034.jpg",
+      "orig_ext": "JPG",
+      "orig_bytes": 339104,
+      "orig_mib": 0.32,
+      "orig_download_url": "https://github.com/progressiveengine-org/shooter/releases/download/concepts-hannah-v1/bugasee_public_7_1034.jpg"
     },
     {
       "idx": 29,
@@ -529,7 +669,12 @@
       "web_h": 1350,
       "transparent": false,
       "bytes": 168716,
-      "src": "wrong iris/char_07_hannah_moeller_png_1798237897943.jpg_3b906c30_8K_2K.png_7f94d45e.jpg"
+      "src": "wrong iris/char_07_hannah_moeller_png_1798237897943.jpg_3b906c30_8K_2K.png_7f94d45e.jpg",
+      "orig_file": "char_07_hannah_moeller_png_1798237897943.jpg_3b906c30_8K_2K.png_7f94d45e.jpg",
+      "orig_ext": "JPG",
+      "orig_bytes": 1600497,
+      "orig_mib": 1.53,
+      "orig_download_url": "https://github.com/progressiveengine-org/shooter/releases/download/concepts-hannah-v1/char_07_hannah_moeller_png_1798237897943.jpg_3b906c30_8K_2K.png_7f94d45e.jpg"
     },
     {
       "idx": 30,
@@ -546,7 +691,12 @@
       "web_h": 234,
       "transparent": false,
       "bytes": 9404,
-      "src": "wrong iris/char_07_hannah_moeller_png_1798237897943.jpg_3b906c30_8K_2K.png_9f0f76db.png"
+      "src": "wrong iris/char_07_hannah_moeller_png_1798237897943.jpg_3b906c30_8K_2K.png_9f0f76db.png",
+      "orig_file": "char_07_hannah_moeller_png_1798237897943.jpg_3b906c30_8K_2K.png_9f0f76db.png",
+      "orig_ext": "PNG",
+      "orig_bytes": 164725,
+      "orig_mib": 0.16,
+      "orig_download_url": "https://github.com/progressiveengine-org/shooter/releases/download/concepts-hannah-v1/char_07_hannah_moeller_png_1798237897943.jpg_3b906c30_8K_2K.png_9f0f76db.png"
     },
     {
       "idx": 31,
@@ -563,7 +713,12 @@
       "web_h": 445,
       "transparent": false,
       "bytes": 11662,
-      "src": "wrong iris/char_07_hannah_moeller_png_1798237897943.jpg_3b906c30_8K_2K.png_e3ae8c3e_8K_2K.png_eaf6c297.jpg"
+      "src": "wrong iris/char_07_hannah_moeller_png_1798237897943.jpg_3b906c30_8K_2K.png_e3ae8c3e_8K_2K.png_eaf6c297.jpg",
+      "orig_file": "char_07_hannah_moeller_png_1798237897943.jpg_3b906c30_8K_2K.png_e3ae8c3e_8K_2K.png_eaf6c297.jpg",
+      "orig_ext": "JPG",
+      "orig_bytes": 77838,
+      "orig_mib": 0.07,
+      "orig_download_url": "https://github.com/progressiveengine-org/shooter/releases/download/concepts-hannah-v1/char_07_hannah_moeller_png_1798237897943.jpg_3b906c30_8K_2K.png_e3ae8c3e_8K_2K.png_eaf6c297.jpg"
     },
     {
       "idx": 32,
@@ -580,7 +735,12 @@
       "web_h": 1526,
       "transparent": false,
       "bytes": 80950,
-      "src": "wrong iris/char_07_hannah_moeller_png_1798237897943.jpg_3b906c30_8K_2K.png_e3ae8c3e_8K_2K.png_fbf8cec4_8K_2K.png"
+      "src": "wrong iris/char_07_hannah_moeller_png_1798237897943.jpg_3b906c30_8K_2K.png_e3ae8c3e_8K_2K.png_fbf8cec4_8K_2K.png",
+      "orig_file": "char_07_hannah_moeller_png_1798237897943.jpg_3b906c30_8K_2K.png_e3ae8c3e_8K_2K.png_fbf8cec4_8K_2K.png",
+      "orig_ext": "PNG",
+      "orig_bytes": 1585903,
+      "orig_mib": 1.51,
+      "orig_download_url": "https://github.com/progressiveengine-org/shooter/releases/download/concepts-hannah-v1/char_07_hannah_moeller_png_1798237897943.jpg_3b906c30_8K_2K.png_e3ae8c3e_8K_2K.png_fbf8cec4_8K_2K.png"
     },
     {
       "idx": 33,
@@ -597,7 +757,12 @@
       "web_h": 1350,
       "transparent": false,
       "bytes": 345246,
-      "src": "wrong iris/char_07_hannah_moeller_png_1798237897943.jpg_3b906c30_8K_2K.png_e3ae8c3e_8K_2K.png_fbf8cec4_8K_2K.png_77121d07.jpg"
+      "src": "wrong iris/char_07_hannah_moeller_png_1798237897943.jpg_3b906c30_8K_2K.png_e3ae8c3e_8K_2K.png_fbf8cec4_8K_2K.png_77121d07.jpg",
+      "orig_file": "char_07_hannah_moeller_png_1798237897943.jpg_3b906c30_8K_2K.png_e3ae8c3e_8K_2K.png_fbf8cec4_8K_2K.png_77121d07.jpg",
+      "orig_ext": "JPG",
+      "orig_bytes": 2407697,
+      "orig_mib": 2.3,
+      "orig_download_url": "https://github.com/progressiveengine-org/shooter/releases/download/concepts-hannah-v1/char_07_hannah_moeller_png_1798237897943.jpg_3b906c30_8K_2K.png_e3ae8c3e_8K_2K.png_fbf8cec4_8K_2K.png_77121d07.jpg"
     },
     {
       "idx": 34,
@@ -614,7 +779,12 @@
       "web_h": 1350,
       "transparent": false,
       "bytes": 237486,
-      "src": "wrong iris/char_07_hannah_moeller_png_1798237897943.jpg_3b906c30_8K_2K.png_e3ae8c3e_8K_2K.png_fbf8cec4_8K_2K.png_77121d07_8K.jpg"
+      "src": "wrong iris/char_07_hannah_moeller_png_1798237897943.jpg_3b906c30_8K_2K.png_e3ae8c3e_8K_2K.png_fbf8cec4_8K_2K.png_77121d07_8K.jpg",
+      "orig_file": "char_07_hannah_moeller_png_1798237897943.jpg_3b906c30_8K_2K.png_e3ae8c3e_8K_2K.png_fbf8cec4_8K_2K.png_77121d07_8K.jpg",
+      "orig_ext": "JPG",
+      "orig_bytes": 6113070,
+      "orig_mib": 5.83,
+      "orig_download_url": "https://github.com/progressiveengine-org/shooter/releases/download/concepts-hannah-v1/char_07_hannah_moeller_png_1798237897943.jpg_3b906c30_8K_2K.png_e3ae8c3e_8K_2K.png_fbf8cec4_8K_2K.png_77121d07_8K.jpg"
     },
     {
       "idx": 35,
@@ -631,7 +801,12 @@
       "web_h": 1526,
       "transparent": false,
       "bytes": 263352,
-      "src": "wrong iris/char_07_hannah_moeller_png_1798237897943.jpg_3b906c30_8K_2K.png_e3ae8c3e_8K_2K.png_fbf8cec4_8K_2K.png_e80d2097.jpg"
+      "src": "wrong iris/char_07_hannah_moeller_png_1798237897943.jpg_3b906c30_8K_2K.png_e3ae8c3e_8K_2K.png_fbf8cec4_8K_2K.png_e80d2097.jpg",
+      "orig_file": "char_07_hannah_moeller_png_1798237897943.jpg_3b906c30_8K_2K.png_e3ae8c3e_8K_2K.png_fbf8cec4_8K_2K.png_e80d2097.jpg",
+      "orig_ext": "JPG",
+      "orig_bytes": 1803662,
+      "orig_mib": 1.72,
+      "orig_download_url": "https://github.com/progressiveengine-org/shooter/releases/download/concepts-hannah-v1/char_07_hannah_moeller_png_1798237897943.jpg_3b906c30_8K_2K.png_e3ae8c3e_8K_2K.png_fbf8cec4_8K_2K.png_e80d2097.jpg"
     },
     {
       "idx": 36,
@@ -648,7 +823,22 @@
       "web_h": 1526,
       "transparent": false,
       "bytes": 182630,
-      "src": "wrong iris/char_07_hannah_moeller_png_1798237897943.jpg_3b906c30_8K_2K.png_e3ae8c3e_8K_2K.png_fbf8cec4_8K_2K.png_e80d2097_8K.jpg"
+      "src": "wrong iris/char_07_hannah_moeller_png_1798237897943.jpg_3b906c30_8K_2K.png_e3ae8c3e_8K_2K.png_fbf8cec4_8K_2K.png_e80d2097_8K.jpg",
+      "orig_file": "char_07_hannah_moeller_png_1798237897943.jpg_3b906c30_8K_2K.png_e3ae8c3e_8K_2K.png_fbf8cec4_8K_2K.png_e80d2097_8K.jpg",
+      "orig_ext": "JPG",
+      "orig_bytes": 4223220,
+      "orig_mib": 4.03,
+      "orig_download_url": "https://github.com/progressiveengine-org/shooter/releases/download/concepts-hannah-v1/char_07_hannah_moeller_png_1798237897943.jpg_3b906c30_8K_2K.png_e3ae8c3e_8K_2K.png_fbf8cec4_8K_2K.png_e80d2097_8K.jpg"
     }
-  ]
+  ],
+  "original_archive": {
+    "tag": "concepts-hannah-v1",
+    "release_url": "https://github.com/progressiveengine-org/shooter/releases/tag/concepts-hannah-v1",
+    "zip_file": "hannah_weber_moeller_originals.zip",
+    "zip_url": "https://github.com/progressiveengine-org/shooter/releases/download/concepts-hannah-v1/hannah_weber_moeller_originals.zip",
+    "zip_bytes": 303227812,
+    "zip_sha256": "f9b2cc27d9d3f5aa272fb8b5b3dd202a26a21b6d9ba769632bd4fe1cc4ee7905",
+    "total_original_bytes": 303213986,
+    "total_original_mib": 289.17
+  }
 }

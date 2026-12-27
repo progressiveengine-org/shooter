@@ -90,7 +90,7 @@ caravan check-ins).
 
 ![Hannah Moeller -- Stitch](images/char_07_hannah_moeller.jpg)
 
-View the full Hannah Weber Moeller concept art archive (head cutouts, iris/eyebrow macro refinements, clinic nameplate passes, sports scenes and rejected iris iterations) in the [GitHub Pages Concept Gallery](https://progressiveengine-org.github.io/shooter/concepts/).
+View the full Hannah Weber Moeller concept art archive (head cutouts, iris/eyebrow macro refinements, clinic nameplate passes, sports scenes and rejected iris iterations) in the [GitHub Pages Concept Gallery](https://progressiveengine-org.github.io/shooter/concepts/) or download the untouched 2K/8K originals from the [Hannah Concepts Original Masters Release](https://github.com/progressiveengine-org/shooter/releases/tag/concepts-hannah-v1).
 
 At the Catastrophe, Hannah was a third-year medical student who stayed inside the Zone instead of evacuating. Cut off
 from external universities, she mastered surgery from physical book archives and hands-on practice, becoming Baunatal's
