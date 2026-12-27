@@ -499,7 +499,8 @@
       display: none;
     }
 
-    #hud-dev-bar button {
+    #hud-dev-bar button,
+    #hud-dev-bar a {
       background: rgba(18, 26, 22, 0.86);
       border: 1px solid var(--panel-border);
       border-radius: 6px;
@@ -510,6 +511,7 @@
       font-weight: 700;
       letter-spacing: 0.03em;
       padding: 5px 8px;
+      text-decoration: none;
       white-space: nowrap;
       backdrop-filter: blur(8px);
       -webkit-backdrop-filter: blur(8px);
@@ -517,8 +519,46 @@
       transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
     }
 
-    #hud-dev-bar button:hover {
+    #hud-dev-bar button:hover,
+    #hud-dev-bar a:hover {
       background: rgba(46, 62, 52, 0.94);
+      border-color: var(--accent);
+      color: #fff3d2;
+    }
+
+    #hud-dev-bar a.concepts-link {
+      background: rgba(216, 169, 72, 0.22);
+      border-color: rgba(216, 169, 72, 0.80);
+      color: #f6e2b0;
+    }
+
+    #hud-dev-bar a.concepts-link:hover {
+      background: rgba(216, 169, 72, 0.36);
+      border-color: #ebc062;
+      color: #fff3d2;
+    }
+
+    #boot-links {
+      margin-top: 10px;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 8px;
+    }
+
+    #boot-links a {
+      color: var(--accent);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px;
+      font-weight: 700;
+      padding: 5px 10px;
+      border-radius: 5px;
+      border: 1px solid var(--panel-border);
+      background: rgba(24, 34, 28, 0.85);
+      text-decoration: none;
+    }
+
+    #boot-links a:hover {
       border-color: var(--accent);
       color: #fff3d2;
     }
@@ -683,9 +723,13 @@
   <div id="boot-overlay">
     <div id="boot-title">Shooter Lab</div>
     <div id="boot-status">Loading WebAssembly and WebGL 2 runtime...</div>
+    <div id="boot-links">
+      <a href="./concepts/index.html">Concept Art Archive &rarr;</a>
+    </div>
   </div>
 
   <div id="hud-dev-bar">
+    <a class="btn-accent concepts-link" href="./concepts/index.html" aria-label="Open Concept Art Archive">Concepts &rarr;</a>
     <button id="dev-mode-btn" class="btn-accent" type="button" aria-label="Toggle Developer Sandbox Mode">Dev Mode [F1]</button>
     <button id="gunsmith-btn" class="util-btn" type="button" aria-label="Toggle 3D Gunsmith Workbench">Gunsmith [F2]</button>
     <button id="map-editor-btn" class="util-btn" type="button" aria-label="Toggle Scenario Map Editor">Editor [F3]</button>
@@ -837,6 +881,7 @@
       <div id="conn-actions">
         <button id="ws-local" class="btn btn-secondary" type="button">Local Loopback</button>
         <button id="stage-apply" class="btn btn-accent" type="button">Apply Stage</button>
+        <a class="btn" href="./concepts/index.html">Concept Art</a>
       </div>
       <div id="conn-meta">Mode: Local Loopback</div>
 
