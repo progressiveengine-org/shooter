@@ -718,7 +718,7 @@
       <h1>Concept Art Archive</h1>
     </div>
     <div class="top-actions">
-      <a class="nav-link accent-zip" id="top-zip-link" href="https://github.com/progressiveengine-org/shooter/releases/download/concepts-hannah-v1/hannah_weber_moeller_originals.zip" download="hannah_weber_moeller_originals.zip">&#11015; Download All Originals (ZIP 289.2 MiB)</a>
+      <a class="nav-link accent-zip" id="top-zip-link" href="https://github.com/progressiveengine-org/shooter/releases/download/concepts-hannah-v1/hannah_weber_moeller_originals.zip" download="hannah_weber_moeller_originals.zip">&#11015; Download All Originals (ZIP 289.7 MiB)</a>
       <a class="nav-link" id="top-release-link" href="https://github.com/progressiveengine-org/shooter/releases/tag/concepts-hannah-v1" target="_blank" rel="noopener">Release Page</a>
       <a class="nav-link accent" href="../">&#9664; Shooter Lab</a>
       <a class="nav-link" href="https://github.com/progressiveengine-org/shooter/blob/main/docs/design/08-key-characters.md" target="_blank" rel="noopener">Character Lore</a>
@@ -740,21 +740,21 @@
             iris and eyebrow macro refinements, head cutouts and red-screen transforms,
             clinic wall nameplate passes, casual sports and Baunatal/Bugasee scenes,
             plus archived rejected iris iterations. Web builds are WebP-optimized from
-            290 MiB of masters to 8.7 MiB with alpha channels preserved.
+            290 MiB of masters to 8.8 MiB with alpha channels preserved.
           </p>
         </div>
       </div>
       <div class="card stats-grid">
         <div class="stat">
-          <div class="stat-val" id="stat-shown">36</div>
+          <div class="stat-val" id="stat-shown">37</div>
           <div class="stat-lbl">Images Shown</div>
         </div>
         <div class="stat">
-          <div class="stat-val">36</div>
+          <div class="stat-val">37</div>
           <div class="stat-lbl">Hannah Archive Total</div>
         </div>
         <div class="stat">
-          <div class="stat-val">8.66 MiB</div>
+          <div class="stat-val">8.74 MiB</div>
           <div class="stat-lbl">WebP Payload (from 290 MiB)</div>
         </div>
         <div class="stat">
@@ -768,7 +768,7 @@
       <div class="pill-row" id="group-pills"></div>
       <input id="search-input" class="search-box" type="search" placeholder="Filter by file, title, or tag..." spellcheck="false" autocomplete="off" aria-label="Search concepts" />
       <div class="controls-right">
-        <a class="dl-btn zip-btn" id="ctrl-zip-link" href="https://github.com/progressiveengine-org/shooter/releases/download/concepts-hannah-v1/hannah_weber_moeller_originals.zip" download="hannah_weber_moeller_originals.zip">&#11015; Download All Originals (ZIP 289.2 MiB)</a>
+        <a class="dl-btn zip-btn" id="ctrl-zip-link" href="https://github.com/progressiveengine-org/shooter/releases/download/concepts-hannah-v1/hannah_weber_moeller_originals.zip" download="hannah_weber_moeller_originals.zip">&#11015; Download All Originals (ZIP 289.7 MiB)</a>
         <div class="pill-row" id="filter-pills">
           <button type="button" class="pill active" data-extra="all">All Formats</button>
           <button type="button" class="pill" data-extra="rgba">RGBA Cutout</button>
@@ -1155,7 +1155,7 @@
         if (idx >= 0) openLightbox(idx);
       });
 
-      fetch(BASE + 'manifest.json?v=2')
+      fetch(BASE + 'manifest.json?v=3')
         .then(function (r) {
           if (!r.ok) throw new Error('HTTP ' + r.status);
           return r.json();
