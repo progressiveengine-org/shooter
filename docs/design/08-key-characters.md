@@ -90,7 +90,7 @@ caravan check-ins).
 
 ![Hannah Moeller -- Stitch](images/char_07_hannah_moeller.jpg)
 
-View the full Hannah Weber Moeller concept art archive (head cutouts, iris/eyebrow macro refinements, clinic nameplate passes, sports scenes and rejected iris iterations) in the [GitHub Pages Concept Gallery](https://progressiveengine-org.github.io/shooter/concepts/) or download the untouched 2K/8K originals from the [Hannah Concepts Original Masters Release](https://github.com/progressiveengine-org/shooter/releases/tag/concepts-hannah-v1).
+View the full Hannah Weber Moeller concept art archive (39 images: accepted and not-accepted portraits, head cutouts, iris/eyebrow macro refinements, clinic nameplate passes, outdoor Baunatal/wedding/Sonnenfest scenes and rejected iris iterations) in the [GitHub Pages Concept Gallery](https://progressiveengine-org.github.io/shooter/concepts/?char=hannah) or download the untouched 2K/8K originals from the [Hannah Concepts Original Masters Release](https://github.com/progressiveengine-org/shooter/releases/tag/concepts-hannah-v1).
 
 At the Catastrophe, Hannah was a third-year medical student who stayed inside the Zone instead of evacuating. Cut off
 from external universities, she mastered surgery from physical book archives and hands-on practice, becoming Baunatal's
@@ -211,6 +211,26 @@ heart of the Baunatal Paradox -- an open community looking forward without taboo
 
 **Appearance:** ~1.5-2 years old, rosy-cheeked fair Northern German toddlers with clear pale blue-grey eyes like
 their father, noticeably thicker/coarser pale ash-blonde hair, and remarkable cold tolerance.
+
+### 4.5. Kira Neumann (21) -- "Rooftop" (Altenbauna / Stadtpark / Akiem S2)
+
+Baunatal's urban parkour runner, rooftop courier, and skateboarder. At 21, Kira owns the vertical city layer: she
+installs and services rooftop `Meshtastic` relays across Altenbauna panel blocks, inspects solar panels after storms,
+and cuts rooftop shortcuts across Baunatal when streets are blocked or watched. She also delivers urgent medical
+ampules for Hannah Weber Moeller and trains local youth in Stadtpark bowl safety.
+
+- **Archive:** View all 24 concept images (portraits, 16:9 face cutouts, iris macros, rooftop parkour, Stadtpark bowl,
+  Leiselsee SUP, apartment terrace) in the [GitHub Pages Concept Gallery](https://progressiveengine-org.github.io/shooter/concepts/?char=kira)
+  and download the original 2K/8K PNG/JPG masters from the
+  [Kira Neumann Original Masters Release](https://github.com/progressiveengine-org/shooter/releases/tag/concepts-kira-v1).
+- **Appearance:** 21, athletic slender build, long natural wavy black hair, bright hazel/brown-green eyes, light summer
+  freckles, zero tattoos or piercings; everyday light summer/streetwear crate style with crop halter/tops, light denim
+  micro-shorts or sand cargo mini-skirt, cream hoodie, white sneakers, maple skateboard slung diagonally across her back,
+  and compact `BaunaMesh` radio on a carabiner belt.
+- **Home:** Sunlit top-floor corner apartment on `An der Stadthalle 8` (`Altenbauna`) with a rooftop solar array,
+  `BaunaMesh` relay node, and rooftop terrace overlooking Baunsberg.
+- **Gameplay role:** vertical traversal/parkour mentor, rooftop relay delivery quests, silent urban courier runs,
+  and Leiselsee spillway mission.
 
 ## 5. Connections and Story Hooks
 

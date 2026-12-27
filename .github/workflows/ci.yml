@@ -60,7 +60,9 @@ jobs:
           test -s build-web/site/index.html
           test -s build-web/site/sw.js
           test -s build-web/site/concepts/index.html
+          test -s build-web/site/concepts/manifest.json
           test -s build-web/site/concepts/hannah/manifest.json
+          test -s build-web/site/concepts/kira/manifest.json
           test -s build-web/site/assets/models/bolt_action_rifle_7_62.glb
           test -s build-web/site/assets/models/mobs/acid_husk.glb
           test -s build-web/site/assets/models/mobs/grav_behemoth.glb

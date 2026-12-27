@@ -21,12 +21,9 @@
       --blue: #67b8ef;
     }
 
-    * {
-      box-sizing: border-box;
-    }
+    * { box-sizing: border-box; }
 
-    html,
-    body {
+    html, body {
       margin: 0;
       padding: 0;
       min-height: 100%;
@@ -35,15 +32,8 @@
       font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     }
 
-    a {
-      color: var(--accent);
-      text-decoration: none;
-    }
-
-    a:hover {
-      color: var(--accent-hover);
-      text-decoration: underline;
-    }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { color: var(--accent-hover); text-decoration: underline; }
 
     .topbar {
       position: sticky;
@@ -99,18 +89,6 @@
       gap: 8px;
     }
 
-    a.nav-link.accent-zip {
-      background: rgba(216, 169, 72, 0.24);
-      border-color: rgba(216, 169, 72, 0.88);
-      color: #fff1c2;
-    }
-
-    a.nav-link.accent-zip:hover {
-      background: rgba(216, 169, 72, 0.42);
-      border-color: var(--accent-hover);
-      color: #ffffff;
-    }
-
     .nav-link {
       display: inline-flex;
       align-items: center;
@@ -141,23 +119,119 @@
       color: #f6e2b0;
     }
 
+    a.nav-link.accent-zip {
+      background: rgba(216, 169, 72, 0.24);
+      border-color: rgba(216, 169, 72, 0.88);
+      color: #fff1c2;
+    }
+
+    a.nav-link.accent-zip:hover {
+      background: rgba(216, 169, 72, 0.42);
+      border-color: var(--accent-hover);
+      color: #ffffff;
+    }
+
     .wrap {
       max-width: 1680px;
       margin: 0 auto;
       padding: 18px 18px 56px;
     }
 
+    /* Character switcher bar */
+    .char-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 14px;
+      padding: 10px 12px;
+      background: var(--panel);
+      border: 1px solid var(--panel-border-soft);
+      border-radius: 10px;
+    }
+
+    .char-bar-lbl {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+      margin-right: 4px;
+    }
+
+    .char-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .char-tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      padding: 6px 12px 6px 7px;
+      border-radius: 8px;
+      background: rgba(18, 25, 21, 0.85);
+      border: 1px solid var(--panel-border-soft);
+      color: var(--text);
+      cursor: pointer;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px;
+      font-weight: 700;
+      transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease, transform 0.12s ease;
+    }
+
+    .char-tab:hover {
+      border-color: var(--accent);
+      background: rgba(40, 54, 45, 0.92);
+      color: #fff3d2;
+    }
+
+    .char-tab.active {
+      background: rgba(216, 169, 72, 0.26);
+      border-color: rgba(216, 169, 72, 0.94);
+      color: #fff3d2;
+      box-shadow: 0 0 0 1px rgba(216, 169, 72, 0.25);
+    }
+
+    .char-tab img {
+      width: 28px;
+      height: 36px;
+      object-fit: cover;
+      border-radius: 4px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: #101612;
+      display: block;
+    }
+
+    .char-tab .all-ico {
+      width: 28px;
+      height: 36px;
+      border-radius: 4px;
+      border: 1px dashed rgba(216, 169, 72, 0.7);
+      background: rgba(216, 169, 72, 0.12);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 14px;
+      color: var(--accent);
+    }
+
+    .char-tab .cnt {
+      opacity: 0.78;
+      font-weight: 600;
+    }
+
     .hero {
       display: grid;
-      grid-template-columns: minmax(0, 1.5fr) minmax(260px, 1fr);
+      grid-template-columns: minmax(0, 1.55fr) minmax(260px, 1fr);
       gap: 14px;
       margin-bottom: 16px;
     }
 
     @media (max-width: 900px) {
-      .hero {
-        grid-template-columns: 1fr;
-      }
+      .hero { grid-template-columns: 1fr; }
     }
 
     .card {
@@ -191,12 +265,7 @@
       display: block;
     }
 
-    .hero-title {
-      margin: 0 0 4px;
-      font-size: 20px;
-      font-weight: 800;
-      color: #f8fafc;
-    }
+    .hero-title { margin: 0 0 4px; font-size: 20px; font-weight: 800; color: #f8fafc; }
 
     .hero-sub {
       margin: 0 0 8px;
@@ -285,11 +354,7 @@
       color: #fff2c9;
     }
 
-    .pill .cnt {
-      opacity: 0.72;
-      font-weight: 600;
-      margin-left: 4px;
-    }
+    .pill .cnt { opacity: 0.72; font-weight: 600; margin-left: 4px; }
 
     .search-box {
       flex: 1 1 210px;
@@ -305,9 +370,7 @@
       outline: none;
     }
 
-    .search-box:focus {
-      border-color: var(--accent);
-    }
+    .search-box:focus { border-color: var(--accent); }
 
     .controls-right {
       margin-left: auto;
@@ -367,17 +430,9 @@
       overflow: hidden;
     }
 
-    .tile-thumb.portrait {
-      aspect-ratio: 3 / 4;
-    }
-
-    .tile-thumb.tall {
-      aspect-ratio: 9 / 16;
-    }
-
-    .tile-thumb.square {
-      aspect-ratio: 1 / 1;
-    }
+    .tile-thumb.portrait { aspect-ratio: 3 / 4; }
+    .tile-thumb.tall { aspect-ratio: 9 / 16; }
+    .tile-thumb.square { aspect-ratio: 1 / 1; }
 
     .tile-thumb.checker {
       background-color: #202723;
@@ -420,14 +475,14 @@
       letter-spacing: 0.02em;
     }
 
-    .badge.res {
-      color: #f6e2b0;
-      border-color: rgba(216, 169, 72, 0.72);
-    }
+    .badge.res { color: #f6e2b0; border-color: rgba(216, 169, 72, 0.72); }
+    .badge.rgba { color: #b8e4ff; border-color: rgba(103, 184, 239, 0.72); }
+    .badge.char-hannah { color: #f6e2b0; border-color: rgba(216, 169, 72, 0.85); background: rgba(28, 22, 10, 0.88); }
+    .badge.char-kira { color: #b8e4ff; border-color: rgba(103, 184, 239, 0.85); background: rgba(12, 22, 30, 0.88); }
 
-    .badge.rgba {
-      color: #b8e4ff;
-      border-color: rgba(103, 184, 239, 0.72);
+    .tile-badges-left {
+      display: flex;
+      gap: 4px;
     }
 
     .tile-body {
@@ -447,18 +502,8 @@
       color: var(--accent);
     }
 
-    .tile-title {
-      font-size: 13px;
-      font-weight: 700;
-      color: #f1f5f2;
-      line-height: 1.3;
-    }
-
-    .tile-desc {
-      font-size: 11.5px;
-      line-height: 1.42;
-      color: var(--muted);
-    }
+    .tile-title { font-size: 13px; font-weight: 700; color: #f1f5f2; line-height: 1.3; }
+    .tile-desc { font-size: 11.5px; line-height: 1.42; color: var(--muted); }
 
     .tile-dims {
       margin-top: auto;
@@ -542,9 +587,7 @@
       flex-direction: column;
     }
 
-    #lightbox.open {
-      display: flex;
-    }
+    #lightbox.open { display: flex; }
 
     .lb-head {
       display: flex;
@@ -556,9 +599,7 @@
       border-bottom: 1px solid var(--panel-border-soft);
     }
 
-    .lb-info {
-      min-width: 0;
-    }
+    .lb-info { min-width: 0; }
 
     .lb-title {
       font-size: 14px;
@@ -640,18 +681,9 @@
       z-index: 2;
     }
 
-    .lb-nav:hover {
-      border-color: var(--accent);
-      color: var(--accent-hover);
-    }
-
-    .lb-nav.prev {
-      left: 10px;
-    }
-
-    .lb-nav.next {
-      right: 10px;
-    }
+    .lb-nav:hover { border-color: var(--accent); color: var(--accent-hover); }
+    .lb-nav.prev { left: 10px; }
+    .lb-nav.next { right: 10px; }
 
     .lb-foot {
       padding: 10px 16px 12px;
@@ -662,11 +694,7 @@
       gap: 8px;
     }
 
-    .lb-desc {
-      font-size: 12.5px;
-      color: #d6ded9;
-      line-height: 1.45;
-    }
+    .lb-desc { font-size: 12.5px; color: #d6ded9; line-height: 1.45; }
 
     .lb-strip {
       display: flex;
@@ -688,14 +716,8 @@
       transition: opacity 0.12s ease, border-color 0.12s ease;
     }
 
-    .lb-thumb:hover {
-      opacity: 1;
-    }
-
-    .lb-thumb.active {
-      opacity: 1;
-      border-color: var(--accent);
-    }
+    .lb-thumb:hover { opacity: 1; }
+    .lb-thumb.active { opacity: 1; border-color: var(--accent); }
 
     footer {
       margin-top: 28px;
@@ -718,48 +740,46 @@
       <h1>Concept Art Archive</h1>
     </div>
     <div class="top-actions">
-      <a class="nav-link accent-zip" id="top-zip-link" href="https://github.com/progressiveengine-org/shooter/releases/download/concepts-hannah-v1/hannah_weber_moeller_originals.zip" download="hannah_weber_moeller_originals.zip">&#11015; Download All Originals (ZIP 289.7 MiB)</a>
-      <a class="nav-link" id="top-release-link" href="https://github.com/progressiveengine-org/shooter/releases/tag/concepts-hannah-v1" target="_blank" rel="noopener">Release Page</a>
+      <a class="nav-link accent-zip" id="top-zip-link" href="#" download>&#11015; Download All Originals</a>
+      <a class="nav-link" id="top-release-link" href="#" target="_blank" rel="noopener">Release Page</a>
       <a class="nav-link accent" href="../">&#9664; Shooter Lab</a>
       <a class="nav-link" href="https://github.com/progressiveengine-org/shooter/blob/main/docs/design/08-key-characters.md" target="_blank" rel="noopener">Character Lore</a>
     </div>
   </header>
 
   <main class="wrap">
+    <nav class="char-bar" aria-label="Character archive switcher">
+      <span class="char-bar-lbl">Characters:</span>
+      <div class="char-tabs" id="char-tabs"></div>
+    </nav>
+
     <section class="hero">
       <div class="card hero-main">
         <div class="hero-avatar" id="hero-avatar" title="Open main accepted concept">
-          <img src="./hannah/main_concept_accepted_864p.webp" alt="Hannah Moeller - Accepted Main Concept" />
+          <img id="hero-avatar-img" src="./hannah/main_concept_accepted_864p.webp" alt="Main accepted concept" />
         </div>
         <div>
-          <h2 class="hero-title">Hannah Weber Moeller &mdash; &ldquo;Stitch&rdquo;</h2>
-          <div class="hero-sub">22 &middot; Lead Surgeon &middot; Erich-Kaestner-Schule Clinic &amp; Grossenritte Praxen</div>
-          <p class="hero-desc">
-            Complete visual development archive from the local concept workspace
-            (<code>Pictures/heroes/Hannah Weber Moeller</code>): accepted main portrait,
-            iris and eyebrow macro refinements, head cutouts and red-screen transforms,
-            clinic wall nameplate passes, casual sports and Baunatal/Bugasee scenes,
-            plus archived rejected iris iterations. Web builds are WebP-optimized from
-            290 MiB of masters to 8.8 MiB with alpha channels preserved.
-          </p>
+          <h2 class="hero-title" id="hero-title">Loading...</h2>
+          <div class="hero-sub" id="hero-sub"></div>
+          <p class="hero-desc" id="hero-desc"></p>
         </div>
       </div>
       <div class="card stats-grid">
         <div class="stat">
-          <div class="stat-val" id="stat-shown">37</div>
+          <div class="stat-val" id="stat-shown">0</div>
           <div class="stat-lbl">Images Shown</div>
         </div>
         <div class="stat">
-          <div class="stat-val">37</div>
-          <div class="stat-lbl">Hannah Archive Total</div>
+          <div class="stat-val" id="stat-char-total">0</div>
+          <div class="stat-lbl" id="stat-char-lbl">Archive Total</div>
         </div>
         <div class="stat">
-          <div class="stat-val">8.74 MiB</div>
-          <div class="stat-lbl">WebP Payload (from 290 MiB)</div>
+          <div class="stat-val" id="stat-web-mib">-</div>
+          <div class="stat-lbl" id="stat-web-lbl">WebP Payload</div>
         </div>
         <div class="stat">
-          <div class="stat-val">2400 px</div>
-          <div class="stat-lbl">Max Web Dimension</div>
+          <div class="stat-val" id="stat-orig-mib">-</div>
+          <div class="stat-lbl">Original Masters</div>
         </div>
       </div>
     </section>
@@ -768,7 +788,7 @@
       <div class="pill-row" id="group-pills"></div>
       <input id="search-input" class="search-box" type="search" placeholder="Filter by file, title, or tag..." spellcheck="false" autocomplete="off" aria-label="Search concepts" />
       <div class="controls-right">
-        <a class="dl-btn zip-btn" id="ctrl-zip-link" href="https://github.com/progressiveengine-org/shooter/releases/download/concepts-hannah-v1/hannah_weber_moeller_originals.zip" download="hannah_weber_moeller_originals.zip">&#11015; Download All Originals (ZIP 289.7 MiB)</a>
+        <a class="dl-btn zip-btn" id="ctrl-zip-link" href="#" download>&#11015; Download All Originals</a>
         <div class="pill-row" id="filter-pills">
           <button type="button" class="pill active" data-extra="all">All Formats</button>
           <button type="button" class="pill" data-extra="rgba">RGBA Cutout</button>
@@ -783,7 +803,7 @@
 
     <div class="meta-line">
       <span id="result-meta">Loading concept archive...</span>
-      <span>Click any image for full-resolution lightbox &middot; Arrow keys to navigate &middot; Click image to toggle 1:1 zoom</span>
+      <span>Click any image for full-resolution lightbox &middot; Arrow keys navigate &middot; Click image toggles 1:1 zoom</span>
     </div>
 
     <section id="gallery" class="grid" aria-label="Concept images"></section>
@@ -791,7 +811,7 @@
 
     <footer>
       <span>Baunatal-Kassel 2030 Concept Art Archive &middot; AGPL-3.0-only</span>
-      <span>Source metadata: <a href="./hannah/manifest.json">hannah/manifest.json</a></span>
+      <span id="footer-meta">Source metadata: <a href="./manifest.json">manifest.json</a></span>
     </footer>
   </main>
 
@@ -821,16 +841,34 @@
 
   <script>
     (function () {
-      const BASE = './hannah/';
-      let manifest = null;
+      let indexData = null;
+      const charMap = {};
+      const charManifests = {};
+      let activeChar = 'all'; // 'all' | 'hannah' | 'kira'
       let activeGroup = 'all';
       let activeExtra = 'all';
       let searchQuery = '';
       let viewMode = 'cards';
+      let allItems = [];
       let filtered = [];
       let currentIdx = -1;
       let lbChecker = false;
       let lbZoom = false;
+
+      const charTabsEl = document.getElementById('char-tabs');
+      const heroAvatarImg = document.getElementById('hero-avatar-img');
+      const heroTitleEl = document.getElementById('hero-title');
+      const heroSubEl = document.getElementById('hero-sub');
+      const heroDescEl = document.getElementById('hero-desc');
+      const statShownEl = document.getElementById('stat-shown');
+      const statCharTotalEl = document.getElementById('stat-char-total');
+      const statCharLblEl = document.getElementById('stat-char-lbl');
+      const statWebMibEl = document.getElementById('stat-web-mib');
+      const statOrigMibEl = document.getElementById('stat-orig-mib');
+      const topZipLink = document.getElementById('top-zip-link');
+      const topReleaseLink = document.getElementById('top-release-link');
+      const ctrlZipLink = document.getElementById('ctrl-zip-link');
+      const footerMetaEl = document.getElementById('footer-meta');
 
       const galleryEl = document.getElementById('gallery');
       const emptyEl = document.getElementById('empty-state');
@@ -839,7 +877,6 @@
       const viewPillsEl = document.getElementById('view-pills');
       const searchEl = document.getElementById('search-input');
       const resultMetaEl = document.getElementById('result-meta');
-      const statShownEl = document.getElementById('stat-shown');
 
       const lbEl = document.getElementById('lightbox');
       const lbStage = document.getElementById('lb-stage');
@@ -860,43 +897,174 @@
         return '';
       }
 
-      function readHash() {
-        const params = new URLSearchParams((window.location.hash || '').replace(/^#/, ''));
-        const g = params.get('group');
-        const q = params.get('q');
-        const img = params.get('img');
-        if (g && manifest.groups.some(function (x) { return x.id === g; })) {
-          activeGroup = g;
+      function combinedGroups() {
+        if (activeChar !== 'all') {
+          const cm = charManifests[activeChar];
+          return cm ? cm.groups.map(function (g) {
+            return {
+              id: g.id,
+              label: g.id === 'all' ? cm.character + ' — All' : g.label
+            };
+          }) : [{ id: 'all', label: 'All Concepts' }];
         }
-        if (q) {
-          searchQuery = q;
-          searchEl.value = q;
-        }
-        return img;
+        return [
+          { id: 'all', label: 'All Concepts' },
+          { id: 'accepted', label: 'Main Concept' },
+          { id: 'main', label: 'Kira Main' },
+          { id: 'portraits', label: 'Face & Cutouts' },
+          { id: 'iris', label: 'Iris & Eyebrow' },
+          { id: 'head', label: 'Hannah Head' },
+          { id: 'wall', label: 'Hannah Nameplate' },
+          { id: 'sports', label: 'Hannah Outdoor' },
+          { id: 'misc', label: 'Kira Rooftop & Misc' },
+          { id: 'wrong_iris', label: 'Wrong Iris Archive' }
+        ];
       }
 
-      function writeHash(imgId) {
+      function readStateFromUrl() {
+        const qs = new URLSearchParams(window.location.search);
+        const hs = new URLSearchParams((window.location.hash || '').replace(/^#/, ''));
+        const qChar = (hs.get('char') || qs.get('char') || '').toLowerCase();
+        const qGroup = hs.get('group');
+        const qSearch = hs.get('q') || qs.get('q');
+        const qImg = hs.get('img');
+
+        if (qChar && (qChar === 'all' || charMap[qChar])) {
+          activeChar = qChar;
+        } else if (qGroup || qImg) {
+          // Legacy links without explicit char belong to Hannah
+          activeChar = charMap.hannah ? 'hannah' : (indexData.characters[0] ? indexData.characters[0].id : 'all');
+        } else {
+          activeChar = indexData.default_char || 'all';
+        }
+        if (qGroup) activeGroup = qGroup;
+        if (qSearch) {
+          searchQuery = qSearch;
+          searchEl.value = qSearch;
+        }
+        return qImg;
+      }
+
+      function writeStateToUrl(imgId) {
         const p = new URLSearchParams();
+        if (activeChar !== (indexData.default_char || 'all')) p.set('char', activeChar);
         if (activeGroup !== 'all') p.set('group', activeGroup);
         if (searchQuery.trim()) p.set('q', searchQuery.trim());
         if (imgId) p.set('img', imgId);
-        const s = p.toString();
-        const next = s ? '#' + s : '';
-        if (next !== window.location.hash) {
+        const h = p.toString();
+        const nextUrl = window.location.pathname + window.location.search + (h ? '#' + h : '');
+        if (h !== (window.location.hash || '').replace(/^#/, '')) {
           try {
-            history.replaceState(null, '', next || window.location.pathname + window.location.search);
+            history.replaceState(null, '', nextUrl);
           } catch (e) {
-            window.location.hash = s;
+            window.location.hash = h;
           }
         }
       }
 
+      function rebuildCharTabs() {
+        charTabsEl.innerHTML = '';
+        const allCount = indexData.characters.reduce(function (acc, c) { return acc + c.count; }, 0);
+
+        const allBtn = document.createElement('button');
+        allBtn.type = 'button';
+        allBtn.className = 'char-tab' + (activeChar === 'all' ? ' active' : '');
+        allBtn.innerHTML = '<span class="all-ico">&#9733;</span><span>All Characters <span class="cnt">' + allCount + '</span></span>';
+        allBtn.addEventListener('click', function () {
+          if (activeChar === 'all') return;
+          activeChar = 'all';
+          activeGroup = 'all';
+          rebuildCharTabs();
+          updateHero();
+          rebuildGroupPills();
+          applyFilters();
+        });
+        charTabsEl.appendChild(allBtn);
+
+        indexData.characters.forEach(function (c) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'char-tab' + (activeChar === c.id ? ' active' : '');
+          btn.innerHTML = '<img src="' + c.avatar + '" alt="' + c.name + '" />'
+            + '<span>' + c.name + ' <span class="cnt">' + c.count + '</span></span>';
+          btn.addEventListener('click', function () {
+            if (activeChar === c.id) return;
+            activeChar = c.id;
+            activeGroup = 'all';
+            rebuildCharTabs();
+            updateHero();
+            rebuildGroupPills();
+            applyFilters();
+          });
+          charTabsEl.appendChild(btn);
+        });
+      }
+
+      function updateHero() {
+        if (activeChar === 'all') {
+          const totCount = indexData.characters.reduce(function (a, c) { return a + c.count; }, 0);
+          const totOrig = indexData.characters.reduce(function (a, c) { return a + c.original_bytes; }, 0);
+          const totWeb = indexData.characters.reduce(function (a, c) { return a + c.web_mib; }, 0);
+          heroAvatarImg.src = './hannah/main_concept_accepted_864p.webp';
+          heroAvatarImg.alt = 'All Characters Concept Archive';
+          heroTitleEl.textContent = 'Baunatal-Kassel 2030 — Multi-Character Concept Archive';
+          heroSubEl.textContent = indexData.characters.map(function (c) { return c.name + ' (' + c.count + ')'; }).join('  ·  ');
+          heroDescEl.textContent = 'Unified visual development archive covering all audited characters from Pictures/heroes/: Hannah Weber Moeller and Kira Neumann. Filter by character tabs, category, RGBA transparency or 8K master badge, and download untouched 2K/8K original masters from per-character GitHub Releases.';
+          statCharTotalEl.textContent = String(totCount);
+          statCharLblEl.textContent = 'Total Archive Images';
+          statWebMibEl.textContent = totWeb.toFixed(2) + ' MiB';
+          statOrigMibEl.textContent = (totOrig / 1048576).toFixed(2) + ' MiB';
+          topZipLink.style.display = 'none';
+          ctrlZipLink.style.display = 'none';
+          topReleaseLink.style.display = 'none';
+          footerMetaEl.innerHTML = 'Character manifests: <a href="./hannah/manifest.json">hannah/manifest.json</a> &middot; <a href="./kira/manifest.json">kira/manifest.json</a>';
+        } else {
+          const c = charMap[activeChar];
+          const rel = c.release || {};
+          heroAvatarImg.src = c.avatar;
+          heroAvatarImg.alt = c.name + ' - Accepted Main Concept';
+          heroTitleEl.textContent = c.name + ' — "' + c.callsign + '"';
+          heroSubEl.textContent = c.age + ' · ' + c.role;
+          heroDescEl.textContent = c.description + ' WebP-optimized to ' + c.web_mib.toFixed(2) + ' MiB from ' + c.original_mib.toFixed(2) + ' MiB of untouched masters.';
+          statCharTotalEl.textContent = String(c.count);
+          statCharLblEl.textContent = c.short_name + ' Archive Total';
+          statWebMibEl.textContent = c.web_mib.toFixed(2) + ' MiB';
+          statOrigMibEl.textContent = c.original_mib.toFixed(2) + ' MiB';
+          const zipMiB = rel.zip_bytes ? (rel.zip_bytes / 1048576).toFixed(1) : '?';
+          const zipLabel = '\u2B07 Download All ' + c.short_name + ' Originals (ZIP ' + zipMiB + ' MiB)';
+          topZipLink.style.display = '';
+          ctrlZipLink.style.display = '';
+          topReleaseLink.style.display = '';
+          topZipLink.href = rel.zip_url || '#';
+          topZipLink.setAttribute('download', rel.zip_file || '');
+          topZipLink.textContent = zipLabel;
+          ctrlZipLink.href = rel.zip_url || '#';
+          ctrlZipLink.setAttribute('download', rel.zip_file || '');
+          ctrlZipLink.textContent = zipLabel;
+          topReleaseLink.href = rel.release_url || '#';
+          footerMetaEl.innerHTML = 'Source metadata: <a href="' + c.manifest + '">' + c.id + '/manifest.json</a>';
+        }
+      }
+
+      function rebuildGroups() {
+        rebuildGroupPills();
+      }
+
       function rebuildGroupPills() {
+        const groups = combinedGroups();
+        const validIds = new Set(groups.map(function (g) { return g.id; }));
+        if (!validIds.has(activeGroup)) activeGroup = 'all';
         groupPillsEl.innerHTML = '';
-        manifest.groups.forEach(function (g) {
-          const cnt = g.id === 'all'
-            ? manifest.images.length
-            : manifest.images.filter(function (x) { return x.group === g.id; }).length;
+        groups.forEach(function (g) {
+          let cnt = 0;
+          if (g.id === 'all') {
+            cnt = allItems.filter(function (x) { return activeChar === 'all' || x.char_id === activeChar; }).length;
+          } else {
+            cnt = allItems.filter(function (x) {
+              return x.group === g.id && (activeChar === 'all' || x.char_id === activeChar);
+            }).length;
+          }
+          if (cnt === 0 && g.id !== 'all') return;
           const btn = document.createElement('button');
           btn.type = 'button';
           btn.className = 'pill' + (activeGroup === g.id ? ' active' : '');
@@ -912,24 +1080,27 @@
 
       function applyFilters() {
         const q = searchQuery.trim().toLowerCase();
-        filtered = manifest.images.filter(function (it) {
+        filtered = allItems.filter(function (it) {
+          if (activeChar !== 'all' && it.char_id !== activeChar) return false;
           if (activeGroup !== 'all' && it.group !== activeGroup) return false;
           if (activeExtra === 'rgba' && !it.transparent) return false;
           if (activeExtra === '8k' && it.res_label.indexOf('8K') === -1) return false;
           if (q) {
-            const hay = (it.title + ' ' + it.desc + ' ' + it.file + ' ' + it.tag + ' ' + it.group + ' ' + it.src).toLowerCase();
+            const hay = (it.char_name + ' ' + it.title + ' ' + it.desc + ' ' + it.file + ' ' + it.tag + ' ' + it.group + ' ' + it.src).toLowerCase();
             if (hay.indexOf(q) === -1) return false;
           }
           return true;
         });
         renderGallery();
-        writeHash(currentIdx >= 0 && isLightboxOpen() && filtered[currentIdx] ? filtered[currentIdx].id : null);
+        writeStateToUrl(currentIdx >= 0 && isLightboxOpen() && filtered[currentIdx] ? filtered[currentIdx].uid : null);
       }
 
       function renderGallery() {
         statShownEl.textContent = String(filtered.length);
-        resultMetaEl.textContent = 'Showing ' + filtered.length + ' of ' + manifest.images.length + ' Hannah Weber Moeller concept assets'
-          + (activeGroup !== 'all' ? '  |  filter: ' + activeGroup : '')
+        const scopeTotal = allItems.filter(function (x) { return activeChar === 'all' || x.char_id === activeChar; }).length;
+        const scopeLabel = activeChar === 'all' ? 'all archived character' : charMap[activeChar].name + ' concept';
+        resultMetaEl.textContent = 'Showing ' + filtered.length + ' of ' + scopeTotal + ' ' + scopeLabel + ' assets'
+          + (activeGroup !== 'all' ? '  |  group: ' + activeGroup : '')
           + (activeExtra !== 'all' ? '  |  format: ' + activeExtra : '')
           + (searchQuery.trim() ? '  |  query: "' + searchQuery.trim() + '"' : '');
         galleryEl.className = 'grid' + (viewMode === 'compact' ? ' compact' : '');
@@ -945,13 +1116,13 @@
           tile.className = 'tile';
           tile.tabIndex = 0;
           tile.setAttribute('role', 'button');
-          tile.setAttribute('aria-label', it.title);
+          tile.setAttribute('aria-label', it.char_name + ': ' + it.title);
 
           const thumb = document.createElement('div');
           thumb.className = 'tile-thumb ' + aspectClass(it) + (it.transparent ? ' checker' : '');
 
           const img = document.createElement('img');
-          img.src = BASE + it.file;
+          img.src = it.base + it.file;
           img.alt = it.title;
           img.loading = 'lazy';
           img.decoding = 'async';
@@ -959,10 +1130,21 @@
 
           const badges = document.createElement('div');
           badges.className = 'tile-badges';
+
+          const bLeft = document.createElement('div');
+          bLeft.className = 'tile-badges-left';
+          if (activeChar === 'all') {
+            const bChar = document.createElement('span');
+            bChar.className = 'badge char-' + it.char_id;
+            bChar.textContent = it.char_short.toUpperCase();
+            bLeft.appendChild(bChar);
+          }
           const bL = document.createElement('span');
           bL.className = 'badge res';
           bL.textContent = it.res_label;
-          badges.appendChild(bL);
+          bLeft.appendChild(bL);
+          badges.appendChild(bLeft);
+
           if (it.transparent) {
             const bR = document.createElement('span');
             bR.className = 'badge rgba';
@@ -990,7 +1172,7 @@
           actions.className = 'tile-actions';
           const dlOrig = document.createElement('a');
           dlOrig.className = 'dl-btn';
-          dlOrig.href = it.orig_download_url || BASE + it.file;
+          dlOrig.href = it.orig_download_url || (it.base + it.file);
           dlOrig.setAttribute('download', it.orig_file || it.file);
           dlOrig.textContent = '\u2B07 Original (' + (it.orig_mib || '?') + ' MiB)';
           dlOrig.target = '_blank';
@@ -999,7 +1181,7 @@
           dlOrig.addEventListener('click', function (ev) { ev.stopPropagation(); });
           const dlWebp = document.createElement('a');
           dlWebp.className = 'dl-btn subtle';
-          dlWebp.href = BASE + it.file;
+          dlWebp.href = it.base + it.file;
           dlWebp.setAttribute('download', it.file);
           dlWebp.textContent = '\u2B07 WebP';
           dlWebp.title = 'Download web-optimized WebP';
@@ -1036,13 +1218,13 @@
         if (!it) return;
         lbImg.classList.toggle('actual', lbZoom);
         lbStage.classList.toggle('checker', lbChecker);
-        lbImg.src = BASE + it.file;
+        lbImg.src = it.base + it.file;
         lbImg.alt = it.title;
         lbTitle.textContent = '#' + String(it.idx).padStart(2, '0') + '  ' + it.title;
-        lbSub.textContent = it.tag + '  |  ' + it.res_label + '  |  Original ' + it.orig_w + 'x' + it.orig_h + ' ' + (it.orig_ext || '') + ' (' + (it.orig_mib || '?') + ' MiB)'
+        lbSub.textContent = it.char_name + '  |  ' + it.tag + '  |  ' + it.res_label + '  |  Original ' + it.orig_w + 'x' + it.orig_h + ' ' + (it.orig_ext || '') + ' (' + (it.orig_mib || '?') + ' MiB)'
           + '  ->  WebP ' + it.web_w + 'x' + it.web_h + (it.transparent ? '  |  RGBA alpha' : '');
-        lbDesc.textContent = it.desc + '  (Source: ' + it.src + ')'; 
-        lbOrigDl.href = it.orig_download_url || BASE + it.file;
+        lbDesc.textContent = it.desc + '  (Source: ' + it.src + ')';
+        lbOrigDl.href = it.orig_download_url || (it.base + it.file);
         lbOrigDl.setAttribute('download', it.orig_file || it.file);
         lbOrigDl.textContent = '\u2B07 Download Original ' + (it.orig_ext || 'IMG') + ' (' + (it.orig_mib || '?') + ' MiB)';
         lbBgBtn.classList.toggle('active', lbChecker);
@@ -1054,7 +1236,7 @@
         if (lbStrip.children[currentIdx]) {
           lbStrip.children[currentIdx].scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
         }
-        writeHash(it.id);
+        writeStateToUrl(it.uid);
       }
 
       function openLightbox(idx, skipStrip) {
@@ -1065,7 +1247,7 @@
           filtered.forEach(function (it, i) {
             const th = document.createElement('img');
             th.className = 'lb-thumb' + (i === idx ? ' active' : '');
-            th.src = BASE + it.file;
+            th.src = it.base + it.file;
             th.alt = it.title;
             th.loading = 'lazy';
             th.addEventListener('click', function () {
@@ -1088,7 +1270,7 @@
         lbEl.classList.remove('open');
         document.body.style.overflow = '';
         currentIdx = -1;
-        writeHash(null);
+        writeStateToUrl(null);
       }
 
       function stepLightbox(delta) {
@@ -1101,21 +1283,10 @@
       document.getElementById('lb-close-btn').addEventListener('click', closeLightbox);
       document.getElementById('lb-prev').addEventListener('click', function () { stepLightbox(-1); });
       document.getElementById('lb-next').addEventListener('click', function () { stepLightbox(1); });
-      lbImg.addEventListener('click', function () {
-        lbZoom = !lbZoom;
-        updateLightbox();
-      });
-      lbBgBtn.addEventListener('click', function () {
-        lbChecker = !lbChecker;
-        updateLightbox();
-      });
-      lbZoomBtn.addEventListener('click', function () {
-        lbZoom = !lbZoom;
-        updateLightbox();
-      });
-      lbStage.addEventListener('click', function (ev) {
-        if (ev.target === lbStage) closeLightbox();
-      });
+      lbImg.addEventListener('click', function () { lbZoom = !lbZoom; updateLightbox(); });
+      lbBgBtn.addEventListener('click', function () { lbChecker = !lbChecker; updateLightbox(); });
+      lbZoomBtn.addEventListener('click', function () { lbZoom = !lbZoom; updateLightbox(); });
+      lbStage.addEventListener('click', function (ev) { if (ev.target === lbStage) closeLightbox(); });
 
       window.addEventListener('keydown', function (ev) {
         if (!isLightboxOpen()) return;
@@ -1133,9 +1304,7 @@
       filterPillsEl.querySelectorAll('button').forEach(function (btn) {
         btn.addEventListener('click', function () {
           activeExtra = btn.getAttribute('data-extra');
-          filterPillsEl.querySelectorAll('button').forEach(function (b) {
-            b.classList.toggle('active', b === btn);
-          });
+          filterPillsEl.querySelectorAll('button').forEach(function (b) { b.classList.toggle('active', b === btn); });
           applyFilters();
         });
       });
@@ -1143,38 +1312,53 @@
       viewPillsEl.querySelectorAll('button').forEach(function (btn) {
         btn.addEventListener('click', function () {
           viewMode = btn.getAttribute('data-view');
-          viewPillsEl.querySelectorAll('button').forEach(function (b) {
-            b.classList.toggle('active', b === btn);
-          });
+          viewPillsEl.querySelectorAll('button').forEach(function (b) { b.classList.toggle('active', b === btn); });
           renderGallery();
         });
       });
 
       document.getElementById('hero-avatar').addEventListener('click', function () {
-        const idx = filtered.findIndex(function (x) { return x.id === 'main_concept_accepted_864p'; });
+        const targetChar = activeChar === 'all' ? 'hannah' : activeChar;
+        const targetId = charMap[targetChar].avatar_id || 'main_concept_accepted_864p';
+        const idx = filtered.findIndex(function (x) { return x.char_id === targetChar && x.id === targetId; });
         if (idx >= 0) openLightbox(idx);
       });
 
-      fetch(BASE + 'manifest.json?v=3')
-        .then(function (r) {
-          if (!r.ok) throw new Error('HTTP ' + r.status);
-          return r.json();
-        })
-        .then(function (data) {
-          manifest = data;
-          const deepImg = readHash();
-          rebuildGroupPills();
-          applyFilters();
-          if (deepImg) {
-            const idx = filtered.findIndex(function (x) { return x.id === deepImg || x.file === deepImg; });
-            if (idx >= 0) openLightbox(idx);
-          }
-        })
-        .catch(function (err) {
-          resultMetaEl.textContent = 'Failed to load manifest.json: ' + err.message;
-          emptyEl.hidden = false;
-          emptyEl.textContent = 'Could not load concept manifest.json. Serve over HTTP or open on GitHub Pages.';
-        });
+      Promise.all([
+        fetch('./manifest.json?v=2').then(function (r) { if (!r.ok) throw new Error('index ' + r.status); return r.json(); })
+      ]).then(function (res) {
+        indexData = res[0];
+        indexData.characters.forEach(function (c) { charMap[c.id] = c; });
+        return Promise.all(indexData.characters.map(function (c) {
+          return fetch(c.manifest + '?v=4').then(function (r) { if (!r.ok) throw new Error(c.id + ' ' + r.status); return r.json(); })
+            .then(function (m) {
+              charManifests[c.id] = m;
+              m.images.forEach(function (im) {
+                allItems.push(Object.assign({}, im, {
+                  char_id: c.id,
+                  char_name: c.name,
+                  char_short: c.short_name,
+                  base: './' + c.id + '/',
+                  uid: c.id + ':' + im.id
+                }));
+              });
+            });
+        }));
+      }).then(function () {
+        const deepImg = readStateFromUrl();
+        rebuildCharTabs();
+        updateHero();
+        rebuildGroupPills();
+        applyFilters();
+        if (deepImg) {
+          const idx = filtered.findIndex(function (x) { return x.uid === deepImg || x.id === deepImg || (x.char_id === (charMap.hannah ? 'hannah' : '') && x.id === deepImg); });
+          if (idx >= 0) openLightbox(idx);
+        }
+      }).catch(function (err) {
+        resultMetaEl.textContent = 'Failed to load concept manifests: ' + err.message;
+        emptyEl.hidden = false;
+        emptyEl.textContent = 'Could not load concept manifests. Serve over HTTP or open on GitHub Pages.';
+      });
     })();
   </script>
 </body>

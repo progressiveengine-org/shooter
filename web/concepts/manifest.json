@@ -1,0 +1,59 @@
+{
+  "project": "Baunatal-Kassel 2030",
+  "title": "Concept Art Archive",
+  "default_char": "all",
+  "characters": [
+    {
+      "id": "hannah",
+      "name": "Hannah Weber Moeller",
+      "short_name": "Hannah",
+      "callsign": "Stitch",
+      "age": 22,
+      "role": "Lead Surgeon - Erich-Kaestner-Schule Clinic & Grossenritte Praxen",
+      "source_folder": "Pictures/heroes/Hannah Weber Moeller",
+      "avatar": "./hannah/main_concept_accepted_864p.webp",
+      "avatar_id": "main_concept_accepted_864p",
+      "manifest": "./hannah/manifest.json",
+      "count": 39,
+      "original_bytes": 305893045,
+      "original_mib": 291.72,
+      "web_mib": 9.3,
+      "max_dim": 2400,
+      "description": "Complete visual development archive from Pictures/heroes/Hannah Weber Moeller: accepted and not-accepted main portraits, iris and eyebrow macro refinements, head cutouts and red-screen transforms, clinic wall nameplate passes, outdoor Baunatal / Bugasee / wedding / Sonnenfest scenes, plus archived rejected iris iterations.",
+      "release": {
+        "tag": "concepts-hannah-v1",
+        "release_url": "https://github.com/progressiveengine-org/shooter/releases/tag/concepts-hannah-v1",
+        "zip_file": "hannah_weber_moeller_originals.zip",
+        "zip_url": "https://github.com/progressiveengine-org/shooter/releases/download/concepts-hannah-v1/hannah_weber_moeller_originals.zip",
+        "zip_bytes": 305907729,
+        "zip_sha256": "da813c7ffa89ff5bd723ceece721d073852521f4989a34660ed9630970744513"
+      }
+    },
+    {
+      "id": "kira",
+      "name": "Kira Neumann",
+      "short_name": "Kira",
+      "callsign": "Rooftop",
+      "age": 21,
+      "role": "Urban Parkour Runner, Rooftop Courier & Skateboarder - Altenbauna / Stadtpark / Akiem S2",
+      "source_folder": "Pictures/heroes/Kira Neumann",
+      "avatar": "./kira/main_concept_accepted_864p.webp",
+      "avatar_id": "main_concept_accepted_864p",
+      "manifest": "./kira/manifest.json",
+      "count": 24,
+      "original_bytes": 484651146,
+      "original_mib": 462.2,
+      "web_mib": 6.59,
+      "max_dim": 2400,
+      "description": "Complete visual development archive from Pictures/heroes/Kira Neumann: accepted and not-accepted main portraits, 16:9 face close-ups and vertical portrait transparent RGBA cutouts (2K/8K), 'Kira Neumann' wall nameplate passes, brown-green iris macro, rooftop parkour, Stadtpark skate bowl, Leiselsee SUP, apartment terrace, and archived rejected iris iterations.",
+      "release": {
+        "tag": "concepts-kira-v1",
+        "release_url": "https://github.com/progressiveengine-org/shooter/releases/tag/concepts-kira-v1",
+        "zip_file": "kira_neumann_originals.zip",
+        "zip_url": "https://github.com/progressiveengine-org/shooter/releases/download/concepts-kira-v1/kira_neumann_originals.zip",
+        "zip_bytes": 484661326,
+        "zip_sha256": "f617681e637730af6a1b80271d7fbf97ad9c2cc9b23f9593f3be838eefa4a288"
+      }
+    }
+  ]
+}
